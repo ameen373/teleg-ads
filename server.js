@@ -5,8 +5,6 @@ import { fileURLToPath } from "url";
 import cors from "cors";
 import helmet from "helmet";
 import dotenv from "dotenv";
-import multer from "multer";
-import TelegramBot from "node-telegram-bot-api";
 import {
   db,
   bucket,
@@ -50,10 +48,28 @@ app.use(cors());
 app.use(express.json({ limit: "15mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 }
-});
+// تحميل آمن للحزم الاختيارية لمنع توقف الخادم في حال عدم تثبيتها في package.json
+let TelegramBot = null;
+try {
+  const tgMod = await import("node-telegram-bot-api");
+  TelegramBot = tgMod.default || tgMod;
+} catch {
+  TelegramBot = null;
+}
+
+let uploadMiddleware = (_req, _res, next) => next();
+try {
+  const multerMod = await import("multer");
+  const multer = multerMod.default || multerMod;
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 25 * 1024 * 1024 }
+  });
+  uploadMiddleware = upload.single("media");
+} catch {
+  uploadMiddleware = (_req, res) =>
+    res.status(503).json({ error: "حزمة رفع الملفات غير مثبتة على الخادم" });
+}
 
 function parseNumberEnv(rawValue, fallback) {
   const num = Number(rawValue);
@@ -89,7 +105,7 @@ const OWNER_ID = String(
 ).trim();
 const WEBAPP_URL = (process.env.WEBAPP_URL || "").trim();
 
-const bot = BOT_TOKEN ? new TelegramBot(BOT_TOKEN, { polling: false }) : null;
+const bot = BOT_TOKEN && TelegramBot ? new TelegramBot(BOT_TOKEN, { polling: false }) : null;
 
 const collections = {
   users: CollectionRefs?.USERS || db.collection(Collections.USERS || "users"),
@@ -289,12 +305,8 @@ async function releaseMatureEarningsForUser(uid) {
     if (totalToRelease <= 0 || validDocs.length === 0) return;
 
     const userData = userSnap.data() || {};
-    const currentPending = roundMoney(
-      userData.pendingEarningsUsd ?? userData.pendingEarnings ?? 0
-    );
-    const currentAvailable = roundMoney(
-      userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
-    );
+    const currentPending = roundMoney(userData.pendingEarningsUsd || 0);
+    const currentAvailable = roundMoney(userData.availableEarningsUsd || 0);
     const newPending = roundMoney(Math.max(0, currentPending - totalToRelease));
     const newAvailable = roundMoney(currentAvailable + totalToRelease);
 
@@ -307,9 +319,7 @@ async function releaseMatureEarningsForUser(uid) {
 
     tx.update(userRef, {
       pendingEarningsUsd: newPending,
-      pendingEarnings: newPending,
       availableEarningsUsd: newAvailable,
-      publisherBalance: newAvailable,
       updatedAt: nowIso
     });
   });
@@ -519,7 +529,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     return { ok: false, reason: "channel_not_eligible" };
   }
 
-  const remaining = Number(campaign.remainingBudget ?? campaign.remainingBudgetUsd ?? 0);
+  const remaining = Number(campaign.remainingBudgetUsd ?? campaign.remainingBudget ?? 0);
   if (remaining < Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE)) {
     return { ok: false, reason: "insufficient_budget" };
   }
@@ -600,7 +610,7 @@ async function syncViewsAndSettle() {
 
     const isCampaignActive = campaign.status === "active" || campaign.status === "Active";
     const campaignRemaining = Number(
-      campaign.remainingBudget ?? campaign.remainingBudgetUsd ?? 0
+      campaign.remainingBudgetUsd ?? campaign.remainingBudget ?? 0
     );
     if (!isCampaignActive || campaignRemaining <= 0) continue;
 
@@ -639,7 +649,7 @@ async function syncViewsAndSettle() {
 
       const campData = freshCampaign.data();
       const latestRemaining = Number(
-        campData.remainingBudget ?? campData.remainingBudgetUsd ?? 0
+        campData.remainingBudgetUsd ?? campData.remainingBudget ?? 0
       );
       if (latestRemaining <= 0) {
         tx.update(campaignRef, { status: "paused", updatedAt: Date.now() });
@@ -684,9 +694,7 @@ async function syncViewsAndSettle() {
       });
 
       tx.update(campaignRef, {
-        remainingBudget: newRemainingBudget,
         remainingBudgetUsd: newRemainingBudget,
-        spentBudget: FieldValue.increment(chargeableCost),
         spentUsd: FieldValue.increment(chargeableCost),
         "stats.totalViews": FieldValue.increment(deltaViews),
         status: newRemainingBudget <= 0 ? "paused" : campData.status,
@@ -701,13 +709,10 @@ async function syncViewsAndSettle() {
 
       if (publisherSnap.exists && netPublisherEarnings > 0) {
         const pubData = publisherSnap.data() || {};
-        const nextPending = roundMoney(
-          (pubData.pendingEarningsUsd ?? pubData.pendingEarnings ?? 0) + netPublisherEarnings
-        );
+        const nextPending = roundMoney((pubData.pendingEarningsUsd || 0) + netPublisherEarnings);
         const nextTotalEarned = roundMoney((pubData.totalEarnedUsd || 0) + netPublisherEarnings);
 
         tx.update(publisherRef, {
-          pendingEarnings: nextPending,
           pendingEarningsUsd: nextPending,
           totalEarnedUsd: nextTotalEarned,
           updatedAt: nowIso
@@ -752,16 +757,14 @@ async function syncViewsAndSettle() {
       if (referrerRef && referrerId && referralCommission > 0) {
         const refData = referrerSnap.data() || {};
         const nextRefPending = roundMoney(
-          (refData.pendingEarningsUsd ?? refData.pendingEarnings ?? 0) + referralCommission
+          (refData.pendingEarningsUsd || 0) + referralCommission
         );
         const nextRefTotal = roundMoney(
-          (refData.referralEarningsUsd ?? refData.totalReferralEarnings ?? 0) + referralCommission
+          (refData.referralEarningsUsd || 0) + referralCommission
         );
 
         tx.update(referrerRef, {
-          pendingEarnings: nextRefPending,
           pendingEarningsUsd: nextRefPending,
-          totalReferralEarnings: nextRefTotal,
           referralEarningsUsd: nextRefTotal,
           totalEarnedUsd: roundMoney((refData.totalEarnedUsd || 0) + referralCommission),
           updatedAt: nowIso
@@ -1057,16 +1060,12 @@ app.get(
 
     return res.json({
       wallet: {
-        balanceUsd: roundMoney(user.balanceUsd ?? user.advertiserBalance ?? 0),
-        pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? user.pendingEarnings ?? 0),
-        availableEarningsUsd: roundMoney(
-          user.availableEarningsUsd ?? user.publisherBalance ?? 0
-        ),
-        totalSpentUsd: roundMoney(user.totalSpentUsd || 0),
-        totalEarnedUsd: roundMoney(user.totalEarnedUsd || 0),
-        referralEarningsUsd: roundMoney(
-          user.referralEarningsUsd ?? user.totalReferralEarnings ?? 0
-        ),
+        balanceUsd: roundMoney(user.balanceUsd),
+        pendingEarningsUsd: roundMoney(user.pendingEarningsUsd),
+        availableEarningsUsd: roundMoney(user.availableEarningsUsd),
+        totalSpentUsd: roundMoney(user.totalSpentUsd),
+        totalEarnedUsd: roundMoney(user.totalEarnedUsd),
+        referralEarningsUsd: roundMoney(user.referralEarningsUsd),
         trc20WalletAddress: user.trc20WalletAddress || ""
       },
       rules: {
@@ -1219,9 +1218,7 @@ app.post(
           throw new Error("يرجى إدخال أو حفظ عنوان محفظة USDT - TRC20 صالح قبل السحب");
         }
 
-        const availableEarnings = roundMoney(
-          userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
-        );
+        const availableEarnings = roundMoney(userData.availableEarningsUsd || 0);
         if (availableEarnings < amountUsd) {
           throw new Error("الرصيد المتاح للسحب من الأرباح المحررة غير كافٍ");
         }
@@ -1286,7 +1283,6 @@ app.post(
 
         tx.update(userRef, {
           availableEarningsUsd: nextAvailable,
-          publisherBalance: nextAvailable,
           trc20WalletAddress: targetAddress,
           updatedAt: nowIso
         });
@@ -1388,12 +1384,8 @@ app.post(
           updatedAt: nowIso
         });
 
-        const nextPending = roundMoney(
-          (userData.pendingEarningsUsd ?? userData.pendingEarnings ?? 0) + userNetEarning
-        );
         tx.update(userRef, {
-          pendingEarningsUsd: nextPending,
-          pendingEarnings: nextPending,
+          pendingEarningsUsd: roundMoney((userData.pendingEarningsUsd || 0) + userNetEarning),
           totalEarnedUsd: roundMoney((userData.totalEarnedUsd || 0) + userNetEarning),
           updatedAt: nowIso
         });
@@ -1433,19 +1425,10 @@ app.post(
             updatedAt: nowIso
           });
 
-          const nextRefPending = roundMoney(
-            (refData.pendingEarningsUsd ?? refData.pendingEarnings ?? 0) + commissionAmount
-          );
-          const nextRefTotal = roundMoney(
-            (refData.referralEarningsUsd ?? refData.totalReferralEarnings ?? 0) +
-              commissionAmount
-          );
           tx.update(collections.users.doc(referrerId), {
-            pendingEarningsUsd: nextRefPending,
-            pendingEarnings: nextRefPending,
+            pendingEarningsUsd: roundMoney((refData.pendingEarningsUsd || 0) + commissionAmount),
             totalEarnedUsd: roundMoney((refData.totalEarnedUsd || 0) + commissionAmount),
-            referralEarningsUsd: nextRefTotal,
-            totalReferralEarnings: nextRefTotal,
+            referralEarningsUsd: roundMoney((refData.referralEarningsUsd || 0) + commissionAmount),
             updatedAt: nowIso
           });
           tx.set(collections.earningHolds.doc(refHoldId), commissionRecord);
@@ -1682,7 +1665,7 @@ app.get(
 app.post(
   "/api/media/upload",
   telegramAuthMiddleware,
-  upload.single("media"),
+  uploadMiddleware,
   asyncHandler(async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ error: "لم يتم اختيار ملف صورة أو فيديو" });
@@ -1785,7 +1768,6 @@ app.post(
       ...baseSchema,
       id: campaignId,
       content: adText.slice(0, 1000),
-      budget: budgetUsd,
       budgetUsd,
       spentUsd: 0,
       remainingBudgetUsd: budgetUsd,
@@ -1806,9 +1788,7 @@ app.post(
             throw new Error("حساب المعلن غير موجود");
           }
           const userData = userSnap.data() || {};
-          const currentBalance = roundMoney(
-            userData.balanceUsd ?? userData.advertiserBalance ?? 0
-          );
+          const currentBalance = roundMoney(userData.balanceUsd || 0);
 
           if (currentBalance < budgetUsd) {
             throw new Error("رصيد المحفظة غير كافٍ لتغطية ميزانية الحملة");
@@ -1831,7 +1811,6 @@ app.post(
 
           tx.update(userRef, {
             balanceUsd: nextBalance,
-            advertiserBalance: nextBalance,
             totalSpentUsd: roundMoney((userData.totalSpentUsd || 0) + budgetUsd),
             updatedAt: nowIso
           });
@@ -1901,23 +1880,18 @@ app.post(
           const userRef = collections.users.doc(req.uid);
           const userSnap = await tx.get(userRef);
           const userData = userSnap.data() || {};
-          const currentBal = roundMoney(
-            userData.balanceUsd ?? userData.advertiserBalance ?? 0
-          );
+          const currentBal = roundMoney(userData.balanceUsd || 0);
           if (currentBal < addBudget) {
             throw new Error("رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
           }
           const nextBal = roundMoney(currentBal - addBudget);
           tx.update(userRef, {
             balanceUsd: nextBal,
-            advertiserBalance: nextBal,
             totalSpentUsd: roundMoney((userData.totalSpentUsd || 0) + addBudget),
             updatedAt: nowIso
           });
           tx.update(campaignRef, {
-            totalBudget: FieldValue.increment(addBudget),
             budgetUsd: FieldValue.increment(addBudget),
-            remainingBudget: FieldValue.increment(addBudget),
             remainingBudgetUsd: FieldValue.increment(addBudget),
             status: "active",
             updatedAt: Date.now()
@@ -1991,18 +1965,14 @@ app.post(
         }
 
         const advertiserData = advertiserSnap.data() || {};
-        const nextBalance = roundMoney(
-          (advertiserData.balanceUsd ?? advertiserData.advertiserBalance ?? 0) + refundAmount
-        );
+        const nextBalance = roundMoney((advertiserData.balanceUsd || 0) + refundAmount);
         const nextTotalSpent = roundMoney(
           Math.max(0, (advertiserData.totalSpentUsd || 0) - refundAmount)
         );
 
         tx.update(campaignRef, {
           spentUsd,
-          spentBudget: spentUsd,
           remainingBudgetUsd: 0,
-          remainingBudget: 0,
           status: "ended",
           settled: true,
           settledRefundUsd: refundAmount,
@@ -2012,7 +1982,6 @@ app.post(
 
         tx.update(advertiserRef, {
           balanceUsd: nextBalance,
-          advertiserBalance: nextBalance,
           totalSpentUsd: nextTotalSpent,
           updatedAt: nowIso
         });
@@ -2095,9 +2064,7 @@ app.get(
     return res.json({
       referralCode: userData.referralCode || req.uid,
       commissionRate: config.referralCommissionRate,
-      referralEarningsUsd: roundMoney(
-        userData.referralEarningsUsd ?? userData.totalReferralEarnings ?? 0
-      ),
+      referralEarningsUsd: roundMoney(userData.referralEarningsUsd || 0),
       referredCount: referredUsers.length,
       referredUsers,
       commissionTransactions
@@ -2351,12 +2318,10 @@ app.post(
         if (decision === "approve") {
           const userData = userSnap.data() || {};
           const nextBalance = roundMoney(
-            (userData.balanceUsd ?? userData.advertiserBalance ?? 0) +
-              Number(depData.amountUsd || 0)
+            (userData.balanceUsd || 0) + Number(depData.amountUsd || 0)
           );
           tx.update(userRef, {
             balanceUsd: nextBalance,
-            advertiserBalance: nextBalance,
             updatedAt: nowIso
           });
         }
@@ -2457,12 +2422,9 @@ app.post(
 
         if (reject || nextStep === "rejected") {
           const refundTotal = roundMoney(wdData.amountUsd || 0);
-          const nextAvailable = roundMoney(
-            (userData.availableEarningsUsd ?? userData.publisherBalance ?? 0) + refundTotal
-          );
+          const nextAvailable = roundMoney((userData.availableEarningsUsd || 0) + refundTotal);
           tx.update(userRef, {
             availableEarningsUsd: nextAvailable,
-            publisherBalance: nextAvailable,
             updatedAt: nowIso
           });
 
