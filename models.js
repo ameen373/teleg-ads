@@ -62,21 +62,12 @@ export const Collections = {
 };
 
 // مراجع مجموعات Firestore الجاهزة للاستخدام المباشر
-export const CollectionRefs = {
-  USERS: db.collection(Collections.USERS),
-  CHANNELS: db.collection(Collections.CHANNELS),
-  CAMPAIGNS: db.collection(Collections.CAMPAIGNS),
-  DRAFTS: db.collection(Collections.DRAFTS),
-  POST_LOGS: db.collection(Collections.POST_LOGS),
-  TRANSACTIONS: db.collection(Collections.TRANSACTIONS),
-  WITHDRAWALS: db.collection(Collections.WITHDRAWALS),
-  EARNING_HOLDS: db.collection(Collections.EARNING_HOLDS),
-  NOTIFICATIONS: db.collection(Collections.NOTIFICATIONS),
-  SYSTEM_HEALTH: db.collection(Collections.SYSTEM_HEALTH),
-  BACKUPS: db.collection(Collections.BACKUPS),
-  TICKETS: db.collection(Collections.TICKETS),
-  AUDIT_LOGS: db.collection(Collections.AUDIT_LOGS)
-};
+export const CollectionRefs = Object.fromEntries(
+  Object.entries(Collections).map(([key, collectionName]) => [
+    key,
+    db.collection(collectionName)
+  ])
+);
 
 // الثوابت والقواعد المعتمدة في النظام والمحفظة
 export const CONFIG = {
@@ -86,7 +77,7 @@ export const CONFIG = {
   MAX_CPM_PRICE: 3.0,
   AUTO_APPROVE_SUBSCRIBERS: 1000,
   OPEN_TARGETING_MIN_BUDGET: 1000.0,
-  REFERRAL_COMMISSION_RATE: 0.10,
+  REFERRAL_COMMISSION_RATE: 0.1,
   MIN_DEPOSIT: 10.0,
   MIN_WITHDRAWAL: 30.0,
   WITHDRAWAL_FEE: 3.0
@@ -195,33 +186,33 @@ export function createUserRecord(uid, data = {}) {
   const safeUid = String(uid ?? "").trim();
   const fullName = [data.firstName, data.lastName].filter(Boolean).join(" ").trim();
 
-  const advertiserBalance = roundMoney(data.advertiserBalance ?? data.balanceUsd ?? 0);
-  const publisherBalance = roundMoney(data.publisherBalance ?? data.availableEarningsUsd ?? 0);
-  const pendingEarnings = roundMoney(data.pendingEarnings ?? data.pendingEarningsUsd ?? 0);
-  const totalReferralEarnings = roundMoney(
-    data.totalReferralEarnings ?? data.referralEarningsUsd ?? 0
+  const balanceUsd = roundMoney(data.balanceUsd ?? data.advertiserBalance ?? 0);
+  const availableEarningsUsd = roundMoney(
+    data.availableEarningsUsd ?? data.publisherBalance ?? 0
+  );
+  const pendingEarningsUsd = roundMoney(
+    data.pendingEarningsUsd ?? data.pendingEarnings ?? 0
+  );
+  const referralEarningsUsd = roundMoney(
+    data.referralEarningsUsd ?? data.totalReferralEarnings ?? 0
   );
 
   return {
     uid: safeUid,
     telegramId: data.telegramId ? String(data.telegramId) : safeUid,
     username: data.username || "",
-    firstName: data.firstName || "User",
+    firstName: data.firstName || "",
     lastName: data.lastName || "",
     languageCode: data.languageCode || "en",
     email: data.email || "",
-    name: data.name || fullName || data.firstName || "User",
+    name: data.name || fullName || data.firstName || "مستخدم",
     role: data.role === "admin" ? "admin" : "user",
-    advertiserBalance,
-    publisherBalance,
-    pendingEarnings,
-    totalReferralEarnings,
-    balanceUsd: advertiserBalance,
-    pendingEarningsUsd: pendingEarnings,
-    availableEarningsUsd: publisherBalance,
+    balanceUsd,
+    pendingEarningsUsd,
+    availableEarningsUsd,
     totalSpentUsd: roundMoney(data.totalSpentUsd ?? 0),
     totalEarnedUsd: roundMoney(data.totalEarnedUsd ?? 0),
-    referralEarningsUsd: totalReferralEarnings,
+    referralEarningsUsd,
     trc20WalletAddress:
       typeof data.trc20WalletAddress === "string" ? data.trc20WalletAddress.trim() : "",
     referralCode: data.referralCode || safeUid,
