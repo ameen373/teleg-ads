@@ -68,6 +68,19 @@ function getCategoryLabel(categoryId) {
   return lang === "ar" ? found.ar : found.en;
 }
 
+function getAuthHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  try {
+    const initData = window.Telegram?.WebApp?.initData;
+    if (initData) {
+      headers["x-telegram-init-data"] = initData;
+    }
+  } catch {
+    // تجاهل أخطاء الوصول إلى Telegram WebApp
+  }
+  return headers;
+}
+
 let latestChannelsState = {
   channels: []
 };
@@ -99,31 +112,6 @@ export function populateChannelSelects(languages = [], categories = []) {
         .join("");
     }
   });
-}
-
-export function renderBotPermissionsGuide(username = "adTelega_bot") {
-  activeBotUsername = String(username || "adTelega_bot").replace(/^@/, "");
-  const listEl = document.getElementById("bot-permissions-list");
-  const linkEl = document.getElementById("link-add-bot-admin");
-  const titleEl = document.querySelector('[data-i18n="botPermissionsTitle"]');
-  const btnGoEl = document.querySelector('[data-i18n="btnGoAddBot"]');
-
-  if (titleEl) {
-    const baseTitle = safeTranslate("botPermissionsTitle", "Required Bot Permissions");
-    titleEl.textContent = `${baseTitle} (@${activeBotUsername})`;
-  }
-  if (btnGoEl) {
-    btnGoEl.textContent = `@${activeBotUsername}`;
-  }
-  if (listEl) {
-    const items = safeTranslate("permissionsItems", null);
-    listEl.innerHTML = Array.isArray(items)
-      ? items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
-      : "";
-  }
-  if (linkEl) {
-    linkEl.href = `https://t.me/${activeBotUsername}?startchannel=admin`;
-  }
 }
 
 function renderMyChannelsListElement(container, channels) {
@@ -177,7 +165,7 @@ function renderMyChannelsListElement(container, channels) {
           <p class="hint-text">المشاهدات المحققة: ${views} | الأرباح: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
-            <div>Bot Admin: <strong>${ch?.botIsAdmin ? "Yes" : "No"}</strong></div>
+            <div>Bot Admin: <strong>${ch?.botIsAdmin || ch?.botHasAdmin ? "Yes" : "No"}</strong></div>
             <div class="inline-two" style="margin-top:10px;">
               <label class="field">
                 <span>Price ($1 - $3)</span>
@@ -237,7 +225,25 @@ export function initChannelsModule(apiServiceOrCtx) {
   const listContainer = document.getElementById("channels-list");
   const myChannelsListEl = document.getElementById("my-channels-list");
 
+  const step1El = document.getElementById("channel-step-1");
+  const step2El = document.getElementById("channel-step-2");
+  const step3El = document.getElementById("channel-step-3");
+  const stepTabs = Array.from(document.querySelectorAll("#add-channel-panel .channel-step-tab"));
+  const addBotLinkEl = document.getElementById("channel-step1-bot-link");
+  const checkBotNowBtn = document.getElementById("btn-check-bot-added");
+  const botDetectionStatusEl = document.getElementById("bot-detection-status");
+  const detectedChannelCardEl = document.getElementById("detected-channel-card");
+  const nextToStep3Btn = document.getElementById("btn-step2-next");
+  const backToStep1Btn = document.getElementById("btn-step2-back");
+  const backToStep2Btn = document.getElementById("btn-step3-back");
+  const step3SummaryEl = document.getElementById("channel-step3-summary");
+  const confirmAddChannelBtn = document.getElementById("btn-confirm-add-channel");
+
   const moduleState = latestChannelsState;
+  let currentStep = 1;
+  let pollTimerId = null;
+  let detectedChannelsList = [];
+  let selectedDetectedChannel = null;
 
   function resolveUserId() {
     if (isContextObj && apiServiceOrCtx.userId) {
@@ -257,6 +263,53 @@ export function initChannelsModule(apiServiceOrCtx) {
     return "";
   }
 
+  function syncBotLinks() {
+    const cleanBot = String(
+      window.__TELEGA_META__?.botUsername || activeBotUsername || "adTelega_bot"
+    ).replace(/^@/, "");
+    activeBotUsername = cleanBot;
+    if (addBotLinkEl) {
+      addBotLinkEl.href = `https://t.me/${cleanBot}?startchannel=admin`;
+      addBotLinkEl.textContent = `إضافة @${cleanBot} كمسؤول في القناة`;
+    }
+  }
+
+  function stopPolling() {
+    if (pollTimerId) {
+      clearInterval(pollTimerId);
+      pollTimerId = null;
+    }
+  }
+
+  function goToStep(stepNumber, { silent = false } = {}) {
+    const clamped = Math.min(3, Math.max(1, Number(stepNumber) || 1));
+    currentStep = clamped;
+
+    if (step1El) step1El.classList.toggle("hidden", clamped !== 1);
+    if (step2El) step2El.classList.toggle("hidden", clamped !== 2);
+    if (step3El) step3El.classList.toggle("hidden", clamped !== 3);
+
+    stepTabs.forEach((btn) => {
+      const btnStep = Number(btn.dataset.channelStep || 0);
+      btn.classList.toggle("active", btnStep === clamped);
+      btn.classList.toggle("completed", btnStep < clamped);
+    });
+
+    if (clamped === 1) {
+      startPollingIfOpen();
+    } else {
+      stopPolling();
+    }
+
+    if (clamped === 3) {
+      renderStep3Summary();
+    }
+
+    if (!silent && clamped === 2 && selectedDetectedChannel) {
+      renderDetectedChannelPreview(selectedDetectedChannel);
+    }
+  }
+
   function setPanelState(panelId, forceState) {
     const target = document.getElementById(panelId);
     if (!target) return;
@@ -266,6 +319,16 @@ export function initChannelsModule(apiServiceOrCtx) {
       showOnlyPanel(panelId, "#section-channels .collapsible-panel");
     } else {
       target.classList.toggle("hidden");
+    }
+
+    if (panelId === "add-channel-panel") {
+      const isOpen = !target.classList.contains("hidden");
+      if (isOpen) {
+        syncBotLinks();
+        goToStep(selectedDetectedChannel ? 2 : 1, { silent: true });
+      } else {
+        stopPolling();
+      }
     }
   }
 
@@ -279,14 +342,107 @@ export function initChannelsModule(apiServiceOrCtx) {
     renderMyChannelsListElement(myChannelsListEl, moduleState.channels);
   }
 
-  async function loadDetectedChannels(selectElement) {
-    const userId = resolveUserId();
+  function renderDetectedChannelPreview(ch) {
+    if (!detectedChannelCardEl) return;
+    if (!ch) {
+      detectedChannelCardEl.innerHTML = `<p class="hint-text">لم يتم تحديد قناة بعد — يمكنك اختيار قناة مرصودة أو إدخال معرف القناة أدناه.</p>`;
+      return;
+    }
+
+    const title = escapeHtml(ch.title || ch.username || ch.chatId || "");
+    const username = ch.username ? `@${escapeHtml(String(ch.username).replace(/^@/, ""))}` : "";
+    const subs = Number.isFinite(Number(ch.subscribers)) ? Number(ch.subscribers) : 0;
+    const isAdmin = Boolean(ch.botHasAdmin ?? ch.botIsAdmin);
+
+    detectedChannelCardEl.innerHTML = `
+      <div class="item-top">
+        <div>
+          <strong>${title}</strong>
+          ${username ? `<div class="hint-text">${username}</div>` : ""}
+        </div>
+        <span class="pill">${isAdmin ? "البوت مسؤول ✓" : "بانتظار الإشراف"}</span>
+      </div>
+      <p class="hint-text" style="margin-top:6px;">المشتركون: ${subs}</p>
+    `;
+  }
+
+  function renderStep3Summary() {
+    if (!step3SummaryEl) return;
+    const manualInputVal = input?.value?.trim() || "";
+    const chTitle =
+      selectedDetectedChannel?.title ||
+      selectedDetectedChannel?.username ||
+      manualInputVal ||
+      "قناة مختارة";
+    const cpmPrice = document.getElementById("channel-cpm-price")?.value || "1";
+    const language = document.getElementById("channel-language")?.value || "ar";
+    const category = document.getElementById("channel-category")?.value || "other";
+
+    step3SummaryEl.innerHTML = `
+      <div class="item-card">
+        <p><strong>القناة:</strong> ${escapeHtml(chTitle)}</p>
+        <p class="hint-text">السعر لكل 1000 مشاهدة: $${escapeHtml(String(cpmPrice))}</p>
+        <p class="hint-text">اللغة: ${escapeHtml(String(language))} | التصنيف: ${escapeHtml(
+          getCategoryLabel(category)
+        )}</p>
+      </div>
+    `;
+  }
+
+  function syncDetectedSelectOptions(channelsList) {
+    const selectElement = document.getElementById("channel-select-detected");
     if (!selectElement) return;
 
+    selectElement.innerHTML = "";
+    if (!Array.isArray(channelsList) || !channelsList.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = `لم يتم رصد قناة بعد — أضف @${activeBotUsername} كمسؤول ثم اضغط تحقق`;
+      selectElement.appendChild(opt);
+      return;
+    }
+
+    channelsList.forEach((ch) => {
+      const opt = document.createElement("option");
+      const val = String(ch?.id ?? ch?.chatId ?? "");
+      opt.value = val;
+      opt.textContent = `${ch?.title || ch?.username || ""} (${Number(ch?.subscribers) || 0} مشترك)`;
+      if (
+        selectedDetectedChannel &&
+        String(selectedDetectedChannel.id ?? selectedDetectedChannel.chatId) === val
+      ) {
+        opt.selected = true;
+      }
+      selectElement.appendChild(opt);
+    });
+  }
+
+  async function fetchDetectedFromServer() {
+    try {
+      const resp = await fetch("/api/channels/detected", {
+        method: "GET",
+        headers: getAuthHeaders()
+      });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      return Array.isArray(data?.channels) ? data.channels : [];
+    } catch {
+      return null;
+    }
+  }
+
+  async function loadDetectedChannels(selectElement, { autoAdvance = false } = {}) {
+    const userId = resolveUserId();
     let fetched = [];
-    if (typeof apiService?.getMyChannels === "function" && userId) {
+
+    const serverDetected = await fetchDetectedFromServer();
+    if (Array.isArray(serverDetected) && serverDetected.length > 0) {
+      fetched = serverDetected;
+    } else if (typeof apiService?.getMyChannels === "function" && userId) {
       const res = await apiService.getMyChannels(userId);
       fetched = Array.isArray(res?.channels) ? res.channels : moduleState.channels;
+    } else if (Array.isArray(serverDetected)) {
+      fetched = moduleState.channels.filter((c) => c?.botHasAdmin || c?.botIsAdmin);
     } else {
       fetched = moduleState.channels;
     }
@@ -294,23 +450,61 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (isContextObj) {
       apiServiceOrCtx.myChannels = fetched;
     }
-    moduleState.channels = fetched;
+    if (fetched.length > 0) {
+      moduleState.channels = fetched;
+    }
+    detectedChannelsList = fetched;
 
-    selectElement.innerHTML = "";
-    if (!fetched.length) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "لم يتم رصد قناة بعد — أضف @adTelega_bot كمسؤول ثم اضغط تحديث";
-      selectElement.appendChild(opt);
-      return;
+    const adminChannels = fetched.filter((c) => Boolean(c?.botHasAdmin ?? c?.botIsAdmin));
+    const candidate = adminChannels[0] || fetched[0] || null;
+
+    if (candidate) {
+      selectedDetectedChannel = candidate;
+      if (input && !input.value.trim() && candidate.username) {
+        input.value = String(candidate.username).startsWith("@")
+          ? String(candidate.username)
+          : `@${candidate.username}`;
+      }
     }
 
-    fetched.forEach((ch) => {
-      const opt = document.createElement("option");
-      opt.value = String(ch?.id ?? "");
-      opt.textContent = `${ch?.title || ch?.username || ""} (${Number(ch?.subscribers) || 0} مشترك)`;
-      selectElement.appendChild(opt);
-    });
+    syncDetectedSelectOptions(fetched);
+    if (selectElement && candidate && !selectElement.value) {
+      selectElement.value = String(candidate.id ?? candidate.chatId ?? "");
+    }
+    renderDetectedChannelPreview(selectedDetectedChannel);
+
+    if (candidate && Boolean(candidate.botHasAdmin ?? candidate.botIsAdmin)) {
+      if (botDetectionStatusEl) {
+        botDetectionStatusEl.textContent = `تم التعرف على إضافة البوت كمسؤول في "${candidate.title || candidate.username}". جارٍ الانتقال للخطوة الثانية...`;
+      }
+      if (autoAdvance && currentStep === 1) {
+        goToStep(2);
+      }
+      return true;
+    }
+
+    if (botDetectionStatusEl && currentStep === 1) {
+      botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول في القناة...`;
+    }
+    return false;
+  }
+
+  function startPollingIfOpen() {
+    stopPolling();
+    if (!panel || panel.classList.contains("hidden") || currentStep !== 1) return;
+    pollTimerId = setInterval(async () => {
+      if (!panel || panel.classList.contains("hidden") || currentStep !== 1) {
+        stopPolling();
+        return;
+      }
+      const detected = await loadDetectedChannels(
+        document.getElementById("channel-select-detected"),
+        { autoAdvance: true }
+      ).catch(() => false);
+      if (detected) {
+        stopPolling();
+      }
+    }, 3500);
   }
 
   async function loadChannels() {
@@ -383,22 +577,136 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
+  async function finalizeChannelRegistration() {
+    const selectEl = document.getElementById("channel-select-detected");
+    const chosenId = selectEl?.value || String(selectedDetectedChannel?.id ?? selectedDetectedChannel?.chatId ?? "");
+    const manualIdentifier = input?.value?.trim() || "";
+    const cpmPrice = Number(document.getElementById("channel-cpm-price")?.value ?? 1);
+    const language = document.getElementById("channel-language")?.value || "ar";
+    const category = document.getElementById("channel-category")?.value || "other";
+    const ownerId = resolveUserId();
+
+    if (Number.isNaN(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
+      showToast("يجب أن يكون السعر بين 1$ و 3$");
+      return;
+    }
+
+    const activeBtn = confirmAddChannelBtn || submitConfigBtn;
+    if (activeBtn) activeBtn.disabled = true;
+
+    try {
+      let targetChannelId = chosenId;
+
+      if (!targetChannelId && manualIdentifier && typeof apiService?.addChannel === "function") {
+        const added = await apiService.addChannel(manualIdentifier);
+        targetChannelId = String(added?.id || added?.channel?.id || "");
+      }
+
+      if (targetChannelId && typeof apiService?.configureChannel === "function") {
+        const res = await apiService.configureChannel({
+          channelId: targetChannelId,
+          ownerId,
+          cpmPrice,
+          language,
+          category
+        });
+        showToast(
+          res?.channel?.status === "approved"
+            ? "تمت إضافة القناة وقبولها تلقائياً بنجاح"
+            : "تمت إضافة القناة وحفظ إعداداتها بنجاح"
+        );
+      } else if (manualIdentifier && typeof apiService?.addChannel === "function") {
+        await apiService.addChannel(manualIdentifier);
+        showToast("تمت إضافة القناة بنجاح");
+      } else {
+        showToast("يرجى إضافة البوت كمسؤول أو إدخال معرف القناة أولاً");
+        return;
+      }
+
+      stopPolling();
+      selectedDetectedChannel = null;
+      if (input) input.value = "";
+      panel?.classList.add("hidden");
+      goToStep(1, { silent: true });
+
+      await loadChannels();
+      if (ownerId) {
+        await loadAndRenderMyChannels(ownerId).catch(() => {});
+      }
+    } catch (err) {
+      showToast(getErrorMessage(err));
+    } finally {
+      if (activeBtn) activeBtn.disabled = false;
+    }
+  }
+
+  // ==================== معالج الخطوات الثلاث ====================
+  stepTabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetStep = Number(btn.dataset.channelStep || 1);
+      goToStep(targetStep);
+    });
+  });
+
+  checkBotNowBtn?.addEventListener("click", async () => {
+    checkBotNowBtn.disabled = true;
+    try {
+      const detected = await loadDetectedChannels(
+        document.getElementById("channel-select-detected"),
+        { autoAdvance: true }
+      );
+      if (detected) {
+        showToast("تم التعرف على البوت والانتقال للخطوة الثانية");
+      } else {
+        showToast("لم يتم رصد البوت كمسؤول بعد، تأكد من إضافته ثم أعد المحاولة");
+      }
+    } catch (err) {
+      showToast(getErrorMessage(err));
+    } finally {
+      checkBotNowBtn.disabled = false;
+    }
+  });
+
+  document.getElementById("channel-select-detected")?.addEventListener("change", (e) => {
+    const val = e.target.value;
+    const found = detectedChannelsList.find(
+      (ch) => String(ch?.id ?? ch?.chatId ?? "") === String(val)
+    );
+    if (found) {
+      selectedDetectedChannel = found;
+      renderDetectedChannelPreview(found);
+    }
+  });
+
+  nextToStep3Btn?.addEventListener("click", () => {
+    const selectEl = document.getElementById("channel-select-detected");
+    const manualVal = input?.value?.trim() || "";
+    if (!selectEl?.value && !selectedDetectedChannel && !manualVal) {
+      showToast("يرجى اختيار قناة مرصودة أو إدخال معرف القناة أولاً");
+      return;
+    }
+    goToStep(3);
+  });
+
+  backToStep1Btn?.addEventListener("click", () => {
+    goToStep(1);
+  });
+
+  backToStep2Btn?.addEventListener("click", () => {
+    goToStep(2);
+  });
+
+  confirmAddChannelBtn?.addEventListener("click", finalizeChannelRegistration);
+
   // ==================== Wizard & Detailed Bindings ====================
   document.getElementById("btn-open-add-channel-wizard")?.addEventListener("click", () => {
     setPanelState("add-channel-wizard");
   });
 
   document.getElementById("btn-close-add-channel")?.addEventListener("click", () => {
+    stopPolling();
+    setPanelState("add-channel-panel", false);
     setPanelState("add-channel-wizard", false);
-  });
-
-  document.getElementById("btn-open-bot-permissions")?.addEventListener("click", () => {
-    renderBotPermissionsGuide(activeBotUsername);
-    setPanelState("bot-permissions-panel");
-  });
-
-  document.getElementById("btn-close-bot-permissions")?.addEventListener("click", () => {
-    setPanelState("bot-permissions-panel", false);
   });
 
   document.getElementById("form-add-channel")?.addEventListener("submit", async (e) => {
@@ -474,7 +782,10 @@ export function initChannelsModule(apiServiceOrCtx) {
 
       if (panel && !panel.classList.contains("hidden")) {
         const selectEl = document.getElementById("channel-select-detected");
-        await loadDetectedChannels(selectEl).catch(() => {});
+        const detected = await loadDetectedChannels(selectEl, { autoAdvance: false }).catch(
+          () => false
+        );
+        goToStep(detected ? 2 : 1);
       }
     });
   }
@@ -484,8 +795,12 @@ export function initChannelsModule(apiServiceOrCtx) {
     refreshDetectedBtn.addEventListener("click", async () => {
       const selectEl = document.getElementById("channel-select-detected");
       try {
-        await loadDetectedChannels(selectEl);
-        showToast("تم تحديث قائمة القنوات المرصودة");
+        const detected = await loadDetectedChannels(selectEl, { autoAdvance: true });
+        showToast(
+          detected
+            ? "تم التعرف على القناة والانتقال للخطوة الثانية"
+            : "تم تحديث قائمة القنوات المرصودة"
+        );
       } catch (err) {
         showToast(getErrorMessage(err));
       }
@@ -495,11 +810,12 @@ export function initChannelsModule(apiServiceOrCtx) {
   if (toggleListBtn && !toggleListBtn.dataset.channelListToggleBound) {
     toggleListBtn.dataset.channelListToggleBound = "true";
     toggleListBtn.addEventListener("click", async () => {
+      stopPolling();
       setPanelState("my-channels-panel");
       const myPanel = document.getElementById("my-channels-panel");
       if (myPanel && !myPanel.classList.contains("hidden")) {
         const selectEl = document.getElementById("channel-select-detected");
-        await loadDetectedChannels(selectEl).catch(() => {});
+        await loadDetectedChannels(selectEl, { autoAdvance: false }).catch(() => {});
         renderMyChannelsList();
       }
     });
@@ -507,48 +823,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   if (submitConfigBtn && !submitConfigBtn.dataset.channelConfigBound) {
     submitConfigBtn.dataset.channelConfigBound = "true";
-    submitConfigBtn.addEventListener("click", async () => {
-      const channelId = document.getElementById("channel-select-detected")?.value;
-      const cpmPrice = Number(document.getElementById("channel-cpm-price")?.value);
-      const language = document.getElementById("channel-language")?.value;
-      const category = document.getElementById("channel-category")?.value;
-      const ownerId = resolveUserId();
-
-      if (!channelId) {
-        showToast("يرجى اختيار قناة تم إضافة البوت إليها أولاً");
-        return;
-      }
-      if (Number.isNaN(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
-        showToast("يجب أن يكون السعر بين 1$ و 3$");
-        return;
-      }
-      if (!apiService || typeof apiService.configureChannel !== "function") {
-        showToast(safeTranslate("error_generic", "Error"));
-        return;
-      }
-
-      submitConfigBtn.disabled = true;
-      try {
-        const res = await apiService.configureChannel({
-          channelId,
-          ownerId,
-          cpmPrice,
-          language,
-          category
-        });
-        showToast(
-          res?.channel?.status === "approved"
-            ? "تم قبول القناة تلقائياً ونشر إعلان المنصة المجاني"
-            : "تم حفظ القناة وإرسالها للمراجعة"
-        );
-        await loadDetectedChannels(document.getElementById("channel-select-detected"));
-        renderMyChannelsList();
-      } catch (err) {
-        showToast(getErrorMessage(err));
-      } finally {
-        submitConfigBtn.disabled = false;
-      }
-    });
+    submitConfigBtn.addEventListener("click", finalizeChannelRegistration);
   }
 
   if (submitBtn && !submitBtn.dataset.channelSubmitBound) {
@@ -567,7 +842,9 @@ export function initChannelsModule(apiServiceOrCtx) {
       try {
         await apiService.addChannel(username);
         input.value = "";
+        stopPolling();
         panel?.classList.add("hidden");
+        goToStep(1, { silent: true });
         showToast("✓");
         await loadChannels();
       } catch (err) {
