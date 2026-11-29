@@ -188,7 +188,7 @@ export class ApiService {
     });
   }
 
-  // ==================== Channels & Campaigns & Media ====================
+  // ==================== Channels (3-Step Discovery & Onboarding) ====================
 
   getChannels() {
     return this.request("/channels");
@@ -208,10 +208,68 @@ export class ApiService {
     });
   }
 
+  // الخطوة 1: فحص حالة اكتشاف القناة والانتقال التلقائي عند إضافة البوت كمسؤول
+  checkChannelDiscovery(userId = "", channelHint = "") {
+    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const params = new URLSearchParams();
+    if (resolvedUserId) params.set("userId", resolvedUserId);
+    if (channelHint) params.set("channel", String(channelHint).trim());
+    const qs = params.toString();
+
+    return this.request(`/channels/discovery/check${qs ? `?${qs}` : ""}`, {
+      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+    });
+  }
+
+  getDetectedChannels(userId = "") {
+    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    return this.request(`/channels/discovery${qs}`, {
+      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+    });
+  }
+
+  // الخطوة 2: حفظ إعدادات القناة المكتشفة والانتقال للخطوة الثالثة
   configureChannel(payload = {}) {
+    const resolvedUserId = String(
+      payload?.ownerId || payload?.userId || this.defaultUserId || ""
+    ).trim();
     return this.request("/channels/configure", {
       method: "POST",
-      body: JSON.stringify(payload)
+      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      body: JSON.stringify({
+        ...payload,
+        ...(resolvedUserId ? { ownerId: resolvedUserId, userId: resolvedUserId } : {})
+      })
+    });
+  }
+
+  advanceChannelStep(payload = {}) {
+    const resolvedUserId = String(
+      payload?.ownerId || payload?.userId || this.defaultUserId || ""
+    ).trim();
+    return this.request("/channels/onboarding/step", {
+      method: "POST",
+      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      body: JSON.stringify({
+        ...payload,
+        ...(resolvedUserId ? { ownerId: resolvedUserId, userId: resolvedUserId } : {})
+      })
+    });
+  }
+
+  // الخطوة 3: تأكيد الإضافة وحفظ القناة نهائياً لتظهر ضمن قنوات الناشر الجاهزة للحملات
+  confirmChannelRegistration(payload = {}) {
+    const resolvedUserId = String(
+      payload?.ownerId || payload?.userId || this.defaultUserId || ""
+    ).trim();
+    return this.request("/channels/confirm", {
+      method: "POST",
+      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      body: JSON.stringify({
+        ...payload,
+        ...(resolvedUserId ? { ownerId: resolvedUserId, userId: resolvedUserId } : {})
+      })
     });
   }
 
@@ -219,6 +277,8 @@ export class ApiService {
     const qs = new URLSearchParams(params).toString();
     return this.request(`/channels/verified?${qs}`);
   }
+
+  // ==================== Campaigns & Media ====================
 
   uploadMedia(file) {
     const fd = new FormData();
@@ -404,7 +464,13 @@ export const api = {
   getMeta: () => getSharedApiClient().getMeta(),
   initUser: (telegramUser, startParam) => getSharedApiClient().initUser(telegramUser, startParam),
   getMyChannels: (ownerId) => getSharedApiClient(ownerId).getMyChannels(ownerId),
+  checkChannelDiscovery: (userId, channelHint) =>
+    getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint),
+  getDetectedChannels: (userId) => getSharedApiClient(userId).getDetectedChannels(userId),
   configureChannel: (payload) => getSharedApiClient(payload?.ownerId).configureChannel(payload),
+  advanceChannelStep: (payload) => getSharedApiClient(payload?.ownerId).advanceChannelStep(payload),
+  confirmChannelRegistration: (payload) =>
+    getSharedApiClient(payload?.ownerId).confirmChannelRegistration(payload),
   getVerifiedChannels: (params = {}) => getSharedApiClient().getVerifiedChannels(params),
   toggleFavoriteChannel: (userId, channelId) =>
     getSharedApiClient(userId).toggleFavoriteChannel(userId, channelId),
@@ -456,6 +522,22 @@ export function fetchMyChannels(ownerTelegramId) {
 
 export function fetchVerifiedChannels() {
   return requestApi("/channels?verifiedOnly=true");
+}
+
+export function checkChannelDiscovery(userId, channelHint = "") {
+  return getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint);
+}
+
+export function getDetectedChannels(userId) {
+  return getSharedApiClient(userId).getDetectedChannels(userId);
+}
+
+export function advanceChannelStep(payload) {
+  return getSharedApiClient(payload?.ownerId || payload?.userId).advanceChannelStep(payload);
+}
+
+export function confirmChannelRegistration(payload) {
+  return getSharedApiClient(payload?.ownerId || payload?.userId).confirmChannelRegistration(payload);
 }
 
 export function createOrLinkChannel(payload) {
