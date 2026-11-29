@@ -1946,7 +1946,93 @@ app.post(
   })
 );
 
-// ==================== مسارات القنوات (قنواتي + السوق المعتمد) ====================
+// ==================== مسارات القنوات (قنواتي + الاكتشاف التلقائي + السوق المعتمد) ====================
+
+app.get(
+  "/api/channels/detected",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const ownerSnap = await collections.channels.where("ownerId", "==", req.uid).get();
+    const awaitingSnap = await collections.channels
+      .where("status", "==", "awaiting_setup")
+      .get();
+
+    const docMap = new Map();
+    for (const d of ownerSnap.docs) {
+      docMap.set(d.id, d);
+    }
+    for (const d of awaitingSnap.docs) {
+      const data = d.data() || {};
+      const ownerId = String(data.ownerId || data.ownerTelegramId || "");
+      if (!ownerId || ownerId === req.uid) {
+        docMap.set(d.id, d);
+      }
+    }
+
+    const botInfo = BOT_TOKEN ? await telegramApi("getMe").catch(() => null) : null;
+    const detected = [];
+
+    for (const [docId, docSnap] of docMap.entries()) {
+      const data = docSnap.data() || {};
+      const chatId = data.chatId || docId;
+      let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
+      let subscribers = Number(data.subscribers || 0);
+      let title = data.title || data.username || String(chatId);
+      let photoUrl = data.photoUrl || "";
+
+      if (BOT_TOKEN && botInfo?.id && chatId) {
+        try {
+          const member = await telegramApi("getChatMember", {
+            chat_id: chatId,
+            user_id: botInfo.id
+          });
+          const chatInfo = await telegramApi("getChat", { chat_id: chatId });
+          subscribers = Number(
+            await telegramApi("getChatMemberCount", { chat_id: chatId })
+          );
+          title = chatInfo.title || title;
+          botHasAdmin =
+            member.status === "creator" ||
+            (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
+          if (chatInfo.photo?.big_file_id) {
+            const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
+            photoUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileInfo.file_path}`;
+          }
+
+          await docSnap.ref.update({
+            ownerId: data.ownerId || req.uid,
+            ownerTelegramId: data.ownerTelegramId || req.uid,
+            title,
+            photoUrl,
+            subscribers,
+            botHasAdmin,
+            botIsAdmin: botHasAdmin,
+            updatedAt: Date.now()
+          });
+        } catch {}
+      }
+
+      if (botHasAdmin) {
+        detected.push({
+          id: docId,
+          chatId,
+          username: data.username || "",
+          title,
+          photoUrl,
+          subscribers,
+          cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
+          language: data.language || "ar",
+          category: data.category || "other",
+          status: data.status || "awaiting_setup",
+          botHasAdmin: true,
+          botIsAdmin: true
+        });
+      }
+    }
+
+    res.json({ channels: detected });
+  })
+);
 
 app.get(
   "/api/channels",
@@ -2105,7 +2191,7 @@ app.post(
 
     const data = snap.data();
     const ownerId = String(data.ownerId || data.ownerTelegramId || "");
-    if (ownerId !== req.uid) {
+    if (ownerId && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه القناة" });
     }
 
@@ -2138,6 +2224,8 @@ app.post(
 
     if (!botHasAdmin) {
       await channelRef.update({
+        ownerId: ownerId || req.uid,
+        ownerTelegramId: ownerId || req.uid,
         cpmPrice: priceNum,
         language,
         category,
@@ -2156,6 +2244,8 @@ app.post(
       subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
 
     await channelRef.update({
+      ownerId: ownerId || req.uid,
+      ownerTelegramId: ownerId || req.uid,
       title,
       photoUrl,
       subscribers,
@@ -2170,6 +2260,8 @@ app.post(
 
     const updatedData = {
       ...data,
+      ownerId: ownerId || req.uid,
+      ownerTelegramId: ownerId || req.uid,
       title,
       photoUrl,
       subscribers,
