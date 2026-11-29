@@ -52,6 +52,7 @@ export const FieldValue = admin.firestore.FieldValue;
 export const Collections = {
   USERS: "users",
   CHANNELS: "channels",
+  DETECTED_CHANNELS: "detected_channels",
   CAMPAIGNS: "campaigns",
   DRAFTS: "campaign_drafts",
   POST_LOGS: "post_logs",
@@ -84,7 +85,8 @@ export const CONFIG = {
   REFERRAL_COMMISSION_RATE: 0.1,
   MIN_DEPOSIT: 10.0,
   MIN_WITHDRAWAL: 30.0,
-  WITHDRAWAL_FEE: 3.0
+  WITHDRAWAL_FEE: 3.0,
+  CHANNEL_POLL_INTERVAL_MS: 3000
 };
 
 export const WALLET_CONSTANTS = {
@@ -125,7 +127,23 @@ export const WITHDRAWAL_STEPS = [
   "completed"
 ];
 
+export const CHANNEL_ONBOARDING_STEPS = {
+  ADD_BOT_ADMIN: 1,
+  CONFIGURE_CHANNEL: 2,
+  CONFIRM_REGISTRATION: 3
+};
+
+export const CHANNEL_DISCOVERY_STATUS = {
+  WAITING_FOR_ADMIN: "waiting_for_admin",
+  DETECTED: "detected",
+  CONFIGURED: "configured",
+  CONFIRMED: "confirmed",
+  EXPIRED: "expired"
+};
+
 export const CHANNEL_STATUS = {
+  AWAITING_SETUP: "awaiting_setup",
+  DISCOVERED: "discovered",
   PENDING_REVIEW: "pending_review",
   PENDING_ADMIN: "pending_admin",
   APPROVED: "approved",
@@ -180,6 +198,16 @@ export const CHANNEL_CATEGORIES = [
   { id: "sports", name: "الرياضة", ar: "⚽ الرياضة", en: "⚽ Sports" },
   { id: "other", name: "أخرى", ar: "🌐 أخرى", en: "🌐 Other" }
 ];
+
+// بناء رابط الإضافة المباشر للبوت كمشرف في القناة
+export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, startParam = "") {
+  const cleanBot = String(botUsername || CONFIG.BOT_USERNAME)
+    .replace(/^@/, "")
+    .trim();
+  const baseUrl = `https://t.me/${cleanBot}?startchannel=true`;
+  if (!startParam) return baseUrl;
+  return `${baseUrl}&admin=post_messages+edit_messages+delete_messages`;
+}
 
 // دوال التحقق وتقريب المبالغ
 export function roundMoney(amount) {
@@ -267,7 +295,33 @@ export function createUserSchema(telegramUser, referrerId = null) {
   });
 }
 
-// نموذج بيانات القناة (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
+// نموذج سجل القناة المكتشفة مؤقتاً عبر my_chat_member قبل التأكيد النهائي
+export function createDetectedChannelRecord(input = {}) {
+  const now = Date.now();
+  const subscribers = Number(input.subscribers ?? input.memberCount ?? 0);
+  const chatId = String(input.chatId ?? input.chat_id ?? "").trim();
+  const cleanUsername = String(input.username || "").replace(/^@/, "").trim();
+
+  return {
+    id: input.id || (chatId ? `${String(input.discoveredByUserId || input.ownerId || "anon")}_${chatId}` : ""),
+    chatId,
+    username: cleanUsername,
+    title: String(input.title || cleanUsername || chatId || ""),
+    photoUrl: input.photoUrl || "",
+    subscribers: Number.isFinite(subscribers) ? subscribers : 0,
+    discoveredByUserId: String(
+      input.discoveredByUserId ?? input.ownerId ?? input.actorUserId ?? ""
+    ).trim(),
+    botHasAdmin: Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true),
+    permissionsVerified: Boolean(input.permissionsVerified ?? input.botHasAdmin ?? true),
+    discoveryStatus: input.discoveryStatus || CHANNEL_DISCOVERY_STATUS.DETECTED,
+    currentStep: Number(input.currentStep || CHANNEL_ONBOARDING_STEPS.CONFIGURE_CHANNEL),
+    detectedAt: input.detectedAt ?? now,
+    updatedAt: input.updatedAt ?? now
+  };
+}
+
+// نموذج بيانات القناة (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة والخطوات الثلاث)
 export function createChannelSchema(input = {}) {
   const subscribers = Number(input.subscribers ?? 0);
   const rawCpm = Number(input.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
@@ -305,10 +359,13 @@ export function createChannelSchema(input = {}) {
 
   const botHasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
   const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
+  const onboardingStep = Number(
+    input.onboardingStep ?? CHANNEL_ONBOARDING_STEPS.CONFIRM_REGISTRATION
+  );
 
   return {
     chatId: String(input.chatId ?? ""),
-    username: String(input.username || ""),
+    username: String(input.username || "").replace(/^@/, "").trim(),
     title: String(input.title || ""),
     photoUrl: input.photoUrl || "",
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
@@ -319,7 +376,10 @@ export function createChannelSchema(input = {}) {
     status:
       input.status ||
       (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN),
+    onboardingStep,
     botHasAdmin,
+    permissionsVerified: Boolean(input.permissionsVerified ?? botHasAdmin),
+    discoveredViaEvent: Boolean(input.discoveredViaEvent ?? false),
     promoPostSent,
     promoMessageId: input.promoMessageId ?? null,
     totalViewsDelivered: Number(input.totalViewsDelivered || 0),
