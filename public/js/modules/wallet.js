@@ -28,6 +28,7 @@ let optionalUi = {};
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
 let latestInvitePayload = null;
+let latestAdvertiserBalance = 0;
 
 const helpersReady = Promise.all([
   safeImport("./api.js").then((mod) => {
@@ -37,6 +38,28 @@ const helpersReady = Promise.all([
     optionalUi = mod || {};
   })
 ]);
+
+export function getAdvertiserAvailableBalance() {
+  const num = Number(latestAdvertiserBalance);
+  return Number.isFinite(num) ? Math.max(0, num) : 0;
+}
+
+export function checkCampaignBudgetAvailability(budgetUsd) {
+  const budget = Number(budgetUsd);
+  const available = getAdvertiserAvailableBalance();
+  if (!Number.isFinite(budget) || budget <= 0) {
+    return { ok: false, available, required: 0, shortfall: 0 };
+  }
+  if (available + 1e-9 < budget) {
+    return {
+      ok: false,
+      available,
+      required: budget,
+      shortfall: Number((budget - available).toFixed(2))
+    };
+  }
+  return { ok: true, available, required: budget, shortfall: 0 };
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -146,7 +169,6 @@ function buildReferralShareMessage(referralLink) {
     ? headline.replace(brandWord, `<a href="${escapeHtml(referralLink)}">${brandWord}</a>`)
     : `${escapeHtml(headline)} <a href="${escapeHtml(referralLink)}">${brandWord}</a>`;
 
-  // النص المنسّق لا يحتوي على رابط نصي في الأعلى أو الأسفل، بل داخل كلمة Telega.ads فقط
   const htmlText =
     latestInvitePayload?.inviteHtml || `${formattedHeadline}\n${escapeHtml(subline)}`;
   const plainText =
@@ -204,7 +226,6 @@ export async function triggerReferralShare(userId, getBotUsername) {
   const tgWebApp = window.Telegram && window.Telegram.WebApp;
   const chatTypes = ["users", "groups", "supergroups", "channels"];
 
-  // الطريقة الأساسية في تيليجرام لإرسال رسالة HTML تحتوي على <a href="...">Telega.ads</a> + زر Open بدون أي رابط نصي ظاهر
   if (tgWebApp && typeof tgWebApp.switchInlineQuery === "function") {
     const inlinePayload = `ref_${refCode}`;
     try {
@@ -220,7 +241,6 @@ export async function triggerReferralShare(userId, getBotUsername) {
     }
   }
 
-  // خيار احتياطي عبر رابط المشاركة بدون تكرار الرابط داخل النص
   const fallbackShareUrl = `https://t.me/share/url?url=${encodeURIComponent(
     referralLink
   )}&text=${encodeURIComponent(plainText)}`;
@@ -264,11 +284,17 @@ function renderBalances(wallet) {
 
   const advBalance = wallet.advertiserBalance ?? wallet.balanceUsd ?? 0;
   const pubBalance = wallet.publisherBalance ?? wallet.availableEarningsUsd ?? 0;
+  latestAdvertiserBalance = Number.isFinite(Number(advBalance)) ? Number(advBalance) : 0;
 
   const advEl = document.getElementById("advertiser-balance");
   const pubEl = document.getElementById("publisher-balance");
   if (advEl) advEl.textContent = formatMoney(advBalance);
   if (pubEl) pubEl.textContent = formatMoney(pubBalance);
+
+  const wizardAdvBalanceEl = document.getElementById("wizard-advertiser-balance");
+  if (wizardAdvBalanceEl) {
+    wizardAdvBalanceEl.textContent = formatMoney(advBalance);
+  }
 
   const balanceMap = {
     statBalanceUsd: wallet.balanceUsd ?? advBalance,
@@ -289,6 +315,16 @@ function renderBalances(wallet) {
   const trcInput = document.getElementById("trc20AddressInput");
   if (trcInput && document.activeElement !== trcInput && wallet.trc20WalletAddress) {
     trcInput.value = wallet.trc20WalletAddress;
+  }
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent("telega:wallet-updated", {
+        detail: { advertiserBalance: latestAdvertiserBalance, wallet }
+      })
+    );
+  } catch {
+    // تجاهل أخطاء الحدث
   }
 }
 
