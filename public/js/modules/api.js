@@ -208,7 +208,6 @@ export class ApiService {
     });
   }
 
-  // الخطوة 1: فحص حالة اكتشاف القناة والانتقال التلقائي عند إضافة البوت كمسؤول
   checkChannelDiscovery(userId = "", channelHint = "") {
     const resolvedUserId = String(userId || this.defaultUserId || "").trim();
     const params = new URLSearchParams();
@@ -229,7 +228,6 @@ export class ApiService {
     });
   }
 
-  // الخطوة 2: حفظ إعدادات القناة المكتشفة والانتقال للخطوة الثالثة
   configureChannel(payload = {}) {
     const resolvedUserId = String(
       payload?.ownerId || payload?.userId || this.defaultUserId || ""
@@ -258,7 +256,6 @@ export class ApiService {
     });
   }
 
-  // الخطوة 3: تأكيد الإضافة وحفظ القناة نهائياً لتظهر ضمن قنوات الناشر الجاهزة للحملات
   confirmChannelRegistration(payload = {}) {
     const resolvedUserId = String(
       payload?.ownerId || payload?.userId || this.defaultUserId || ""
@@ -300,6 +297,13 @@ export class ApiService {
     });
   }
 
+  updateCampaign(campaignId, payload = {}) {
+    return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload)
+    });
+  }
+
   getMyCampaigns(advertiserId = "") {
     const resolvedId = String(advertiserId || this.defaultUserId || "").trim();
     return this.request(`/campaigns/mine?advertiserId=${encodeURIComponent(resolvedId)}`, {
@@ -312,6 +316,14 @@ export class ApiService {
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/resume`, {
       method: "POST",
       body: JSON.stringify({ advertiserId: resolvedId || advertiserId, addBudget })
+    });
+  }
+
+  settleCampaign(campaignId, spentUsd) {
+    const body = spentUsd !== undefined ? { spentUsd } : {};
+    return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/settle`, {
+      method: "POST",
+      body: JSON.stringify(body)
     });
   }
 
@@ -477,10 +489,14 @@ export const api = {
   uploadMedia: (file) => getSharedApiClient().uploadMedia(file),
   createCampaign: (payload) =>
     getSharedApiClient(payload?.userId || payload?.advertiserId).createCampaign(payload),
+  updateCampaign: (campaignId, payload) =>
+    getSharedApiClient().updateCampaign(campaignId, payload),
   getMyCampaigns: (advertiserId) =>
     getSharedApiClient(advertiserId).getMyCampaigns(advertiserId),
   resumeCampaign: (campaignId, advertiserId, addBudget = 0) =>
     getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget),
+  settleCampaign: (campaignId, spentUsd) =>
+    getSharedApiClient().settleCampaign(campaignId, spentUsd),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
   getNotifications: (userId = "") => getSharedApiClient(userId).getNotifications(userId),
   getPendingAdminChannels: (adminId = "") =>
@@ -491,7 +507,7 @@ export const api = {
   createBackup: (adminId = "") => getSharedApiClient(adminId).createBackup(adminId)
 };
 
-// ==================== Named Helper Exports (Merged Old & New) ====================
+// ==================== Named Helper Exports ====================
 
 export function fetchMeta() {
   return requestApi("/meta");
@@ -521,7 +537,7 @@ export function fetchMyChannels(ownerTelegramId) {
 }
 
 export function fetchVerifiedChannels() {
-  return requestApi("/channels?verifiedOnly=true");
+  return requestApi("/channels/verified");
 }
 
 export function checkChannelDiscovery(userId, channelHint = "") {
@@ -560,7 +576,7 @@ export function updateChannelSettings(channelId, payload) {
 
 export function toggleFavoriteChannel(userIdOrTelegramId, channelId) {
   const resolvedUserId = String(userIdOrTelegramId || getSavedUserId() || "").trim();
-  return requestApi(`/users/${encodeURIComponent(resolvedUserId)}/favorites`, {
+  return requestApi("/user/favorites", {
     method: "POST",
     headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
     body: JSON.stringify({ channelId, userId: resolvedUserId })
