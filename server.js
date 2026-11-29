@@ -48,7 +48,6 @@ app.use(cors());
 app.use(express.json({ limit: "25mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-// تحميل آمن للحزم الاختيارية لمنع توقف الخادم في حال عدم تثبيتها في package.json
 let TelegramBot = null;
 try {
   const tgMod = await import("node-telegram-bot-api");
@@ -100,7 +99,9 @@ const config = {
 };
 
 const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
-const BOT_USERNAME = (process.env.BOT_USERNAME || CONFIG.BOT_USERNAME || "adTelega_bot").trim();
+const BOT_USERNAME = (process.env.BOT_USERNAME || CONFIG.BOT_USERNAME || "adTelega_bot")
+  .trim()
+  .replace(/^@/, "");
 const OWNER_ID = String(
   process.env.ADMIN_TELEGRAM_ID || process.env.OWNER_TELEGRAM_ID || ""
 ).trim();
@@ -158,6 +159,21 @@ function sortByCreatedAtDesc(items) {
 
 function isUserAdmin(uid) {
   return Boolean(uid) && ADMIN_IDS.has(String(uid).trim());
+}
+
+function escapeHtmlAttr(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeHtmlText(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 // ==================== استدعاء Telegram Bot API مباشرة أو عبر المكتبة ====================
@@ -406,22 +422,35 @@ async function notifyAdmins(title, message) {
   }
 }
 
-function buildPlatformPromoText() {
+function buildReferralLink(publisherId) {
+  const cleanId = String(publisherId || "").trim();
+  if (!cleanId) {
+    return `https://t.me/${BOT_USERNAME}`;
+  }
+  const encodedParam = cleanId.startsWith("ref_")
+    ? encodeURIComponent(cleanId)
+    : `ref_${encodeURIComponent(cleanId)}`;
+  return `https://t.me/${BOT_USERNAME}?start=${encodedParam}`;
+}
+
+function buildPlatformPromoText(publisherId = "") {
+  const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
   return (
-    "✨ إعلانك يصل بدقة، وقناتك تكسب بدون تعقيد.\n" +
-    "أطلق حملتك أو حقق الدخل من قناتك مع تتبع لحظي وعوائد إحالة مستمرة ⚡"
+    `🌟 انضم إلى شبكة <a href="${refLink}">Telega.ads</a> وحقق نجاحك الإعلاني!\n` +
+    `🚀 سجل الآن وابدأ في الربح أو الإعلان:`
   );
 }
 
-function buildReferralLink(publisherId) {
-  return WEBAPP_URL
-    ? `${WEBAPP_URL}?start=ref_${publisherId}`
-    : `https://t.me/${BOT_USERNAME}?start=ref_${publisherId}`;
+function buildOpenButtonMarkup(publisherId = "") {
+  const refLink = buildReferralLink(publisherId);
+  return {
+    inline_keyboard: [[{ text: "Open", url: refLink }]]
+  };
 }
 
 function formatAdvertiserPost(campaign, publisherId) {
-  const refLink = buildReferralLink(publisherId);
-  const bodyText = campaign.adText || campaign.postText || campaign.content || "";
+  const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
+  const bodyText = escapeHtmlText(campaign.adText || campaign.postText || campaign.content || "");
   return `${bodyText}\n\n—\nPowered by <a href="${refLink}">Telega.ads</a>`;
 }
 
@@ -433,14 +462,13 @@ async function publishPlatformFreePromo(channelRef, channelData) {
   if (!BOT_TOKEN || alreadySent || !hasAdmin) return;
 
   try {
-    const ownerId = channelData.ownerId || channelData.ownerTelegramId;
-    const refLink = buildReferralLink(ownerId);
+    const ownerId = channelData.ownerId || channelData.ownerTelegramId || "";
     const sentMsg = await telegramApi("sendMessage", {
       chat_id: channelData.chatId,
-      text: buildPlatformPromoText(),
-      reply_markup: {
-        inline_keyboard: [[{ text: "Open ←", url: refLink }]]
-      }
+      text: buildPlatformPromoText(ownerId),
+      parse_mode: "HTML",
+      disable_web_page_preview: false,
+      reply_markup: buildOpenButtonMarkup(ownerId)
     });
 
     await channelRef.update({
@@ -1237,19 +1265,10 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
 
       await telegramApi("sendMessage", {
         chat_id: chatId,
-        text: buildPlatformPromoText(),
-        reply_markup: {
-          inline_keyboard: [
-            [
-              {
-                text: "Open ←",
-                ...(WEBAPP_URL
-                  ? { web_app: { url: WEBAPP_URL } }
-                  : { url: `https://t.me/${BOT_USERNAME}` })
-              }
-            ]
-          ]
-        }
+        text: buildPlatformPromoText(userId),
+        parse_mode: "HTML",
+        disable_web_page_preview: false,
+        reply_markup: buildOpenButtonMarkup(userId)
       });
     }
   }
@@ -2587,8 +2606,13 @@ app.get(
         .filter((tx) => tx && tx.type === TRANSACTION_TYPES.REFERRAL_COMMISSION)
     ).slice(0, 25);
 
+    const referralLink = buildReferralLink(req.uid);
+
     return res.json({
       referralCode: userData.referralCode || req.uid,
+      referralLink,
+      shareText: buildPlatformPromoText(req.uid),
+      buttonText: "Open",
       commissionRate: config.referralCommissionRate,
       referralEarningsUsd: roundMoney(userData.referralEarningsUsd || 0),
       referredCount: referredUsers.length,
