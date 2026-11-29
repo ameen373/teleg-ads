@@ -27,6 +27,7 @@ let optionalApi = {};
 let optionalUi = {};
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
+let latestInvitePayload = null;
 
 const helpersReady = Promise.all([
   safeImport("./api.js").then((mod) => {
@@ -102,22 +103,18 @@ function getTxLabel(type) {
   return String(type || "Transaction");
 }
 
-function encodeRefCode(rawId) {
-  const str = String(rawId || "guest");
-  try {
-    if (typeof btoa === "function") {
-      return btoa(str).replace(/=/g, "");
-    }
-  } catch {
-    // إذا احتوى المعرّف على محارف خارج Latin1 نستخدم ترميز URI
-  }
-  return encodeURIComponent(str);
+function normalizeRefCode(rawId) {
+  return String(rawId || "guest")
+    .trim()
+    .replace(/^ref_/i, "");
 }
 
 function resolveBotUsername(getBotUsername) {
   const raw =
     (typeof getBotUsername === "function" ? getBotUsername() : getBotUsername) ||
+    latestInvitePayload?.botUsername ||
     activeBotUsername ||
+    window.__TELEGA_META__?.botUsername ||
     window.TELEGA_BOT_USERNAME ||
     "adTelega_bot";
   const cleaned = String(raw).replace(/^@/, "").trim() || "adTelega_bot";
@@ -125,11 +122,13 @@ function resolveBotUsername(getBotUsername) {
   return cleaned;
 }
 
-function buildReferralLink(userId, getBotUsername) {
-  const uid = userId || activeUserId || "guest";
+export function buildUnifiedReferralLink(userId, getBotUsername) {
+  if (latestInvitePayload?.referralLink && (!userId || String(userId) === String(activeUserId))) {
+    return latestInvitePayload.referralLink;
+  }
+  const refCode = normalizeRefCode(userId || activeUserId || "guest");
   const cleanBot = resolveBotUsername(getBotUsername);
-  const refCode = encodeRefCode(uid);
-  return `https://t.me/${cleanBot}?start=ref_${refCode}`;
+  return `https://t.me/${cleanBot}?start=ref_${encodeURIComponent(refCode)}`;
 }
 
 function buildReferralShareMessage(referralLink) {
@@ -139,29 +138,75 @@ function buildReferralShareMessage(referralLink) {
   );
   const subline = safeTranslate(
     "referralShareSubline",
-    "🚀 سجل الآن وابدأ في الربح أو الإعلان:"
+    "🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة."
   );
 
   const brandWord = "Telega.ads";
   const formattedHeadline = headline.includes(brandWord)
     ? headline.replace(brandWord, `<a href="${escapeHtml(referralLink)}">${brandWord}</a>`)
-    : `${escapeHtml(headline)}\n<a href="${escapeHtml(referralLink)}">${brandWord}</a>`;
+    : `${escapeHtml(headline)} <a href="${escapeHtml(referralLink)}">${brandWord}</a>`;
 
-  const plainText = `${headline}\n${subline}\n${referralLink}`;
-  const htmlText = `${formattedHeadline}\n${escapeHtml(subline)}`;
+  // النص المنسّق لا يحتوي على رابط نصي في الأعلى أو الأسفل، بل داخل كلمة Telega.ads فقط
+  const htmlText =
+    latestInvitePayload?.inviteHtml || `${formattedHeadline}\n${escapeHtml(subline)}`;
+  const plainText =
+    latestInvitePayload?.invitePlainText || `${headline}\n${subline}`;
 
   return { plainText, htmlText };
 }
 
-function triggerReferralShare(userId, getBotUsername) {
-  const referralLink = buildReferralLink(userId, getBotUsername);
-  const { plainText } = buildReferralShareMessage(referralLink);
+export function setInvitePayloadCache(invitePayload) {
+  if (!invitePayload || typeof invitePayload !== "object") return;
+  latestInvitePayload = invitePayload;
+  if (invitePayload.botUsername) {
+    activeBotUsername = String(invitePayload.botUsername).replace(/^@/, "").trim() || activeBotUsername;
+  }
+}
+
+async function fetchLatestInviteFromServer(userId) {
+  try {
+    const initData = window.Telegram?.WebApp?.initData || "";
+    const lang = document.documentElement.lang || "ar";
+    const headers = {
+      "Content-Type": "application/json"
+    };
+    if (initData) {
+      headers["x-telegram-init-data"] = initData;
+    }
+    const res = await fetch(`/api/referrals/invite?lang=${encodeURIComponent(lang)}`, {
+      method: "GET",
+      headers
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.referralLink) {
+        setInvitePayloadCache(data);
+        return data;
+      }
+    }
+  } catch {
+    // الاعتماد على البناء المحلي الموحّد عند تعذر الاتصال
+  }
+  return latestInvitePayload;
+}
+
+export async function triggerReferralShare(userId, getBotUsername) {
+  const uid = userId || activeUserId || "guest";
+  const refCode = normalizeRefCode(uid);
   const cleanBot = resolveBotUsername(getBotUsername);
+
+  if (!latestInvitePayload) {
+    await fetchLatestInviteFromServer(uid);
+  }
+
+  const referralLink = buildUnifiedReferralLink(uid, cleanBot);
+  const { plainText } = buildReferralShareMessage(referralLink);
   const tgWebApp = window.Telegram && window.Telegram.WebApp;
   const chatTypes = ["users", "groups", "supergroups", "channels"];
 
+  // الطريقة الأساسية في تيليجرام لإرسال رسالة HTML تحتوي على <a href="...">Telega.ads</a> + زر Open بدون أي رابط نصي ظاهر
   if (tgWebApp && typeof tgWebApp.switchInlineQuery === "function") {
-    const inlinePayload = `ref_${encodeRefCode(userId || activeUserId || "guest")}`;
+    const inlinePayload = `ref_${refCode}`;
     try {
       tgWebApp.switchInlineQuery(inlinePayload, chatTypes);
       return;
@@ -175,6 +220,7 @@ function triggerReferralShare(userId, getBotUsername) {
     }
   }
 
+  // خيار احتياطي عبر رابط المشاركة بدون تكرار الرابط داخل النص
   const fallbackShareUrl = `https://t.me/share/url?url=${encodeURIComponent(
     referralLink
   )}&text=${encodeURIComponent(plainText)}`;
@@ -184,10 +230,7 @@ function triggerReferralShare(userId, getBotUsername) {
     return;
   }
 
-  const botFallbackUrl = `https://t.me/${cleanBot}?start=${encodeURIComponent(
-    `ref_${encodeRefCode(userId || activeUserId || "guest")}`
-  )}`;
-  window.open(fallbackShareUrl || botFallbackUrl, "_blank", "noopener,noreferrer");
+  window.open(fallbackShareUrl, "_blank", "noopener,noreferrer");
 }
 
 function notify(message, type = "info") {
@@ -431,6 +474,9 @@ export async function refreshWallet(userId, referredBy = "") {
   if (data.botUsername) {
     activeBotUsername = String(data.botUsername).replace(/^@/, "") || activeBotUsername;
   }
+  if (data.referral) {
+    setInvitePayloadCache(data.referral);
+  }
 
   if (data.rules && data.rules.depositAddress) {
     const depAddrInput = document.getElementById("depositAddressInput");
@@ -456,18 +502,20 @@ export function bindReferralEvents(getUserId, getBotUsername) {
     resolveBotUsername(getBotUsername);
   }
 
-  const shareBtn =
-    document.getElementById("shareReferralLinkBtn") ||
-    document.querySelector('[data-action="share-referral"]');
+  const shareButtons = [
+    document.getElementById("shareReferralLinkBtn"),
+    ...document.querySelectorAll('[data-action="share-referral"]')
+  ].filter(Boolean);
 
-  if (shareBtn && !shareBtn.dataset.bound) {
-    shareBtn.dataset.bound = "true";
-    shareBtn.addEventListener("click", () => {
+  shareButtons.forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "true";
+    btn.addEventListener("click", async () => {
       const uid =
         (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
-      triggerReferralShare(uid, getBotUsername);
+      await triggerReferralShare(uid, getBotUsername);
     });
-  }
+  });
 }
 
 export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
@@ -650,6 +698,7 @@ export async function initWalletAndReferralModule(userInternalId, botUsername, r
   }
 
   try {
+    await fetchLatestInviteFromServer(userInternalId);
     return await doRefresh();
   } catch {
     return null;
