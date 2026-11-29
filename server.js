@@ -10,33 +10,23 @@ import {
   bucket,
   FieldValue,
   Collections,
-  COLLECTIONS,
   CollectionRefs,
   CONFIG,
   WALLET_CONSTANTS,
   TRANSACTION_TYPES,
   TRANSACTION_STATUS,
   WITHDRAWAL_STEPS,
-  CHANNEL_STATUS,
-  CAMPAIGN_STATUS,
   SUPPORTED_LANGUAGES,
-  SUPPORTED_LANGUAGES_LIST,
   CHANNEL_CATEGORIES,
-  SUPPORTED_CATEGORIES,
   roundMoney,
   isValidTrc20Address,
   isValidTxid,
   createUserRecord,
-  createUserDoc,
   createUserSchema,
   createChannelSchema,
-  createChannelDoc,
   createCampaignSchema,
-  createCampaignDoc,
   createEarningHoldRecord,
   createTransactionRecord,
-  createTransactionDoc,
-  createNotificationDoc,
   createWithdrawalRequestRecord,
   upsertTelegramUser,
   logSecurityEvent
@@ -65,14 +55,6 @@ try {
   TelegramBot = tgMod.default || tgMod;
 } catch {
   TelegramBot = null;
-}
-
-let cron = null;
-try {
-  const cronMod = await import("node-cron");
-  cron = cronMod.default || cronMod;
-} catch {
-  cron = null;
 }
 
 let uploadMiddleware = (_req, _res, next) => next();
@@ -478,7 +460,7 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
 
   if (chat.type !== "channel" || !chat.username) {
     await collections.channels.doc(channelDocId).update({
-      status: CHANNEL_STATUS.REJECTED,
+      status: "rejected",
       botHasAdmin: false,
       botIsAdmin: false,
       rejectionReason: "private_or_non_public_channel",
@@ -513,13 +495,11 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
   if (!isAdmin) {
     nextStatus = "permission_lost";
   } else if (
-    channelData.status !== CHANNEL_STATUS.REJECTED &&
+    channelData.status !== "rejected" &&
     channelData.status !== "awaiting_setup"
   ) {
     nextStatus =
-      subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS
-        ? CHANNEL_STATUS.APPROVED
-        : CHANNEL_STATUS.PENDING_ADMIN;
+      subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
   }
 
   const updatedFields = {
@@ -538,7 +518,7 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
 
   const merged = { ...channelData, ...updatedFields, id: channelDocId };
   if (
-    merged.status === CHANNEL_STATUS.APPROVED &&
+    merged.status === "approved" &&
     merged.botHasAdmin &&
     !merged.promoPostSent &&
     !merged.welcomePostSent
@@ -677,11 +657,9 @@ export async function handleBotMyChatMemberUpdate(update) {
     }
   } else if (prev.status === "permission_lost") {
     updates.status =
-      subscribersCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS
-        ? CHANNEL_STATUS.APPROVED
-        : CHANNEL_STATUS.PENDING_ADMIN;
+      subscribersCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
     await targetRef.update(updates);
-    if (updates.status === CHANNEL_STATUS.APPROVED && !prev.promoPostSent) {
+    if (updates.status === "approved" && !prev.promoPostSent) {
       await publishPlatformFreePromo(targetRef, { ...prev, ...updates });
     }
   } else {
@@ -703,7 +681,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
   }
 
   const hasAdmin = Boolean(channel.botHasAdmin ?? channel.botIsAdmin);
-  if (!hasAdmin || channel.status !== CHANNEL_STATUS.APPROVED) {
+  if (!hasAdmin || channel.status !== "approved") {
     return { ok: false, reason: "channel_not_eligible" };
   }
 
@@ -822,7 +800,7 @@ async function dispatchCampaign(campaignDoc) {
   const t = campaign.targeting || {};
 
   const approvedSnap = await collections.channels
-    .where("status", "==", CHANNEL_STATUS.APPROVED)
+    .where("status", "==", "approved")
     .get();
 
   for (const chDoc of approvedSnap.docs) {
@@ -1141,8 +1119,8 @@ async function monitorAllChannelsPermissions() {
         ? "permission_lost"
         : ch.status === "permission_lost"
           ? subsCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS
-            ? CHANNEL_STATUS.APPROVED
-            : CHANNEL_STATUS.PENDING_ADMIN
+            ? "approved"
+            : "pending_admin"
           : ch.status;
 
       await doc.ref.update({
@@ -1177,7 +1155,7 @@ async function monitorAllChannelsPermissions() {
 async function activateDueScheduledCampaigns() {
   const now = new Date();
   const schedSnap = await collections.campaigns
-    .where("status", "==", CAMPAIGN_STATUS.SCHEDULED)
+    .where("status", "==", "scheduled")
     .get();
 
   for (const campDoc of schedSnap.docs) {
@@ -1185,7 +1163,7 @@ async function activateDueScheduledCampaigns() {
     const dueTime = camp.scheduledAt || camp.scheduleAt;
     if (dueTime && new Date(dueTime) <= now) {
       await campDoc.ref.update({
-        status: CAMPAIGN_STATUS.ACTIVE,
+        status: "active",
         updatedAt: Date.now()
       });
       const freshDoc = await campDoc.ref.get();
@@ -1265,10 +1243,9 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
             [
               {
                 text: "Open ←",
-                web_app: WEBAPP_URL
-                  ? { url: WEBAPP_URL }
-                  : undefined,
-                ...(WEBAPP_URL ? {} : { url: `https://t.me/${BOT_USERNAME}` })
+                ...(WEBAPP_URL
+                  ? { web_app: { url: WEBAPP_URL } }
+                  : { url: `https://t.me/${BOT_USERNAME}` })
               }
             ]
           ]
@@ -1944,7 +1921,7 @@ app.post(
           return res.status(400).json({ error: "القناة غير مؤهلة أو ليست عامة" });
         }
 
-        if (syncResult.channel.status === CHANNEL_STATUS.PENDING_ADMIN) {
+        if (syncResult.channel.status === "pending_admin") {
           await notifyAdmins(
             "قناة بانتظار المراجعة الإدارية",
             `القناة @${syncResult.channel.username} (${syncResult.channel.subscribers} مشترك) بانتظار قرار الإدارة.`
@@ -1971,7 +1948,7 @@ app.post(
       category: "other",
       botHasAdmin: false,
       botIsAdmin: false,
-      status: CHANNEL_STATUS.PENDING_ADMIN,
+      status: "pending_admin",
       createdAt: Date.now(),
       updatedAt: Date.now()
     });
@@ -2056,9 +2033,7 @@ app.post(
     }
 
     const nextStatus =
-      subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS
-        ? CHANNEL_STATUS.APPROVED
-        : CHANNEL_STATUS.PENDING_ADMIN;
+      subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
 
     await channelRef.update({
       title,
@@ -2085,7 +2060,7 @@ app.post(
       status: nextStatus
     };
 
-    if (nextStatus === CHANNEL_STATUS.APPROVED) {
+    if (nextStatus === "approved") {
       await publishPlatformFreePromo(channelRef, updatedData);
       await sendSystemNotification(
         req.uid,
@@ -2153,7 +2128,7 @@ app.get(
     const maxPrice = Number(req.query.maxPrice || CONFIG.MAX_CPM_PRICE);
 
     const snap = await collections.channels
-      .where("status", "==", CHANNEL_STATUS.APPROVED)
+      .where("status", "==", "approved")
       .get();
 
     const list = snap.docs
@@ -2283,10 +2258,10 @@ app.post(
     }
 
     const status = isDraft
-      ? CAMPAIGN_STATUS.DRAFT
-      : payload.scheduleType === "peak_hours" || payload.status === CAMPAIGN_STATUS.SCHEDULED
-        ? CAMPAIGN_STATUS.SCHEDULED
-        : CAMPAIGN_STATUS.ACTIVE;
+      ? "draft"
+      : payload.scheduleType === "peak_hours" || payload.status === "scheduled"
+        ? "scheduled"
+        : "active";
 
     const campaignId = generateId("cmp");
     const txId = generateId("tx");
@@ -2377,7 +2352,7 @@ app.post(
         return { id: campaignId, campaign: campaignRecord, transaction: spendTx };
       });
 
-      if (status === CAMPAIGN_STATUS.ACTIVE) {
+      if (status === "active") {
         const campaignSnap = await collections.campaigns.doc(campaignId).get();
         await dispatchCampaign(campaignSnap);
       }
@@ -2436,12 +2411,12 @@ app.post(
             budget: FieldValue.increment(addBudget),
             remainingBudgetUsd: FieldValue.increment(addBudget),
             remainingBudget: FieldValue.increment(addBudget),
-            status: CAMPAIGN_STATUS.ACTIVE,
+            status: "active",
             updatedAt: Date.now()
           });
         });
       } else {
-        await campaignRef.update({ status: CAMPAIGN_STATUS.ACTIVE, updatedAt: Date.now() });
+        await campaignRef.update({ status: "active", updatedAt: Date.now() });
       }
 
       const refreshedSnap = await campaignRef.get();
@@ -2725,10 +2700,7 @@ app.post(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
-    const decision =
-      req.body?.decision === "approve"
-        ? CHANNEL_STATUS.APPROVED
-        : CHANNEL_STATUS.REJECTED;
+    const decision = req.body?.decision === "approve" ? "approved" : "rejected";
     const channelRef = collections.channels.doc(req.params.id);
     const snap = await channelRef.get();
     if (!snap.exists) return res.status(404).json({ error: "القناة غير موجودة" });
@@ -2737,10 +2709,10 @@ app.post(
     const data = snap.data();
     const ownerId = data.ownerId || data.ownerTelegramId;
 
-    if (decision === CHANNEL_STATUS.APPROVED) {
+    if (decision === "approved") {
       await publishPlatformFreePromo(channelRef, {
         ...data,
-        status: CHANNEL_STATUS.APPROVED
+        status: "approved"
       });
       await sendSystemNotification(
         ownerId,
@@ -3151,16 +3123,6 @@ const cronSyncHandler = asyncHandler(async (req, res) => {
 
 app.get("/api/cron/sync", cronSyncHandler);
 app.post("/api/cron/run", cronSyncHandler);
-
-if (cron && !process.env.VERCEL) {
-  cron.schedule("*/5 * * * *", async () => {
-    try {
-      await runFullMonitoringCycle();
-    } catch (err) {
-      await notifyAdmins("تنبيه مراقبة الخادم", `حدث خطأ أثناء دورة المراقبة والتتبع: ${err.message}`);
-    }
-  });
-}
 
 // ==================== تقديم الواجهة ومعالجة الأخطاء ====================
 
