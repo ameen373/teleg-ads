@@ -1,16 +1,42 @@
-import { detectSmartLanguage, setLanguage, ALL_19_LANGUAGES, getLang } from "./language/i18n.js";
-import { ApiService } from "./modules/api.js";
+import {
+  detectSmartLanguage,
+  setLanguage,
+  setLang,
+  getLang,
+  applyTranslations,
+  ALL_19_LANGUAGES
+} from "./language/i18n.js";
+import { ApiService, fetchMeta, syncUser, fetchNotifications } from "./modules/api.js";
 import {
   initNavigation,
   openFaqModal,
   openLanguageModal,
   openSupportModal,
-  updateActiveNavPill
+  updateActiveNavPill,
+  switchMainTab,
+  togglePanelVisibility,
+  renderNotifications
 } from "./modules/ui.js";
-import { initChannelsModule } from "./modules/channels.js";
-import { initCampaignsModule } from "./modules/campaigns.js";
-import { initWalletAndReferralModule } from "./modules/wallet.js";
-import { initAdminModule } from "./modules/admin.js";
+import {
+  populateChannelSelects,
+  renderBotPermissionsGuide,
+  loadAndRenderMyChannels,
+  initChannelsModule
+} from "./modules/channels.js";
+import {
+  populateCampaignTargetSelects,
+  setFavoriteChannelsList,
+  loadAndRenderCampaigns,
+  initCampaignsModule
+} from "./modules/campaigns.js";
+import {
+  loadAndRenderWallet,
+  initWalletAndReferralModule
+} from "./modules/wallet.js";
+import {
+  loadAndRenderAdminPending,
+  initAdminModule
+} from "./modules/admin.js";
 
 async function safeImport(path) {
   try {
@@ -39,7 +65,7 @@ function getReferralCodeFromUrl(tg) {
 function resolveUserId(tgUser) {
   try {
     const params = new URLSearchParams(window.location.search);
-    const fromQuery = params.get("uid")?.trim();
+    const fromQuery = params.get("uid")?.trim() || params.get("tg_id")?.trim();
     if (fromQuery) {
       localStorage.setItem("telega_ads_uid", fromQuery);
       return fromQuery;
@@ -72,7 +98,7 @@ function populateSelectOptions() {
   const chCat = document.getElementById("channel-category");
   const targetCat = document.getElementById("target-category");
 
-  const activeLang = getLang();
+  const activeLang = typeof getLang === "function" ? getLang() : "en";
 
   if (langSwitcher) {
     langSwitcher.innerHTML = ALL_19_LANGUAGES.map(
@@ -98,6 +124,11 @@ function populateSelectOptions() {
     );
     if (chCat) chCat.innerHTML = catOptions.join("");
     if (targetCat) targetCat.innerHTML = `<option value="all">الكل / All</option>` + catOptions.join("");
+  }
+
+  if (Array.isArray(meta?.languages) && Array.isArray(meta?.categories)) {
+    populateChannelSelects(meta.languages, meta.categories);
+    populateCampaignTargetSelects(meta.languages, meta.categories);
   }
 }
 
@@ -158,6 +189,20 @@ async function renderReferralSection(userId, optionalHelpers) {
   }
 }
 
+async function refreshNotificationsSafe(telegramId, uiMod) {
+  if (!telegramId) return;
+  try {
+    const data = await fetchNotifications(telegramId);
+    const items = data?.notifications || [];
+    renderNotifications(items);
+    if (typeof uiMod?.renderNotificationsModal === "function") {
+      uiMod.renderNotificationsModal(items);
+    }
+  } catch {
+    // الإبقاء على استجابة الواجهة في حال فشل جلب الإشعارات
+  }
+}
+
 export async function bootstrapApp() {
   const tg = window.Telegram?.WebApp;
   if (tg) {
@@ -195,20 +240,24 @@ export async function bootstrapApp() {
   // 2. Smart Language Detection & Translations
   const detectedLang = detectSmartLanguage(tgUser.language_code);
   setLanguage(detectedLang);
-  if (typeof i18nMod.applyTranslations === "function") {
+  if (typeof applyTranslations === "function") {
     try {
-      i18nMod.applyTranslations();
+      applyTranslations();
     } catch {
       // تجاهل أخطاء الترجمة الأولية
     }
   }
 
-  // 3. Render Public Profile Info & Bottom Nav Avatar
+  // 3. Render Public Profile Info, User Badge & Bottom Nav Avatar
   const nameEl = document.getElementById("user-display-name");
   const avatarEl = document.getElementById("user-avatar");
   const navAvatarEl = document.getElementById("nav-user-avatar");
+  const badgeEl = document.getElementById("user-badge");
 
   if (nameEl) nameEl.textContent = fullName;
+  if (badgeEl) {
+    badgeEl.textContent = secretUsername ? `@${secretUsername}` : `#${currentUserId}`;
+  }
   if (avatarEl) {
     avatarEl.src = photoUrl;
     avatarEl.onerror = () => {
@@ -226,17 +275,25 @@ export async function bootstrapApp() {
   if (uidInput) uidInput.value = currentUserId;
 
   // 4. Sync with Backend & Verify Owner Privilege
-  const apiClient = new ApiService(tg?.initData || "");
+  const apiClient = new ApiService(tg?.initData || "", { userId: currentUserId });
   let isOwner = false;
   let officialChannelUrl = "https://t.me/TelegaAdsOfficial";
-  let botUsername = "TelegaAdsBot";
+  let botUsername = "adTelega_bot";
 
-  if (typeof apiMod.api?.getMeta === "function") {
-    try {
-      window.__TELEGA_META__ = await apiMod.api.getMeta();
-      populateSelectOptions();
-    } catch {
-      // عدم إيقاف التطبيق إذا لم يكن getMeta متاحاً
+  try {
+    const meta = await fetchMeta();
+    window.__TELEGA_META__ = meta;
+    if (meta?.botUsername) botUsername = meta.botUsername;
+    populateSelectOptions();
+    renderBotPermissionsGuide(botUsername);
+  } catch {
+    if (typeof apiMod.api?.getMeta === "function") {
+      try {
+        window.__TELEGA_META__ = await apiMod.api.getMeta();
+        populateSelectOptions();
+      } catch {
+        // عدم إيقاف التطبيق إذا لم يكن getMeta متاحاً
+      }
     }
   }
 
@@ -252,6 +309,24 @@ export async function bootstrapApp() {
     if (syncResponse?.botUsername) botUsername = syncResponse.botUsername;
   } catch {
     isOwner = false;
+  }
+
+  try {
+    const userSyncRes = await syncUser({
+      telegramId: currentUserId,
+      username: secretUsername,
+      firstName: tgUser.first_name || fullName
+    });
+    const userDoc = userSyncRes?.user || {};
+    if (Array.isArray(userDoc.favoriteChannels)) {
+      setFavoriteChannelsList(userDoc.favoriteChannels);
+    }
+    if (userDoc.role === "admin") {
+      isOwner = true;
+      document.getElementById("nav-tab-admin")?.classList.remove("hidden");
+    }
+  } catch {
+    // عدم إيقاف التطبيق عند عدم توفر syncUser الجديد
   }
 
   if (!isOwner && typeof apiMod.api?.getAdminHealth === "function") {
@@ -275,21 +350,41 @@ export async function bootstrapApp() {
     if (typeof walletMod.refreshWallet === "function") {
       await walletMod.refreshWallet(currentUserId, incomingRef);
     }
+    await loadAndRenderWallet(currentUserId).catch(() => {});
     await renderReferralSection(currentUserId, optionalHelpers);
   };
 
   // 5. Initialize Modules
-  initAdminModule(apiClient, isOwner);
-  const channelsCtrl = initChannelsModule(apiClient);
-  const campaignsCtrl = initCampaignsModule(apiClient);
+  const modCtx = {
+    api: apiClient,
+    userId: currentUserId,
+    isOwner,
+    user: { favoriteChannels: [] }
+  };
+
+  initAdminModule(modCtx, isOwner, { onWalletRefresh: refreshWalletAndReferrals });
+  const channelsCtrl = initChannelsModule(modCtx);
+  const campaignsCtrl = initCampaignsModule(modCtx);
   initWalletAndReferralModule(
     secretTelegramId || secretUsername || currentUserId,
-    botUsername
+    botUsername,
+    incomingRef
   );
+
+  await Promise.all([
+    loadAndRenderMyChannels(currentUserId).catch(() => {}),
+    loadAndRenderCampaigns(currentUserId).catch(() => {}),
+    loadAndRenderWallet(currentUserId).catch(() => {}),
+    refreshNotificationsSafe(currentUserId, uiMod)
+  ]);
+
+  if (isOwner) {
+    await loadAndRenderAdminPending(currentUserId).catch(() => {});
+  }
 
   if (typeof walletMod.bindWalletEvents === "function") {
     try {
-      walletMod.bindWalletEvents(getUserId, refreshWalletAndReferrals);
+      walletMod.bindWalletEvents(getUserId, refreshWalletAndReferrals, botUsername);
     } catch {
       // تجاهل أخطاء الربط الاختيارية
     }
@@ -309,10 +404,20 @@ export async function bootstrapApp() {
   }
 
   initNavigation((sectionId) => {
-    if (sectionId === "section-channels") channelsCtrl?.loadChannels?.();
-    if (sectionId === "section-campaigns") campaignsCtrl?.loadCampaigns?.();
+    if (sectionId === "section-channels") {
+      channelsCtrl?.loadChannels?.();
+      loadAndRenderMyChannels(currentUserId).catch(() => {});
+    }
+    if (sectionId === "section-campaigns") {
+      campaignsCtrl?.loadCampaigns?.();
+      loadAndRenderCampaigns(currentUserId).catch(() => {});
+    }
     if (sectionId === "section-wallet" || sectionId === "section-referral" || sectionId === "section-referrals") {
+      loadAndRenderWallet(currentUserId).catch(() => {});
       renderReferralSection(currentUserId, optionalHelpers).catch(() => {});
+    }
+    if (sectionId === "section-admin" && isOwner) {
+      loadAndRenderAdminPending(currentUserId).catch(() => {});
     }
   });
 
@@ -327,6 +432,18 @@ export async function bootstrapApp() {
     });
   }
 
+  document.querySelectorAll(".main-nav .nav-tab").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", async () => {
+      const tab = tabBtn.dataset.tab;
+      if (!tab) return;
+      switchMainTab(tab);
+      if (tab === "channels") await loadAndRenderMyChannels(currentUserId).catch(() => {});
+      if (tab === "campaigns") await loadAndRenderCampaigns(currentUserId).catch(() => {});
+      if (tab === "wallet") await loadAndRenderWallet(currentUserId).catch(() => {});
+      if (tab === "admin") await loadAndRenderAdminPending(currentUserId).catch(() => {});
+    });
+  });
+
   // 6. Account, Notifications & Referral Interactive Controls
   const triggerLanguageModal = () =>
     openLanguageModal(() => {
@@ -340,6 +457,16 @@ export async function bootstrapApp() {
   document
     .querySelector('[data-action="open-language"]')
     ?.addEventListener("click", triggerLanguageModal);
+
+  document.getElementById("btn-toggle-lang")?.addEventListener("click", () => {
+    const nextLang = (typeof getLang === "function" ? getLang() : "en") === "ar" ? "en" : "ar";
+    if (typeof setLang === "function") {
+      setLang(nextLang);
+    } else {
+      setLanguage(nextLang);
+    }
+    populateSelectOptions();
+  });
 
   document.getElementById("lang-switcher")?.addEventListener("change", (e) => {
     setLanguage(e.target.value);
@@ -371,6 +498,8 @@ export async function bootstrapApp() {
       const nextUid = uidInput.value.trim();
       if (!nextUid) return;
       currentUserId = nextUid;
+      modCtx.userId = currentUserId;
+      apiClient.setUserId(currentUserId);
       try {
         localStorage.setItem("telega_ads_uid", currentUserId);
       } catch {
@@ -438,20 +567,27 @@ export async function bootstrapApp() {
     }
   }
 
+  document.getElementById("btn-toggle-notifications")?.addEventListener("click", async () => {
+    togglePanelVisibility("notifications-drawer");
+    await refreshNotificationsSafe(currentUserId, uiMod);
+  });
+
+  document.getElementById("btn-close-notifications-drawer")?.addEventListener("click", () => {
+    togglePanelVisibility("notifications-drawer", false);
+  });
+
   document.getElementById("btn-notifications")?.addEventListener("click", async () => {
-    if (typeof apiMod.api?.getNotifications === "function" && typeof uiMod.renderNotificationsModal === "function") {
-      try {
-        const { notifications } = await apiMod.api.getNotifications(currentUserId);
-        uiMod.renderNotificationsModal(notifications || []);
-      } catch {
-        // تجاهل الخطأ عند فتح النافذة
-      }
-    }
+    await refreshNotificationsSafe(currentUserId, uiMod);
     document.getElementById("notifications-modal")?.classList.remove("hidden");
+  });
+
+  document.getElementById("btn-close-notifications-modal")?.addEventListener("click", () => {
+    document.getElementById("notifications-modal")?.classList.add("hidden");
   });
 
   document.getElementById("btn-close-notifications")?.addEventListener("click", () => {
     document.getElementById("notifications-modal")?.classList.add("hidden");
+    togglePanelVisibility("notifications-drawer", false);
   });
 
   // تحميل بيانات الإحالة الأولية بأمان دون تعطيل الواجهة
