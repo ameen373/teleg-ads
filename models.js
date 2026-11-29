@@ -48,7 +48,7 @@ export const bucket = process.env.FIREBASE_STORAGE_BUCKET
 
 export const FieldValue = admin.firestore.FieldValue;
 
-// أسماء مجموعات قاعدة البيانات الموحدة (متوافقة مع كلا التسميتين)
+// أسماء مجموعات قاعدة البيانات الموحدة
 export const Collections = {
   USERS: "users",
   CHANNELS: "channels",
@@ -63,22 +63,6 @@ export const Collections = {
   BACKUPS: "database_backups",
   TICKETS: "support_tickets",
   AUDIT_LOGS: "security_audit_logs"
-};
-
-export const COLLECTIONS = {
-  USERS: Collections.USERS,
-  CHANNELS: Collections.CHANNELS,
-  CAMPAIGNS: Collections.CAMPAIGNS,
-  DRAFTS: Collections.DRAFTS,
-  POST_LOGS: Collections.POST_LOGS,
-  TRANSACTIONS: Collections.TRANSACTIONS,
-  WITHDRAWALS: Collections.WITHDRAWALS,
-  EARNING_HOLDS: Collections.EARNING_HOLDS,
-  NOTIFICATIONS: Collections.NOTIFICATIONS,
-  SYSTEM_HEALTH: Collections.SYSTEM_HEALTH,
-  BACKUPS: Collections.BACKUPS,
-  TICKETS: Collections.TICKETS,
-  AUDIT_LOGS: Collections.AUDIT_LOGS
 };
 
 // مراجع مجموعات Firestore الجاهزة للاستخدام المباشر
@@ -158,28 +142,6 @@ export const CAMPAIGN_STATUS = {
 };
 
 // اللغات الـ 19 المعتمدة
-export const SUPPORTED_LANGUAGES_LIST = [
-  "English",
-  "Chinese",
-  "Hindi",
-  "Spanish",
-  "Arabic",
-  "French",
-  "Bengali",
-  "Portuguese",
-  "Indonesian",
-  "Urdu",
-  "Russian",
-  "German",
-  "Japanese",
-  "Nigerian Pidgin",
-  "Marathi",
-  "Vietnamese",
-  "Telugu",
-  "Swahili",
-  "Turkish"
-];
-
 export const SUPPORTED_LANGUAGES = [
   { code: "en", name: "English", label: "🇬🇧 English" },
   { code: "zh", name: "Chinese", label: "🇨🇳 Chinese" },
@@ -219,8 +181,6 @@ export const CHANNEL_CATEGORIES = [
   { id: "other", name: "أخرى", ar: "🌐 أخرى", en: "🌐 Other" }
 ];
 
-export const SUPPORTED_CATEGORIES = CHANNEL_CATEGORIES.map((cat) => cat.name);
-
 // دوال التحقق وتقريب المبالغ
 export function roundMoney(amount) {
   const num = Number(amount);
@@ -259,6 +219,11 @@ export function createUserRecord(uid, data = {}) {
   const referralEarningsUsd = roundMoney(
     data.referralEarningsUsd ?? data.totalReferralEarnings ?? 0
   );
+  const referrerRef =
+    typeof (data.referredByPublisherId ?? data.referredBy) === "string" &&
+    (data.referredByPublisherId ?? data.referredBy).trim()
+      ? String(data.referredByPublisherId ?? data.referredBy).trim()
+      : null;
 
   return {
     uid: safeUid,
@@ -270,72 +235,73 @@ export function createUserRecord(uid, data = {}) {
     email: data.email || "",
     name: data.name || fullName || data.firstName || "مستخدم",
     role: data.role === "admin" ? "admin" : "user",
-    advertiserBalance: balanceUsd,
-    publisherBalance: availableEarningsUsd,
     balanceUsd,
     pendingEarningsUsd,
     availableEarningsUsd,
     totalSpentUsd: roundMoney(data.totalSpentUsd ?? 0),
     totalEarnedUsd: roundMoney(data.totalEarnedUsd ?? 0),
     referralEarningsUsd,
-    referredByPublisherId:
-      data.referredByPublisherId ??
-      (typeof data.referredBy === "string" && data.referredBy.trim()
-        ? data.referredBy.trim()
-        : null),
+    referredByPublisherId: referrerRef,
     trc20WalletAddress:
       typeof data.trc20WalletAddress === "string" ? data.trc20WalletAddress.trim() : "",
     referralCode: data.referralCode || safeUid,
-    referredBy:
-      typeof data.referredBy === "string" && data.referredBy.trim()
-        ? data.referredBy.trim()
-        : null,
+    referredBy: referrerRef,
     favoriteChannels: Array.isArray(data.favoriteChannels) ? data.favoriteChannels : [],
-    createdAt: data.createdAt || FieldValue.serverTimestamp(),
-    updatedAt: data.updatedAt || FieldValue.serverTimestamp(),
-    createdAtIso: nowIso,
-    updatedAtIso: nowIso
+    createdAt: data.createdAt || nowIso,
+    updatedAt: data.updatedAt || nowIso
   };
 }
 
-export function createUserDoc(telegramId, payload = {}) {
-  const safeId = String(telegramId ?? "").trim();
-  return createUserRecord(safeId, {
-    ...payload,
-    telegramId: safeId
-  });
-}
-
+// دالة متوافقة مع الاستدعاء القديم createUserSchema(telegramUser, referrerId)
 export function createUserSchema(telegramUser, referrerId = null) {
   const uid = String(telegramUser?.id ?? "").trim();
+  const cleanRef = referrerId ? String(referrerId).trim() : null;
   return createUserRecord(uid, {
     telegramId: uid,
     username: telegramUser?.username || "",
     firstName: telegramUser?.first_name || "User",
     lastName: telegramUser?.last_name || "",
     languageCode: telegramUser?.language_code || "en",
-    referredBy: referrerId ? String(referrerId) : null,
-    referredByPublisherId: referrerId ? String(referrerId) : null
+    referredBy: cleanRef,
+    referredByPublisherId: cleanRef
   });
 }
 
 // نموذج بيانات القناة (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
 export function createChannelSchema(input = {}) {
-  const subscribers = Number(input.subscribers || 0);
+  const subscribers = Number(input.subscribers ?? 0);
   const rawCpm = Number(input.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
   const cpmPrice = roundMoney(
-    Math.min(CONFIG.MAX_CPM_PRICE, Math.max(CONFIG.MIN_CPM_PRICE, Number.isFinite(rawCpm) ? rawCpm : CONFIG.MIN_CPM_PRICE))
+    Math.min(
+      CONFIG.MAX_CPM_PRICE,
+      Math.max(
+        CONFIG.MIN_CPM_PRICE,
+        Number.isFinite(rawCpm) ? rawCpm : CONFIG.MIN_CPM_PRICE
+      )
+    )
   );
   const isAutoApproved = subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS;
-  const ownerId = String(input.ownerId ?? input.ownerTelegramId ?? "");
+  const ownerId = String(input.ownerId ?? input.ownerTelegramId ?? "").trim();
 
-  const matchedLanguage = SUPPORTED_LANGUAGES_LIST.includes(input.language)
-    ? input.language
-    : SUPPORTED_LANGUAGES.find((l) => l.code === input.language)?.name || "Arabic";
+  const matchedLanguage =
+    SUPPORTED_LANGUAGES.find(
+      (l) => l.name === input.language || l.code === input.language
+    )?.name ||
+    (typeof input.language === "string" && input.language.trim()
+      ? input.language.trim()
+      : "Arabic");
 
-  const matchedCategory = SUPPORTED_CATEGORIES.includes(input.category)
-    ? input.category
-    : CHANNEL_CATEGORIES.find((c) => c.id === input.category)?.name || "أخرى";
+  const matchedCategory =
+    CHANNEL_CATEGORIES.find(
+      (c) =>
+        c.name === input.category ||
+        c.id === input.category ||
+        c.ar === input.category ||
+        c.en === input.category
+    )?.name ||
+    (typeof input.category === "string" && input.category.trim()
+      ? input.category.trim()
+      : "أخرى");
 
   const botHasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
   const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
@@ -345,9 +311,8 @@ export function createChannelSchema(input = {}) {
     username: String(input.username || ""),
     title: String(input.title || ""),
     photoUrl: input.photoUrl || "",
-    subscribers,
+    subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     ownerId,
-    ownerTelegramId: ownerId,
     cpmPrice,
     language: matchedLanguage,
     category: matchedCategory,
@@ -355,9 +320,7 @@ export function createChannelSchema(input = {}) {
       input.status ||
       (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN),
     botHasAdmin,
-    botIsAdmin: botHasAdmin,
     promoPostSent,
-    welcomePostSent: promoPostSent,
     promoMessageId: input.promoMessageId ?? null,
     totalViewsDelivered: Number(input.totalViewsDelivered || 0),
     totalEarned: roundMoney(input.totalEarned ?? 0),
@@ -366,66 +329,61 @@ export function createChannelSchema(input = {}) {
   };
 }
 
-export function createChannelDoc(ownerTelegramId, payload = {}) {
-  return createChannelSchema({
-    ...payload,
-    ownerId: String(ownerTelegramId),
-    ownerTelegramId: String(ownerTelegramId)
-  });
-}
-
 // نموذج بيانات الحملة الإعلانية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
 export function createCampaignSchema(input = {}) {
-  const budget = roundMoney(input.budget ?? input.totalBudget ?? 0);
+  const cleanBudget = roundMoney(input.budget ?? input.totalBudget ?? 0);
+  const spentBudget = roundMoney(input.spentBudget ?? input.spentAmount ?? 0);
+  const remainingBudget = roundMoney(
+    input.remainingBudget ?? Math.max(0, cleanBudget - spentBudget)
+  );
   const openTargeting = Boolean(
     (input.targeting?.openTargeting ?? input.openTargeting) &&
-      budget > CONFIG.OPEN_TARGETING_MIN_BUDGET
+      cleanBudget > CONFIG.OPEN_TARGETING_MIN_BUDGET
   );
-  const advertiserId = String(input.advertiserId ?? input.advertiserTelegramId ?? "");
+  const advertiserId = String(
+    input.advertiserId ?? input.advertiserTelegramId ?? ""
+  ).trim();
   const adText = String(input.adText ?? input.postText ?? "");
+  const specificChannelIds = Array.isArray(input.targeting?.specificChannelIds)
+    ? input.targeting.specificChannelIds
+    : Array.isArray(input.selectedChannelIds)
+    ? input.selectedChannelIds
+    : [];
 
   return {
     advertiserId,
-    advertiserTelegramId: advertiserId,
     title: String(input.title || ""),
     adText,
-    postText: adText,
     mediaUrl: input.mediaUrl || "",
     mediaType: input.mediaType || "none",
     buttonText: String(input.buttonText || "Open"),
     buttonUrl: String(input.buttonUrl || ""),
-    totalBudget: budget,
-    remainingBudget: roundMoney(input.remainingBudget ?? budget),
-    spentBudget: roundMoney(input.spentBudget ?? input.spentAmount ?? 0),
-    budget,
-    spentAmount: roundMoney(input.spentAmount ?? input.spentBudget ?? 0),
-    totalViews: Number(input.totalViews ?? input.stats?.totalViews ?? 0),
-    targetPriceMin:
-      input.targetPriceMin !== undefined && input.targetPriceMin !== null
-        ? Number(input.targetPriceMin)
-        : input.targeting?.minPrice ?? null,
-    targetPriceMax:
-      input.targetPriceMax !== undefined && input.targetPriceMax !== null
-        ? Number(input.targetPriceMax)
-        : input.targeting?.maxPrice ?? null,
-    targetLanguage: input.targetLanguage || "ALL",
-    targetCategory: input.targetCategory || "ALL",
-    openTargeting,
-    scheduleAt: input.scheduleAt ?? input.scheduledAt ?? null,
-    selectedChannelIds: Array.isArray(input.selectedChannelIds)
-      ? input.selectedChannelIds
-      : input.targeting?.specificChannelIds || [],
+    totalBudget: cleanBudget,
+    remainingBudget,
+    spentBudget,
     targeting: {
-      minPrice: Number(input.targeting?.minPrice ?? input.targetPriceMin ?? CONFIG.MIN_CPM_PRICE),
-      maxPrice: Number(input.targeting?.maxPrice ?? input.targetPriceMax ?? CONFIG.MAX_CPM_PRICE),
-      languages: Array.isArray(input.targeting?.languages) ? input.targeting.languages : [],
-      categories: Array.isArray(input.targeting?.categories) ? input.targeting.categories : [],
+      minPrice: Number(
+        input.targeting?.minPrice ??
+          input.targetPriceMin ??
+          CONFIG.MIN_CPM_PRICE
+      ),
+      maxPrice: Number(
+        input.targeting?.maxPrice ??
+          input.targetPriceMax ??
+          CONFIG.MAX_CPM_PRICE
+      ),
+      languages: Array.isArray(input.targeting?.languages)
+        ? input.targeting.languages
+        : input.targetLanguage && input.targetLanguage !== "ALL"
+        ? [input.targetLanguage]
+        : [],
+      categories: Array.isArray(input.targeting?.categories)
+        ? input.targeting.categories
+        : input.targetCategory && input.targetCategory !== "ALL"
+        ? [input.targetCategory]
+        : [],
       openTargeting,
-      specificChannelIds: Array.isArray(input.targeting?.specificChannelIds)
-        ? input.targeting.specificChannelIds
-        : Array.isArray(input.selectedChannelIds)
-        ? input.selectedChannelIds
-        : []
+      specificChannelIds
     },
     scheduleType: input.scheduleType || "immediate",
     scheduledAt: input.scheduledAt ?? input.scheduleAt ?? null,
@@ -440,22 +398,15 @@ export function createCampaignSchema(input = {}) {
   };
 }
 
-export function createCampaignDoc(advertiserTelegramId, payload = {}) {
-  return createCampaignSchema({
-    ...payload,
-    advertiserId: String(advertiserTelegramId),
-    advertiserTelegramId: String(advertiserTelegramId),
-    budget: payload.budget ?? 0,
-    status: payload.status || CAMPAIGN_STATUS.DRAFT
-  });
-}
-
 // نموذج حجز الأرباح لدورة 24 ساعة
 export function createEarningHoldRecord(data = {}) {
   const earnedAtDate = data.earnedAt ? new Date(data.earnedAt) : new Date();
-  const safeEarnedAt = Number.isNaN(earnedAtDate.getTime()) ? new Date() : earnedAtDate;
+  const safeEarnedAt = Number.isNaN(earnedAtDate.getTime())
+    ? new Date()
+    : earnedAtDate;
   const releaseAtDate = new Date(
-    safeEarnedAt.getTime() + WALLET_CONSTANTS.EARNINGS_HOLD_HOURS * 60 * 60 * 1000
+    safeEarnedAt.getTime() +
+      WALLET_CONSTANTS.EARNINGS_HOLD_HOURS * 60 * 60 * 1000
   );
 
   return {
@@ -473,7 +424,7 @@ export function createEarningHoldRecord(data = {}) {
   };
 }
 
-// نموذج المعاملة المالية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
+// نموذج المعاملة المالية
 export function createTransactionRecord(data = {}) {
   const nowIso = new Date().toISOString();
   const amountUsd = roundMoney(data.amountUsd ?? data.amount ?? 0);
@@ -481,47 +432,19 @@ export function createTransactionRecord(data = {}) {
   return {
     id: data.id || "",
     userId: String(data.userId ?? data.userTelegramId ?? ""),
-    userTelegramId: String(data.userTelegramId ?? data.userId ?? ""),
-    walletType: data.walletType || null,
     type: data.type || TRANSACTION_TYPES.EARNING,
     status: data.status || TRANSACTION_STATUS.PENDING,
     amountUsd,
-    amount: amountUsd,
     feeUsd: roundMoney(data.feeUsd ?? 0),
     netAmountUsd: roundMoney(data.netAmountUsd ?? amountUsd),
     network: data.network || null,
     address: data.address || null,
-    txid: data.txid || null,
-    referenceId: data.referenceId || data.txid || null,
+    txid: data.txid || data.referenceId || null,
     campaignId: data.campaignId || null,
     fromUserId: data.fromUserId || null,
     notes: data.notes || "",
     createdAt: data.createdAt || nowIso,
     updatedAt: data.updatedAt || nowIso
-  };
-}
-
-export function createTransactionDoc(payload = {}) {
-  return createTransactionRecord({
-    ...payload,
-    userId: payload.userTelegramId ?? payload.userId,
-    amountUsd: payload.amount ?? payload.amountUsd,
-    txid: payload.referenceId ?? payload.txid,
-    status: payload.status || TRANSACTION_STATUS.COMPLETED,
-    createdAt: payload.createdAt || FieldValue.serverTimestamp()
-  });
-}
-
-// نموذج الإشعارات
-export function createNotificationDoc(targetTelegramId, title, message, type = "info") {
-  return {
-    targetTelegramId: String(targetTelegramId),
-    userId: String(targetTelegramId),
-    title: String(title || ""),
-    message: String(message || ""),
-    type: type || "info",
-    read: false,
-    createdAt: FieldValue.serverTimestamp()
   };
 }
 
