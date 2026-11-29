@@ -26,6 +26,7 @@ async function safeImport(path) {
 let optionalApi = {};
 let optionalUi = {};
 let activeUserId = null;
+let activeBotUsername = "adTelega_bot";
 
 const helpersReady = Promise.all([
   safeImport("./api.js").then((mod) => {
@@ -113,25 +114,80 @@ function encodeRefCode(rawId) {
   return encodeURIComponent(str);
 }
 
-async function copyTextSafe(text) {
-  if (!text) return;
-  if (typeof optionalUi.copyToClipboard === "function") {
-    await optionalUi.copyToClipboard(text);
+function resolveBotUsername(getBotUsername) {
+  const raw =
+    (typeof getBotUsername === "function" ? getBotUsername() : getBotUsername) ||
+    activeBotUsername ||
+    window.TELEGA_BOT_USERNAME ||
+    "adTelega_bot";
+  const cleaned = String(raw).replace(/^@/, "").trim() || "adTelega_bot";
+  activeBotUsername = cleaned;
+  return cleaned;
+}
+
+function buildReferralLink(userId, getBotUsername) {
+  const uid = userId || activeUserId || "guest";
+  const cleanBot = resolveBotUsername(getBotUsername);
+  const refCode = encodeRefCode(uid);
+  return `https://t.me/${cleanBot}?start=ref_${refCode}`;
+}
+
+function buildReferralShareMessage(referralLink) {
+  const headline = safeTranslate(
+    "referralShareHeadline",
+    "🌟 انضم إلى شبكة Telega.ads وحقق نجاحك الإعلاني!"
+  );
+  const subline = safeTranslate(
+    "referralShareSubline",
+    "🚀 سجل الآن وابدأ في الربح أو الإعلان:"
+  );
+
+  const brandWord = "Telega.ads";
+  const formattedHeadline = headline.includes(brandWord)
+    ? headline.replace(brandWord, `<a href="${escapeHtml(referralLink)}">${brandWord}</a>`)
+    : `${escapeHtml(headline)}\n<a href="${escapeHtml(referralLink)}">${brandWord}</a>`;
+
+  const plainText = `${headline}\n${subline}\n${referralLink}`;
+  const htmlText = `${formattedHeadline}\n${escapeHtml(subline)}`;
+
+  return { plainText, htmlText };
+}
+
+function triggerReferralShare(userId, getBotUsername) {
+  const referralLink = buildReferralLink(userId, getBotUsername);
+  const { plainText } = buildReferralShareMessage(referralLink);
+  const cleanBot = resolveBotUsername(getBotUsername);
+  const tgWebApp = window.Telegram && window.Telegram.WebApp;
+  const chatTypes = ["users", "groups", "supergroups", "channels"];
+
+  if (tgWebApp && typeof tgWebApp.switchInlineQuery === "function") {
+    const inlinePayload = `ref_${encodeRefCode(userId || activeUserId || "guest")}`;
+    try {
+      tgWebApp.switchInlineQuery(inlinePayload, chatTypes);
+      return;
+    } catch {
+      try {
+        tgWebApp.switchInlineQuery(inlinePayload);
+        return;
+      } catch {
+        // المتابعة إلى الخيار الاحتياطي
+      }
+    }
+  }
+
+  const fallbackShareUrl = `https://t.me/share/url?url=${encodeURIComponent(
+    referralLink
+  )}&text=${encodeURIComponent(plainText)}`;
+
+  if (tgWebApp && typeof tgWebApp.openTelegramLink === "function") {
+    tgWebApp.openTelegramLink(fallbackShareUrl);
     return;
   }
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const temp = document.createElement("textarea");
-  temp.value = text;
-  temp.setAttribute("readonly", "");
-  temp.style.position = "absolute";
-  temp.style.left = "-9999px";
-  document.body.appendChild(temp);
-  temp.select();
-  document.execCommand("copy");
-  document.body.removeChild(temp);
+
+  const botFallbackUrl = `https://t.me/${cleanBot}?start=${encodeURIComponent(
+    `ref_${encodeRefCode(userId || activeUserId || "guest")}`
+  )}`;
+  window.open(fallbackShareUrl || botFallbackUrl, "_blank", "noopener,noreferrer");
 }
 
 function notify(message, type = "info") {
@@ -372,6 +428,10 @@ export async function refreshWallet(userId, referredBy = "") {
   const data = await optionalApi.fetchWalletOverview(userId, referredBy);
   if (!data) return null;
 
+  if (data.botUsername) {
+    activeBotUsername = String(data.botUsername).replace(/^@/, "") || activeBotUsername;
+  }
+
   if (data.rules && data.rules.depositAddress) {
     const depAddrInput = document.getElementById("depositAddressInput");
     if (depAddrInput) {
@@ -392,49 +452,27 @@ export async function loadAndRenderWallet(userId) {
 }
 
 export function bindReferralEvents(getUserId, getBotUsername) {
-  const revealBtn = document.querySelector('[data-action="reveal-referral"]');
-  const linkBox = document.getElementById("referral-link-box");
-  const linkInput = document.getElementById("referralLinkInput") || document.getElementById("ref-link-input");
-  const copyRefBtn = document.getElementById("copyReferralLinkBtn") || document.getElementById("copy-ref-btn");
-
-  if (revealBtn && !revealBtn.dataset.bound) {
-    revealBtn.dataset.bound = "true";
-    revealBtn.addEventListener("click", () => {
-      const uid = typeof getUserId === "function" ? getUserId() : getUserId;
-      const botName = typeof getBotUsername === "function" ? getBotUsername() : getBotUsername;
-      const cleanBot = String(botName || "adTelega_bot").replace(/^@/, "");
-      const refCode = encodeRefCode(uid);
-
-      if (linkInput) {
-        linkInput.value = `https://t.me/${cleanBot}?start=ref_${refCode}`;
-      }
-      linkBox?.classList.remove("hidden");
-    });
+  if (getBotUsername) {
+    resolveBotUsername(getBotUsername);
   }
 
-  if (copyRefBtn && !copyRefBtn.dataset.bound) {
-    copyRefBtn.dataset.bound = "true";
-    copyRefBtn.addEventListener("click", async () => {
-      if (!linkInput?.value) return;
-      const copiedMsg = safeTranslate("copied_success") || safeTranslate("copied", "Copied");
-      try {
-        await copyTextSafe(linkInput.value);
-        notify(copiedMsg, "success");
-      } catch {
-        try {
-          linkInput.select();
-          document.execCommand("copy");
-        } catch {
-          // تجاهل فشل النسخ الاحتياطي
-        }
-        notify(copiedMsg, "success");
-      }
+  const shareBtn =
+    document.getElementById("shareReferralLinkBtn") ||
+    document.querySelector('[data-action="share-referral"]');
+
+  if (shareBtn && !shareBtn.dataset.bound) {
+    shareBtn.dataset.bound = "true";
+    shareBtn.addEventListener("click", () => {
+      const uid =
+        (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
+      triggerReferralShare(uid, getBotUsername);
     });
   }
 }
 
 export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
-  const resolveUserId = () => (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
+  const resolveUserId = () =>
+    (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
   const triggerRefresh = async () => {
     if (typeof onRefresh === "function") {
       await onRefresh();
@@ -451,7 +489,12 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     copyBtn.addEventListener("click", async () => {
       try {
         const addr = document.getElementById("depositAddressInput")?.value || "";
-        await copyTextSafe(addr);
+        if (!addr) return;
+        if (typeof optionalUi.copyToClipboard === "function") {
+          await optionalUi.copyToClipboard(addr);
+        } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(addr);
+        }
         notify(safeTranslate("copied", "Copied"), "success");
       } catch (err) {
         notify(err?.message || "تعذر نسخ العنوان", "error");
@@ -560,12 +603,16 @@ export function initWalletModule(ctx) {
   if (uid) {
     activeUserId = uid;
   }
+  if (ctx && typeof ctx === "object" && ctx.botUsername) {
+    resolveBotUsername(ctx.botUsername);
+  }
   if (ctx && typeof ctx === "object" && ctx.user) {
     renderBalances(ctx.user);
   }
   bindWalletEvents(
     () => activeUserId || uid,
-    () => ((activeUserId || uid) ? refreshWallet(activeUserId || uid) : Promise.resolve(null))
+    () => (activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)),
+    () => activeBotUsername
   );
 
   const walletNavBtn = document.querySelector('[data-target="section-wallet"]');
@@ -583,16 +630,20 @@ export function initWalletModule(ctx) {
   }
 
   return {
-    renderWallet: () => ((activeUserId || uid) ? refreshWallet(activeUserId || uid) : Promise.resolve(null))
+    renderWallet: () =>
+      activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)
   };
 }
 
 export async function initWalletAndReferralModule(userInternalId, botUsername, referredBy = "") {
   activeUserId = userInternalId;
+  if (botUsername) {
+    resolveBotUsername(botUsername);
+  }
   const getUid = () => activeUserId || userInternalId;
   const doRefresh = () => refreshWallet(getUid(), referredBy);
 
-  bindWalletEvents(getUid, doRefresh, botUsername);
+  bindWalletEvents(getUid, doRefresh, () => activeBotUsername);
 
   if (!userInternalId) {
     return null;
