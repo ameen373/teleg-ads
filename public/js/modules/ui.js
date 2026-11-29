@@ -1,8 +1,9 @@
 import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "../language/i18n.js";
 
 let alertTimer = null;
+let toastTimer = null;
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -38,7 +39,7 @@ export function formatDate(isoString) {
       month: "short",
       day: "numeric",
       hour: "2-digit",
-      minute: "2-digit",
+      minute: "2-digit"
     });
   } catch {
     return date.toISOString();
@@ -53,7 +54,7 @@ export function getTransactionIcon(type) {
     referral_commission: "🤝",
     campaign_spend: "📢",
     campaign_refund: "↩️",
-    withdrawal_fee: "🧾",
+    withdrawal_fee: "🧾"
   };
   return map[type] || "💳";
 }
@@ -66,7 +67,7 @@ export function getTransactionTypeLabel(type) {
     referral_commission: "عمولة إحالة (10%)",
     campaign_spend: "صرف حملة إعلانية",
     campaign_refund: "استرداد ميزانية حملة",
-    withdrawal_fee: "رسوم سحب",
+    withdrawal_fee: "رسوم سحب"
   };
   return map[type] || String(type || "");
 }
@@ -115,6 +116,13 @@ export function showOnlyPanel(panelId, groupSelector = ".collapsible-panel") {
   });
 }
 
+export function togglePanelVisibility(elementId, forceState) {
+  const el = document.getElementById(elementId);
+  if (!el) return;
+  const shouldShow = typeof forceState === "boolean" ? forceState : el.classList.contains("hidden");
+  el.classList.toggle("hidden", !shouldShow);
+}
+
 /* =========================================================
  * التنبيهات والرسائل والإشعارات (Alerts, Toasts & Notifications)
  * ========================================================= */
@@ -137,21 +145,65 @@ export function showAlert(message, type = "success") {
 }
 
 export function showToast(message) {
+  const text = String(message ?? "");
   const container = document.getElementById("toast-container");
-  if (!container) return;
+  if (container) {
+    const toast = document.createElement("div");
+    toast.className = "toast-msg toast";
+    toast.textContent = text;
+    container.appendChild(toast);
 
-  const toast = document.createElement("div");
-  toast.className = "toast-msg toast";
-  toast.textContent = String(message ?? "");
-  container.appendChild(toast);
-
-  setTimeout(() => {
-    toast.style.opacity = "0";
-    toast.style.transition = "opacity 0.3s ease";
     setTimeout(() => {
-      toast.remove();
-    }, 300);
-  }, 2800);
+      toast.style.opacity = "0";
+      toast.style.transition = "opacity 0.3s ease";
+      setTimeout(() => {
+        toast.remove();
+      }, 300);
+    }, 2800);
+  }
+
+  const box = document.getElementById("toast-box");
+  if (box) {
+    box.textContent = text;
+    box.classList.remove("hidden");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      box.classList.add("hidden");
+    }, 3200);
+  }
+}
+
+export function renderNotifications(notifications = []) {
+  const items = Array.isArray(notifications) ? notifications : [];
+  const countEl = document.getElementById("notif-count");
+  const drawerListEl = document.getElementById("notifications-drawer-list");
+
+  if (countEl) {
+    countEl.textContent = String(items.length);
+    countEl.classList.toggle("hidden", items.length === 0);
+  }
+
+  if (drawerListEl) {
+    if (!items.length) {
+      drawerListEl.innerHTML = '<div class="list-item muted-label">—</div>';
+    } else {
+      drawerListEl.innerHTML = items
+        .map(
+          (n) => `
+          <div class="list-item">
+            <div class="item-top">
+              <strong>${escapeHtml(n?.title ?? "")}</strong>
+              <span class="pill">${escapeHtml(n?.type || "info")}</span>
+            </div>
+            <div class="muted-label" style="margin-top:6px;">${escapeHtml(n?.message ?? "")}</div>
+          </div>
+        `
+        )
+        .join("");
+    }
+  }
+
+  renderNotificationsModal(items);
 }
 
 export function renderNotificationsModal(notifications = []) {
@@ -364,6 +416,18 @@ export function setNavBadge(sectionKey, count) {
   }
 }
 
+export function switchMainTab(tabName) {
+  const targetSectionId = `section-${tabName}`;
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabName);
+  });
+  document.querySelectorAll(".view-section").forEach((sec) => {
+    const isMatch = sec.id === targetSectionId;
+    sec.classList.toggle("active-view", isMatch);
+    sec.classList.toggle("active", isMatch);
+  });
+}
+
 export function activateSection(sectionName) {
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-section") === sectionName);
@@ -371,6 +435,7 @@ export function activateSection(sectionName) {
   document.querySelectorAll(".tab-section").forEach((sec) => {
     sec.classList.toggle("active", sec.id === `section-${sectionName}`);
   });
+  switchMainTab(sectionName);
 }
 
 export function initNavigation(onSectionChange) {
