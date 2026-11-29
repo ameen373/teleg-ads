@@ -173,6 +173,38 @@ function formatTimestamp(dateVal) {
   }
 }
 
+function renderPendingChannelsListElement(listEl, channels) {
+  if (!listEl) return;
+  const pending = Array.isArray(channels) ? channels : [];
+
+  if (!pending.length) {
+    listEl.innerHTML = `<div class="muted-label">—</div>`;
+    return;
+  }
+
+  listEl.innerHTML = pending
+    .map(
+      (ch) => `
+      <div class="list-item">
+        <div class="item-top">
+          <div>
+            <strong>${escapeHtml(ch.title || ch.username || ch.chatId || "")}</strong>
+            <div class="muted-label" style="font-size:0.8rem;">
+              Subscribers: <strong>${Number(ch.subscribers || 0)}</strong> |
+              Owner: <strong>${escapeHtml(ch.ownerTelegramId || ch.ownerId || "")}</strong>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-success btn-sm btn-admin-approve" data-id="${escapeHtml(ch.id)}">Approve</button>
+            <button type="button" class="btn btn-danger btn-sm btn-admin-reject" data-id="${escapeHtml(ch.id)}">Reject</button>
+          </div>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+}
+
 export async function loadAndRenderAdminPending(adminId) {
   const actorId = String(adminId || resolveActorId() || "").trim();
   if (actorId) {
@@ -180,40 +212,16 @@ export async function loadAndRenderAdminPending(adminId) {
   }
 
   const listEl = document.getElementById("admin-pending-list");
-  if (!listEl || !actorId) return;
+  if (!listEl || !actorId) return [];
 
   try {
     const data = await callFetchPendingAdminChannels(actorId);
     const pending = Array.isArray(data?.channels) ? data.channels : [];
-
-    if (!pending.length) {
-      listEl.innerHTML = `<div class="muted-label">—</div>`;
-      return;
-    }
-
-    listEl.innerHTML = pending
-      .map(
-        (ch) => `
-        <div class="list-item">
-          <div class="item-top">
-            <div>
-              <strong>${escapeHtml(ch.title || ch.username || ch.chatId || "")}</strong>
-              <div class="muted-label" style="font-size:0.8rem;">
-                Subscribers: <strong>${Number(ch.subscribers || 0)}</strong> |
-                Owner: <strong>${escapeHtml(ch.ownerTelegramId || ch.ownerId || "")}</strong>
-              </div>
-            </div>
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="btn btn-success btn-sm btn-admin-approve" data-id="${escapeHtml(ch.id)}">Approve</button>
-              <button type="button" class="btn btn-danger btn-sm btn-admin-reject" data-id="${escapeHtml(ch.id)}">Reject</button>
-            </div>
-          </div>
-        </div>
-      `
-      )
-      .join("");
+    renderPendingChannelsListElement(listEl, pending);
+    return pending;
   } catch (err) {
     listEl.innerHTML = `<div class="muted-label">${escapeHtml(err?.message || "Error")}</div>`;
+    return [];
   }
 }
 
@@ -319,16 +327,21 @@ function renderAdminWithdrawals(withdrawals) {
 
 export async function renderAdminPanel() {
   const actorId = resolveActorId();
-  if (actorId) {
-    await loadAndRenderAdminPending(actorId).catch(() => {});
+  const container = document.getElementById("admin-container");
+  if (!container) {
+    if (actorId) {
+      await loadAndRenderAdminPending(actorId).catch(() => {});
+    }
+    return;
   }
 
-  const container = document.getElementById("admin-container");
-  if (!container) return;
-
+  await helpersReady;
   const svc = resolveService();
 
   if (typeof svc?.getPendingAdminChannels !== "function" || typeof svc?.getAdminHealth !== "function") {
+    if (actorId) {
+      await loadAndRenderAdminPending(actorId).catch(() => {});
+    }
     return;
   }
 
@@ -338,8 +351,11 @@ export async function renderAdminPanel() {
       svc.getAdminHealth(actorId)
     ]);
 
-    const pendingHtml = (channels || []).length
-      ? channels
+    const pendingList = Array.isArray(channels) ? channels : [];
+    renderPendingChannelsListElement(document.getElementById("admin-pending-list"), pendingList);
+
+    const pendingHtml = pendingList.length
+      ? pendingList
           .map(
             (ch) => `
             <div class="item-card">
@@ -370,6 +386,8 @@ export async function renderAdminPanel() {
     `;
 
     container.querySelectorAll(".btn-admin-decide").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id");
         const decision = btn.getAttribute("data-decision");
@@ -387,15 +405,19 @@ export async function renderAdminPanel() {
       });
     });
 
-    document.getElementById("btn-create-backup")?.addEventListener("click", async () => {
-      if (typeof svc?.createBackup !== "function") return;
-      try {
-        await svc.createBackup(actorId);
-        notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
-      } catch (err) {
-        notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
-      }
-    });
+    const backupBtn = document.getElementById("btn-create-backup");
+    if (backupBtn && !backupBtn.dataset.bound) {
+      backupBtn.dataset.bound = "true";
+      backupBtn.addEventListener("click", async () => {
+        if (typeof svc?.createBackup !== "function") return;
+        try {
+          await svc.createBackup(actorId);
+          notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
+        } catch (err) {
+          notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
+        }
+      });
+    }
   } catch (err) {
     notify(err?.message || "تعذر تحميل بيانات الإدارة", "error");
   }
@@ -560,11 +582,13 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
 
   bindAdminEvents(currentWalletRefresh);
 
-  document
-    .querySelector('[data-target="section-admin"]')
-    ?.addEventListener("click", () => {
+  const adminNavTrigger = document.querySelector('[data-target="section-admin"]');
+  if (adminNavTrigger && !adminNavTrigger.dataset.bound) {
+    adminNavTrigger.dataset.bound = "true";
+    adminNavTrigger.addEventListener("click", () => {
       renderAdminPanel().catch(() => {});
     });
+  }
 
   const statsBtn = document.querySelector('[data-action="admin-stats"]');
   if (statsBtn && !statsBtn.dataset.bound) {
