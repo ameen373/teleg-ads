@@ -9,7 +9,11 @@ import {
 } from "./modules/ui.js";
 import { initChannelsModule } from "./modules/channels.js";
 import { initCampaignsModule } from "./modules/campaigns.js";
-import { initWalletAndReferralModule } from "./modules/wallet.js";
+import {
+  initWalletAndReferralModule,
+  buildUnifiedReferralLink,
+  setInvitePayloadCache
+} from "./modules/wallet.js";
 import { initAdminModule } from "./modules/admin.js";
 
 async function safeImport(path) {
@@ -28,9 +32,9 @@ function generateFallbackAvatar(name) {
 function getReferralCodeFromUrl(tg) {
   try {
     const startParam = tg?.initDataUnsafe?.start_param;
-    if (startParam) return String(startParam).trim();
+    if (startParam) return String(startParam).trim().replace(/^ref_/i, "");
     const params = new URLSearchParams(window.location.search);
-    return (params.get("ref") || params.get("start") || "").trim();
+    return (params.get("ref") || params.get("start") || "").trim().replace(/^ref_/i, "");
   } catch {
     return "";
   }
@@ -112,23 +116,40 @@ function populateSelectOptions() {
   }
 }
 
-async function renderReferralSection(userId, optionalHelpers) {
+async function renderReferralSection(userId, optionalHelpers, botUsername = "adTelega_bot") {
   if (!userId) return;
 
   const { fetchReferrals } = optionalHelpers.apiMod || {};
   const { formatUsd, formatDate } = optionalHelpers.uiMod || {};
   const { t } = optionalHelpers.i18nMod || {};
 
-  if (typeof fetchReferrals !== "function") return;
-
-  const data = await fetchReferrals(userId);
+  let data = null;
+  if (typeof fetchReferrals === "function") {
+    data = await fetchReferrals(userId);
+  }
   if (!data) return;
+
+  if (data.referralLink) {
+    setInvitePayloadCache(data);
+  }
+
+  const refCode = String(data.referralCode || userId).replace(/^ref_/i, "");
+  const unifiedLink =
+    data.referralLink || buildUnifiedReferralLink(refCode, botUsername);
 
   const linkInput = document.getElementById("referralLinkInput");
   if (linkInput) {
-    const baseUrl = `${window.location.origin}${window.location.pathname}`;
-    const code = data.referralCode || userId;
-    linkInput.value = `${baseUrl}?ref=${encodeURIComponent(code)}`;
+    linkInput.value = unifiedLink;
+  }
+
+  const inlineBrandLink = document.getElementById("referralInlineBrandLink");
+  if (inlineBrandLink) {
+    inlineBrandLink.href = unifiedLink;
+  }
+
+  const previewBox = document.getElementById("referralInvitePreviewBox");
+  if (previewBox && data.inviteHtml) {
+    previewBox.innerHTML = data.inviteHtml.replace(/\n/g, "<br />");
   }
 
   const countEl = document.getElementById("statReferredCount");
@@ -269,13 +290,13 @@ export async function bootstrapApp() {
   }
   let isOwner = false;
   let officialChannelUrl = "https://t.me/TelegaAdsOfficial";
-  let botUsername = "TelegaAdsBot";
+  let botUsername = "adTelega_bot";
 
   if (typeof apiMod.fetchMeta === "function") {
     try {
       window.__TELEGA_META__ = await apiMod.fetchMeta();
       if (window.__TELEGA_META__?.botUsername) {
-        botUsername = window.__TELEGA_META__.botUsername;
+        botUsername = String(window.__TELEGA_META__.botUsername).replace(/^@/, "");
       }
       populateSelectOptions();
     } catch {
@@ -284,6 +305,9 @@ export async function bootstrapApp() {
   } else if (typeof apiMod.api?.getMeta === "function") {
     try {
       window.__TELEGA_META__ = await apiMod.api.getMeta();
+      if (window.__TELEGA_META__?.botUsername) {
+        botUsername = String(window.__TELEGA_META__.botUsername).replace(/^@/, "");
+      }
       populateSelectOptions();
     } catch {
       // عدم إيقاف التطبيق إذا لم يكن getMeta متاحاً
@@ -299,7 +323,12 @@ export async function bootstrapApp() {
     });
     isOwner = Boolean(syncResponse?.isOwner);
     if (syncResponse?.officialChannel) officialChannelUrl = syncResponse.officialChannel;
-    if (syncResponse?.botUsername) botUsername = syncResponse.botUsername;
+    if (syncResponse?.botUsername) {
+      botUsername = String(syncResponse.botUsername).replace(/^@/, "");
+    }
+    if (syncResponse?.referral) {
+      setInvitePayloadCache(syncResponse.referral);
+    }
   } catch {
     isOwner = false;
   }
@@ -330,17 +359,27 @@ export async function bootstrapApp() {
 
   if (typeof apiMod.initUser === "function") {
     try {
-      await apiMod.initUser(currentUserId, { referredBy: incomingRef });
+      const initRes = await apiMod.initUser(currentUserId, { referredBy: incomingRef });
+      if (initRes?.referral) {
+        setInvitePayloadCache(initRes.referral);
+      }
     } catch {
       // عدم إيقاف تشغيل التطبيق إذا لم يكن endpoint التهيئة متاحاً
     }
+  }
+
+  // تهيئة رابط الإحالة الموحّد في الواجهة فوراً
+  const initialRefLink = buildUnifiedReferralLink(currentUserId, botUsername);
+  const inlineBrandLink = document.getElementById("referralInlineBrandLink");
+  if (inlineBrandLink) {
+    inlineBrandLink.href = initialRefLink;
   }
 
   const refreshWalletAndReferrals = async () => {
     if (typeof walletMod.refreshWallet === "function") {
       await walletMod.refreshWallet(currentUserId, incomingRef);
     }
-    await renderReferralSection(currentUserId, optionalHelpers);
+    await renderReferralSection(currentUserId, optionalHelpers, botUsername);
   };
 
   // 5. Initialize Modules
@@ -356,13 +395,14 @@ export async function bootstrapApp() {
   const channelsCtrl = initChannelsModule(modCtx);
   const campaignsCtrl = initCampaignsModule(modCtx);
   initWalletAndReferralModule(
-    secretTelegramId || secretUsername || currentUserId,
-    botUsername
+    secretTelegramId || currentUserId,
+    botUsername,
+    incomingRef
   );
 
   if (typeof walletMod.bindWalletEvents === "function") {
     try {
-      walletMod.bindWalletEvents(getUserId, refreshWalletAndReferrals);
+      walletMod.bindWalletEvents(getUserId, refreshWalletAndReferrals, () => botUsername);
     } catch {
       // تجاهل أخطاء الربط الاختيارية
     }
@@ -385,7 +425,7 @@ export async function bootstrapApp() {
     if (sectionId === "section-channels") channelsCtrl?.loadChannels?.();
     if (sectionId === "section-campaigns") campaignsCtrl?.loadCampaigns?.();
     if (sectionId === "section-wallet" || sectionId === "section-referral" || sectionId === "section-referrals") {
-      renderReferralSection(currentUserId, optionalHelpers).catch(() => {});
+      renderReferralSection(currentUserId, optionalHelpers, botUsername).catch(() => {});
     }
   });
 
@@ -408,7 +448,7 @@ export async function bootstrapApp() {
       populateSelectOptions();
       channelsCtrl?.loadChannels?.();
       campaignsCtrl?.loadCampaigns?.();
-      renderReferralSection(currentUserId, optionalHelpers).catch(() => {});
+      renderReferralSection(currentUserId, optionalHelpers, botUsername).catch(() => {});
     });
 
   document.getElementById("btn-header-lang")?.addEventListener("click", triggerLanguageModal);
@@ -487,7 +527,9 @@ export async function bootstrapApp() {
   const copyRefBtn = document.getElementById("copyReferralLinkBtn");
   if (copyRefBtn && typeof uiMod.copyToClipboard === "function") {
     copyRefBtn.addEventListener("click", async () => {
-      const val = document.getElementById("referralLinkInput")?.value || "";
+      const val =
+        document.getElementById("referralLinkInput")?.value ||
+        buildUnifiedReferralLink(currentUserId, botUsername);
       await uiMod.copyToClipboard(val);
       if (showAlert) {
         const copiedMsg = typeof i18nMod.t === "function" ? i18nMod.t("copied") : "Copied";
@@ -541,7 +583,7 @@ export async function bootstrapApp() {
   });
 
   // تحميل بيانات الإحالة الأولية بأمان دون تعطيل الواجهة
-  renderReferralSection(currentUserId, optionalHelpers).catch(() => {});
+  renderReferralSection(currentUserId, optionalHelpers, botUsername).catch(() => {});
 
   // 7. Reveal App Smoothly & Position Active Pill
   document.getElementById("app-loader")?.classList.add("hidden");
