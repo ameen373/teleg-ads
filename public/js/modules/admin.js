@@ -9,6 +9,7 @@ async function safeImport(path) {
 }
 
 let isFinanceEventsBound = false;
+let isPendingListBound = false;
 let currentApiService = null;
 let currentUserId = "";
 let currentWalletRefresh = async () => {};
@@ -128,6 +129,30 @@ async function callUpdateWithdrawalStep(adminKey, id, payload) {
   throw new Error("دالة تحديث مرحلة السحب غير متوفرة");
 }
 
+async function callFetchPendingAdminChannels(adminId) {
+  await helpersReady;
+  if (typeof optionalApi.fetchPendingAdminChannels === "function") {
+    return optionalApi.fetchPendingAdminChannels(adminId);
+  }
+  const svc = resolveService();
+  if (typeof svc?.getPendingAdminChannels === "function") {
+    return svc.getPendingAdminChannels(adminId);
+  }
+  throw new Error("دالة جلب القنوات المعلقة غير متوفرة");
+}
+
+async function callDecidePendingChannel(channelId, adminId, decision) {
+  await helpersReady;
+  if (typeof optionalApi.decidePendingChannel === "function") {
+    return optionalApi.decidePendingChannel(channelId, adminId, decision);
+  }
+  const svc = resolveService();
+  if (typeof svc?.decideChannel === "function") {
+    return svc.decideChannel(channelId, adminId, decision);
+  }
+  throw new Error("دالة اتخاذ القرار بشأن القناة غير متوفرة");
+}
+
 function formatMoney(amount) {
   if (typeof optionalUi.formatUsd === "function") {
     return optionalUi.formatUsd(amount);
@@ -145,6 +170,50 @@ function formatTimestamp(dateVal) {
     return new Date(dateVal).toLocaleString();
   } catch {
     return String(dateVal);
+  }
+}
+
+export async function loadAndRenderAdminPending(adminId) {
+  const actorId = String(adminId || resolveActorId() || "").trim();
+  if (actorId) {
+    currentUserId = actorId;
+  }
+
+  const listEl = document.getElementById("admin-pending-list");
+  if (!listEl || !actorId) return;
+
+  try {
+    const data = await callFetchPendingAdminChannels(actorId);
+    const pending = Array.isArray(data?.channels) ? data.channels : [];
+
+    if (!pending.length) {
+      listEl.innerHTML = `<div class="muted-label">—</div>`;
+      return;
+    }
+
+    listEl.innerHTML = pending
+      .map(
+        (ch) => `
+        <div class="list-item">
+          <div class="item-top">
+            <div>
+              <strong>${escapeHtml(ch.title || ch.username || ch.chatId || "")}</strong>
+              <div class="muted-label" style="font-size:0.8rem;">
+                Subscribers: <strong>${Number(ch.subscribers || 0)}</strong> |
+                Owner: <strong>${escapeHtml(ch.ownerTelegramId || ch.ownerId || "")}</strong>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-success btn-sm btn-admin-approve" data-id="${escapeHtml(ch.id)}">Approve</button>
+              <button type="button" class="btn btn-danger btn-sm btn-admin-reject" data-id="${escapeHtml(ch.id)}">Reject</button>
+            </div>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+  } catch (err) {
+    listEl.innerHTML = `<div class="muted-label">${escapeHtml(err?.message || "Error")}</div>`;
   }
 }
 
@@ -249,11 +318,15 @@ function renderAdminWithdrawals(withdrawals) {
 }
 
 export async function renderAdminPanel() {
+  const actorId = resolveActorId();
+  if (actorId) {
+    await loadAndRenderAdminPending(actorId).catch(() => {});
+  }
+
   const container = document.getElementById("admin-container");
   if (!container) return;
 
   const svc = resolveService();
-  const actorId = resolveActorId();
 
   if (typeof svc?.getPendingAdminChannels !== "function" || typeof svc?.getAdminHealth !== "function") {
     return;
@@ -328,10 +401,35 @@ export async function renderAdminPanel() {
   }
 }
 
+function bindPendingChannelsList() {
+  const pendingListEl = document.getElementById("admin-pending-list");
+  if (!pendingListEl || isPendingListBound) return;
+  isPendingListBound = true;
+
+  pendingListEl.addEventListener("click", async (e) => {
+    const approveBtn = e.target.closest(".btn-admin-approve");
+    const rejectBtn = e.target.closest(".btn-admin-reject");
+    const targetBtn = approveBtn || rejectBtn;
+    const actorId = resolveActorId();
+    if (!targetBtn || !actorId) return;
+
+    const decision = approveBtn ? "approve" : "reject";
+    try {
+      await callDecidePendingChannel(targetBtn.dataset.id, actorId, decision);
+      await loadAndRenderAdminPending(actorId);
+      showToast(decision === "approve" ? "تمت الموافقة على القناة" : "تم رفض القناة");
+    } catch (err) {
+      showToast(err?.message || "تعذر تنفيذ القرار");
+    }
+  });
+}
+
 export function bindAdminEvents(onWalletRefresh) {
   if (typeof onWalletRefresh === "function") {
     currentWalletRefresh = onWalletRefresh;
   }
+
+  bindPendingChannelsList();
 
   const loadBtn = document.getElementById("loadAdminDataBtn");
   if (loadBtn && !loadBtn.dataset.bound) {
@@ -430,6 +528,8 @@ export function bindAdminEvents(onWalletRefresh) {
 }
 
 export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
+  bindPendingChannelsList();
+
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -452,7 +552,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (!isOwner) {
     adminSection?.remove();
     adminNavBtn?.remove();
-    return { renderAdminPanel };
+    return { renderAdminPanel, loadAndRenderAdminPending };
   }
 
   adminSection?.classList.add("owner-unlocked");
@@ -600,5 +700,5 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     });
   }
 
-  return { renderAdminPanel };
+  return { renderAdminPanel, loadAndRenderAdminPending };
 }
