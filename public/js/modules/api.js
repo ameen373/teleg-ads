@@ -20,19 +20,14 @@ function saveUserId(userId) {
       localStorage.setItem("telega_ads_uid", String(userId).trim());
     }
   } catch {
-    // Storage restricted fallback
+    // تجاهل أخطاء التخزين في حال عدم توفر localStorage
   }
 }
 
-async function requestJson(url, options = {}) {
+async function executeHttpRequest(url, options = {}, fallbackPrefix = "Request failed") {
   const isFormData = options.body instanceof FormData;
-  const initData = options.initData ?? getDefaultInitData();
-  const savedUid = options.userId ?? getSavedUserId();
-
   const headers = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(initData ? { "X-Telegram-Init-Data": initData } : {}),
-    ...(savedUid ? { "x-user-id": String(savedUid) } : {}),
     ...(options.headers || {})
   };
 
@@ -42,14 +37,14 @@ async function requestJson(url, options = {}) {
     }
   });
 
-  const res = await fetch(url, {
+  const response = await fetch(url, {
     ...options,
     headers
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || data?.message || `Request failed (${res.status})`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
   }
   return data;
 }
@@ -57,7 +52,17 @@ async function requestJson(url, options = {}) {
 export async function requestApi(path, options = {}) {
   const rawPath = String(path || "");
   const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
-  return requestJson(`/api${normalizedPath}`, options);
+  const initData = options.initData ?? getDefaultInitData();
+
+  const mergedOptions = {
+    ...options,
+    headers: {
+      ...(initData ? { "X-Telegram-Init-Data": initData } : {}),
+      ...(options.headers || {})
+    }
+  };
+
+  return executeHttpRequest(`/api${normalizedPath}`, mergedOptions, "Request failed");
 }
 
 export class ApiService {
@@ -99,32 +104,18 @@ export class ApiService {
     const rawEndpoint = String(endpoint || "");
     const normalizedEndpoint = rawEndpoint.startsWith("/") ? rawEndpoint : `/${rawEndpoint}`;
     const fullUrl = `${this.baseUrl}${normalizedEndpoint}`;
-    const isFormData = options.body instanceof FormData;
 
     try {
-      const headers = {
-        ...(isFormData ? {} : { "Content-Type": "application/json" }),
-        ...(this.initData ? { "X-Telegram-Init-Data": this.initData } : {}),
-        ...(this.defaultUserId ? { "x-user-id": this.defaultUserId } : {}),
-        ...(options.headers || {})
+      const mergedOptions = {
+        ...options,
+        headers: {
+          ...(this.initData ? { "X-Telegram-Init-Data": this.initData } : {}),
+          ...(this.defaultUserId ? { "x-user-id": this.defaultUserId } : {}),
+          ...(options.headers || {})
+        }
       };
 
-      Object.keys(headers).forEach((key) => {
-        if (headers[key] === undefined || headers[key] === null) {
-          delete headers[key];
-        }
-      });
-
-      const response = await fetch(fullUrl, {
-        ...options,
-        headers
-      });
-
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data?.error || data?.message || `HTTP ${response.status}`);
-      }
-      return data;
+      return await executeHttpRequest(fullUrl, mergedOptions, "HTTP");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error || "Request failed");
       console.error(`[API Error ${normalizedEndpoint}]:`, message);
@@ -437,11 +428,11 @@ export const api = {
 // ==================== Named Helper Exports (Merged Old & New) ====================
 
 export function fetchMeta() {
-  return requestJson("/api/meta");
+  return requestApi("/meta");
 }
 
 export function syncUser(payload) {
-  return requestJson("/api/users/sync", {
+  return requestApi("/users/sync", {
     method: "POST",
     body: JSON.stringify(payload)
   });
@@ -452,88 +443,94 @@ export function initUser(userId, extra = {}) {
 }
 
 export function fetchNotifications(telegramId) {
-  return requestJson(`/api/notifications/${encodeURIComponent(telegramId)}`, {
-    userId: telegramId
+  return requestApi(`/notifications/${encodeURIComponent(telegramId)}`, {
+    headers: telegramId ? { "x-user-id": String(telegramId) } : {}
   });
 }
 
 export function fetchMyChannels(ownerTelegramId) {
-  return requestJson(`/api/channels?ownerTelegramId=${encodeURIComponent(ownerTelegramId)}`, {
-    userId: ownerTelegramId
+  return requestApi(`/channels?ownerTelegramId=${encodeURIComponent(ownerTelegramId)}`, {
+    headers: ownerTelegramId ? { "x-user-id": String(ownerTelegramId) } : {}
   });
 }
 
 export function fetchVerifiedChannels() {
-  return requestJson("/api/channels?verifiedOnly=true");
+  return requestApi("/channels?verifiedOnly=true");
 }
 
 export function createOrLinkChannel(payload) {
-  return requestJson("/api/channels", {
+  const ownerId = payload?.ownerTelegramId || payload?.ownerId;
+  return requestApi("/channels", {
     method: "POST",
     body: JSON.stringify(payload),
-    userId: payload?.ownerTelegramId || payload?.ownerId
+    headers: ownerId ? { "x-user-id": String(ownerId) } : {}
   });
 }
 
 export function updateChannelSettings(channelId, payload) {
-  return requestJson(`/api/channels/${encodeURIComponent(channelId)}`, {
+  const ownerId = payload?.ownerTelegramId || payload?.ownerId;
+  return requestApi(`/channels/${encodeURIComponent(channelId)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
-    userId: payload?.ownerTelegramId || payload?.ownerId
+    headers: ownerId ? { "x-user-id": String(ownerId) } : {}
   });
 }
 
 export function toggleFavoriteChannel(userIdOrTelegramId, channelId) {
   const resolvedUserId = String(userIdOrTelegramId || getSavedUserId() || "").trim();
-  return requestJson(`/api/users/${encodeURIComponent(resolvedUserId)}/favorites`, {
+  return requestApi(`/users/${encodeURIComponent(resolvedUserId)}/favorites`, {
     method: "POST",
-    userId: resolvedUserId,
+    headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
     body: JSON.stringify({ channelId, userId: resolvedUserId })
   });
 }
 
 export function fetchCampaigns(advertiserTelegramId) {
-  return requestJson(
-    `/api/campaigns?advertiserTelegramId=${encodeURIComponent(advertiserTelegramId)}`,
-    { userId: advertiserTelegramId }
+  return requestApi(
+    `/campaigns?advertiserTelegramId=${encodeURIComponent(advertiserTelegramId)}`,
+    { headers: advertiserTelegramId ? { "x-user-id": String(advertiserTelegramId) } : {} }
   );
 }
 
 export function createCampaign(payload) {
-  return requestJson("/api/campaigns", {
+  const uid = payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId;
+  return requestApi("/campaigns", {
     method: "POST",
     body: JSON.stringify(payload),
-    userId: payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+    headers: uid ? { "x-user-id": String(uid) } : {}
   });
 }
 
 export function updateCampaign(campaignId, payload) {
-  return requestJson(`/api/campaigns/${encodeURIComponent(campaignId)}`, {
+  const uid = payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId;
+  return requestApi(`/campaigns/${encodeURIComponent(campaignId)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
-    userId: payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+    headers: uid ? { "x-user-id": String(uid) } : {}
   });
 }
 
 export function fetchWallet(telegramId) {
-  return requestJson(`/api/wallet/${encodeURIComponent(telegramId)}`, {
-    userId: telegramId
+  return requestApi(`/wallet/${encodeURIComponent(telegramId)}`, {
+    headers: telegramId ? { "x-user-id": String(telegramId) } : {}
   });
 }
 
 export function depositFunds(payload) {
-  return requestJson("/api/wallet/deposit", {
+  const uid = payload?.telegramId || payload?.userId;
+  return requestApi("/wallet/deposit", {
     method: "POST",
     body: JSON.stringify(payload),
-    userId: payload?.telegramId || payload?.userId
+    headers: uid ? { "x-user-id": String(uid) } : {}
   });
 }
 
 export function withdrawFunds(payload) {
-  return requestJson("/api/wallet/withdraw", {
+  const uid = payload?.telegramId || payload?.userId;
+  return requestApi("/wallet/withdraw", {
     method: "POST",
     body: JSON.stringify(payload),
-    userId: payload?.telegramId || payload?.userId
+    headers: uid ? { "x-user-id": String(uid) } : {}
   });
 }
 
@@ -558,16 +555,16 @@ export function fetchReferrals(userId) {
 }
 
 export function fetchPendingAdminChannels(adminTelegramId) {
-  return requestJson(
-    `/api/admin/channels/pending?adminTelegramId=${encodeURIComponent(adminTelegramId)}`,
-    { userId: adminTelegramId }
+  return requestApi(
+    `/admin/channels/pending?adminTelegramId=${encodeURIComponent(adminTelegramId)}`,
+    { headers: adminTelegramId ? { "x-user-id": String(adminTelegramId) } : {} }
   );
 }
 
 export function decidePendingChannel(channelId, adminTelegramId, decision) {
-  return requestJson(`/api/admin/channels/${encodeURIComponent(channelId)}/decision`, {
+  return requestApi(`/admin/channels/${encodeURIComponent(channelId)}/decision`, {
     method: "POST",
-    userId: adminTelegramId,
+    headers: adminTelegramId ? { "x-user-id": String(adminTelegramId) } : {},
     body: JSON.stringify({ adminTelegramId, decision })
   });
 }
