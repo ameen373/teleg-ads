@@ -1266,6 +1266,39 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
     await handleBotMyChatMemberUpdate(update.my_chat_member);
   }
 
+  if (update.inline_query && BOT_TOKEN) {
+    const iq = update.inline_query;
+    const rawQuery = String(iq.query || "").trim();
+    const refCode = rawQuery.startsWith("ref_")
+      ? normalizeReferralCode(rawQuery)
+      : String(iq.from.id);
+    const userLang = iq.from.language_code || "ar";
+
+    await telegramApi("answerInlineQuery", {
+      inline_query_id: iq.id,
+      cache_time: 5,
+      is_personal: true,
+      results: [
+        {
+          type: "article",
+          id: `invite_${refCode}`,
+          title: userLang.startsWith("en")
+            ? "Share Telega.ads Invite"
+            : "مشاركة دعوة Telega.ads",
+          description: userLang.startsWith("en")
+            ? "Send formatted invite with Open button"
+            : "إرسال دعوة منسّقة مع زر Open",
+          input_message_content: {
+            message_text: buildPlatformPromoText(refCode, userLang),
+            parse_mode: "HTML",
+            disable_web_page_preview: false
+          },
+          reply_markup: buildOpenButtonMarkup(refCode)
+        }
+      ]
+    });
+  }
+
   if (update.message?.text && BOT_TOKEN) {
     const msg = update.message;
     const chatId = msg.chat.id;
