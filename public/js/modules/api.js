@@ -14,15 +14,25 @@ function getSavedUserId() {
   }
 }
 
-export async function requestApi(path, options = {}) {
-  const rawPath = String(path || "");
-  const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+function saveUserId(userId) {
+  try {
+    if (userId) {
+      localStorage.setItem("telega_ads_uid", String(userId).trim());
+    }
+  } catch {
+    // Storage restricted fallback
+  }
+}
+
+async function requestJson(url, options = {}) {
   const isFormData = options.body instanceof FormData;
   const initData = options.initData ?? getDefaultInitData();
+  const savedUid = options.userId ?? getSavedUserId();
 
   const headers = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(initData ? { "X-Telegram-Init-Data": initData } : {}),
+    ...(savedUid ? { "x-user-id": String(savedUid) } : {}),
     ...(options.headers || {})
   };
 
@@ -32,7 +42,7 @@ export async function requestApi(path, options = {}) {
     }
   });
 
-  const res = await fetch(`/api${normalizedPath}`, {
+  const res = await fetch(url, {
     ...options,
     headers
   });
@@ -42,6 +52,12 @@ export async function requestApi(path, options = {}) {
     throw new Error(data?.error || data?.message || `Request failed (${res.status})`);
   }
   return data;
+}
+
+export async function requestApi(path, options = {}) {
+  const rawPath = String(path || "");
+  const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+  return requestJson(`/api${normalizedPath}`, options);
 }
 
 export class ApiService {
@@ -58,6 +74,9 @@ export class ApiService {
 
   set userId(value) {
     this.defaultUserId = value ? String(value) : "";
+    if (this.defaultUserId) {
+      saveUserId(this.defaultUserId);
+    }
   }
 
   get adminKey() {
@@ -69,11 +88,11 @@ export class ApiService {
   }
 
   setUserId(userId) {
-    this.defaultUserId = userId ? String(userId) : "";
+    this.userId = userId;
   }
 
   setAdminKey(adminKey) {
-    this.defaultAdminKey = adminKey ? String(adminKey) : "";
+    this.adminKey = adminKey;
   }
 
   async request(endpoint, options = {}) {
@@ -86,6 +105,7 @@ export class ApiService {
       const headers = {
         ...(isFormData ? {} : { "Content-Type": "application/json" }),
         ...(this.initData ? { "X-Telegram-Init-Data": this.initData } : {}),
+        ...(this.defaultUserId ? { "x-user-id": this.defaultUserId } : {}),
         ...(options.headers || {})
       };
 
@@ -125,18 +145,23 @@ export class ApiService {
     });
   }
 
-  initUser(userIdOrTelegramUser, extra = {}) {
+  async initUser(userIdOrTelegramUser, extra = {}) {
     if (userIdOrTelegramUser && typeof userIdOrTelegramUser === "object") {
-      return this.request("/user/init", {
+      const res = await this.request("/user/init", {
         method: "POST",
         body: JSON.stringify({
           telegramUser: userIdOrTelegramUser,
           startParam: extra
         })
       });
+      const resolvedId = res?.user?.id || res?.user?.telegramId || userIdOrTelegramUser?.id;
+      if (resolvedId) saveUserId(resolvedId);
+      return res;
     }
 
     const resolvedUserId = String(userIdOrTelegramUser || this.defaultUserId || "").trim();
+    if (resolvedUserId) saveUserId(resolvedUserId);
+
     const payload = {
       ...extra,
       ...(resolvedUserId ? { userId: resolvedUserId } : {})
@@ -409,8 +434,107 @@ export const api = {
   createBackup: (adminId = "") => getSharedApiClient(adminId).createBackup(adminId)
 };
 
+// ==================== Named Helper Exports (Merged Old & New) ====================
+
+export function fetchMeta() {
+  return requestJson("/api/meta");
+}
+
+export function syncUser(payload) {
+  return requestJson("/api/users/sync", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
 export function initUser(userId, extra = {}) {
   return getSharedApiClient(userId).initUser(userId, extra);
+}
+
+export function fetchNotifications(telegramId) {
+  return requestJson(`/api/notifications/${encodeURIComponent(telegramId)}`, {
+    userId: telegramId
+  });
+}
+
+export function fetchMyChannels(ownerTelegramId) {
+  return requestJson(`/api/channels?ownerTelegramId=${encodeURIComponent(ownerTelegramId)}`, {
+    userId: ownerTelegramId
+  });
+}
+
+export function fetchVerifiedChannels() {
+  return requestJson("/api/channels?verifiedOnly=true");
+}
+
+export function createOrLinkChannel(payload) {
+  return requestJson("/api/channels", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    userId: payload?.ownerTelegramId || payload?.ownerId
+  });
+}
+
+export function updateChannelSettings(channelId, payload) {
+  return requestJson(`/api/channels/${encodeURIComponent(channelId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+    userId: payload?.ownerTelegramId || payload?.ownerId
+  });
+}
+
+export function toggleFavoriteChannel(userIdOrTelegramId, channelId) {
+  const resolvedUserId = String(userIdOrTelegramId || getSavedUserId() || "").trim();
+  return requestJson(`/api/users/${encodeURIComponent(resolvedUserId)}/favorites`, {
+    method: "POST",
+    userId: resolvedUserId,
+    body: JSON.stringify({ channelId, userId: resolvedUserId })
+  });
+}
+
+export function fetchCampaigns(advertiserTelegramId) {
+  return requestJson(
+    `/api/campaigns?advertiserTelegramId=${encodeURIComponent(advertiserTelegramId)}`,
+    { userId: advertiserTelegramId }
+  );
+}
+
+export function createCampaign(payload) {
+  return requestJson("/api/campaigns", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    userId: payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+  });
+}
+
+export function updateCampaign(campaignId, payload) {
+  return requestJson(`/api/campaigns/${encodeURIComponent(campaignId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+    userId: payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+  });
+}
+
+export function fetchWallet(telegramId) {
+  return requestJson(`/api/wallet/${encodeURIComponent(telegramId)}`, {
+    userId: telegramId
+  });
+}
+
+export function depositFunds(payload) {
+  return requestJson("/api/wallet/deposit", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    userId: payload?.telegramId || payload?.userId
+  });
+}
+
+export function withdrawFunds(payload) {
+  return requestJson("/api/wallet/withdraw", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    userId: payload?.telegramId || payload?.userId
+  });
 }
 
 export function fetchWalletOverview(userId, referredBy = "") {
@@ -431,6 +555,21 @@ export function createWithdrawalRequest(userId, amountUsd, trc20WalletAddress) {
 
 export function fetchReferrals(userId) {
   return getSharedApiClient(userId).fetchReferrals(userId);
+}
+
+export function fetchPendingAdminChannels(adminTelegramId) {
+  return requestJson(
+    `/api/admin/channels/pending?adminTelegramId=${encodeURIComponent(adminTelegramId)}`,
+    { userId: adminTelegramId }
+  );
+}
+
+export function decidePendingChannel(channelId, adminTelegramId, decision) {
+  return requestJson(`/api/admin/channels/${encodeURIComponent(channelId)}/decision`, {
+    method: "POST",
+    userId: adminTelegramId,
+    body: JSON.stringify({ adminTelegramId, decision })
+  });
 }
 
 export function fetchAdminOverview(adminKey) {
