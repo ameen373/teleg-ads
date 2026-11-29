@@ -10,7 +10,7 @@ export const en = {
   refreshBtn: "Refresh",
   noData: "No records available yet.",
 
-  // Buttons & Actions (Old & New)
+  // Buttons & Actions
   btn_language: "Change Language",
   btn_faq: "FAQ",
   btn_official_channel: "Official Channel",
@@ -55,7 +55,7 @@ export const en = {
   btn_send_support: "Send to Support",
   btn_open_bot_support: "Open Support in Bot",
 
-  // Navigation (Old & New)
+  // Navigation
   nav_account: "Account",
   nav_channels: "Channels",
   navMyChannels: "My Channels",
