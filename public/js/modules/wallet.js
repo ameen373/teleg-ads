@@ -1,5 +1,5 @@
 import { t } from "../language/i18n.js";
-import { showToast, escapeHtml } from "./ui.js";
+import { showToast } from "./ui.js";
 
 const STEP_ORDER = [
   { key: "submitted", label: "استلام الطلب" },
@@ -35,6 +35,15 @@ const helpersReady = Promise.all([
     optionalUi = mod || {};
   })
 ]);
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function safeTranslate(key, fallback = "") {
   try {
@@ -134,6 +143,21 @@ function notify(message, type = "info") {
   if (typeof showToast === "function") {
     showToast(message);
   }
+}
+
+function bindFormSubmit(formId, handler) {
+  const form = document.getElementById(formId);
+  if (!form || form.dataset.bound) return;
+  form.dataset.bound = "true";
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await helpersReady;
+      await handler(form);
+    } catch (err) {
+      notify(err?.message || "حدث خطأ أثناء تنفيذ العملية", "error");
+    }
+  });
 }
 
 function renderBalances(wallet) {
@@ -336,20 +360,6 @@ function renderHistoryTables(deposits, withdrawals) {
   }
 }
 
-export async function loadAndRenderWallet(userId) {
-  activeUserId = userId;
-  if (!userId) return null;
-
-  await helpersReady;
-  if (typeof optionalApi.fetchWallet === "function") {
-    const data = await optionalApi.fetchWallet(userId);
-    renderBalances(data);
-    renderTransactionsList(data?.transactions || []);
-    return data;
-  }
-  return refreshWallet(userId);
-}
-
 export async function refreshWallet(userId, referredBy = "") {
   if (!userId) return null;
   activeUserId = userId;
@@ -375,6 +385,10 @@ export async function refreshWallet(userId, referredBy = "") {
   renderWithdrawalTracker(data.withdrawals || []);
   renderHistoryTables(data.deposits || [], data.withdrawals || []);
   return data;
+}
+
+export async function loadAndRenderWallet(userId) {
+  return refreshWallet(userId);
 }
 
 export function bindReferralEvents(getUserId, getBotUsername) {
@@ -470,121 +484,75 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     });
   }
 
-  const saveTrc20Form = document.getElementById("saveTrc20Form");
-  if (saveTrc20Form && !saveTrc20Form.dataset.bound) {
-    saveTrc20Form.dataset.bound = "true";
-    saveTrc20Form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      try {
-        await helpersReady;
-        if (typeof optionalApi.updateTrc20Address !== "function") {
-          throw new Error("خدمة تحديث عنوان المحفظة غير متوفرة");
-        }
-        const uid = resolveUserId();
-        const address = document.getElementById("trc20AddressInput")?.value.trim() || "";
-        await optionalApi.updateTrc20Address(uid, address);
-        notify("تم حفظ عنوان محفظة USDT - TRC20 بنجاح", "success");
-        await triggerRefresh();
-      } catch (err) {
-        notify(err?.message || "تعذر حفظ العنوان", "error");
-      }
-    });
-  }
+  bindFormSubmit("saveTrc20Form", async () => {
+    if (typeof optionalApi.updateTrc20Address !== "function") {
+      throw new Error("خدمة تحديث عنوان المحفظة غير متوفرة");
+    }
+    const uid = resolveUserId();
+    const address = document.getElementById("trc20AddressInput")?.value.trim() || "";
+    await optionalApi.updateTrc20Address(uid, address);
+    notify("تم حفظ عنوان محفظة USDT - TRC20 بنجاح", "success");
+    await triggerRefresh();
+  });
 
-  const depositForm = document.getElementById("depositForm");
-  if (depositForm && !depositForm.dataset.bound) {
-    depositForm.dataset.bound = "true";
-    depositForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      try {
-        await helpersReady;
-        if (typeof optionalApi.createDepositRequest !== "function") {
-          throw new Error("خدمة طلب الإيداع غير متوفرة");
-        }
-        const uid = resolveUserId();
-        const amountUsd = Number(document.getElementById("depositAmountInput")?.value);
-        const txid = document.getElementById("depositTxidInput")?.value.trim() || "";
-        await optionalApi.createDepositRequest(uid, amountUsd, txid);
-        depositForm.reset();
-        notify("تم إرسال طلب الإيداع للمراجعة الإدارية بنجاح", "success");
-        await triggerRefresh();
-      } catch (err) {
-        notify(err?.message || "تعذر إرسال طلب الإيداع", "error");
-      }
-    });
-  }
+  bindFormSubmit("depositForm", async (form) => {
+    if (typeof optionalApi.createDepositRequest !== "function") {
+      throw new Error("خدمة طلب الإيداع غير متوفرة");
+    }
+    const uid = resolveUserId();
+    const amountUsd = Number(document.getElementById("depositAmountInput")?.value);
+    const txid = document.getElementById("depositTxidInput")?.value.trim() || "";
+    await optionalApi.createDepositRequest(uid, amountUsd, txid);
+    form.reset();
+    notify("تم إرسال طلب الإيداع للمراجعة الإدارية بنجاح", "success");
+    await triggerRefresh();
+  });
 
-  const simpleDepositForm = document.getElementById("form-deposit");
-  if (simpleDepositForm && !simpleDepositForm.dataset.bound) {
-    simpleDepositForm.dataset.bound = "true";
-    simpleDepositForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const uid = resolveUserId();
-      if (!uid) return;
-      const amount = Number(document.getElementById("deposit-amount")?.value || 0);
-      const txHash = document.getElementById("deposit-txhash")?.value?.trim() || "";
-      try {
-        await helpersReady;
-        if (typeof optionalApi.depositFunds !== "function") {
-          throw new Error("خدمة الإيداع غير متوفرة");
-        }
-        await optionalApi.depositFunds({ telegramId: uid, amount, txHash });
-        simpleDepositForm.reset();
-        await loadAndRenderWallet(uid);
-        showToast("تم إيداع الرصيد بنجاح");
-      } catch (err) {
-        showToast(err?.message || "تعذر إيداع الرصيد");
-      }
-    });
-  }
+  bindFormSubmit("form-deposit", async (form) => {
+    const uid = resolveUserId();
+    if (!uid) return;
+    if (typeof optionalApi.depositFunds !== "function") {
+      throw new Error("خدمة الإيداع غير متوفرة");
+    }
+    const amount = Number(document.getElementById("deposit-amount")?.value || 0);
+    const txHash = document.getElementById("deposit-txhash")?.value?.trim() || "";
+    await optionalApi.depositFunds({ telegramId: uid, amount, txHash });
+    form.reset();
+    await triggerRefresh();
+    if (typeof showToast === "function") {
+      showToast("تم إيداع الرصيد بنجاح");
+    }
+  });
 
-  const withdrawForm = document.getElementById("withdrawForm");
-  if (withdrawForm && !withdrawForm.dataset.bound) {
-    withdrawForm.dataset.bound = "true";
-    withdrawForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      try {
-        await helpersReady;
-        if (typeof optionalApi.createWithdrawalRequest !== "function") {
-          throw new Error("خدمة طلب السحب غير متوفرة");
-        }
-        const uid = resolveUserId();
-        const amountUsd = Number(document.getElementById("withdrawAmountInput")?.value);
-        const trc20Address = document.getElementById("trc20AddressInput")?.value.trim() || "";
-        await optionalApi.createWithdrawalRequest(uid, amountUsd, trc20Address);
-        withdrawForm.reset();
-        if (netPreview) netPreview.textContent = "$0.00";
-        notify("تم تسجيل طلب السحب عبر USDT - TRC20 بنجاح", "success");
-        await triggerRefresh();
-      } catch (err) {
-        notify(err?.message || "تعذر تسجيل طلب السحب", "error");
-      }
-    });
-  }
+  bindFormSubmit("withdrawForm", async (form) => {
+    if (typeof optionalApi.createWithdrawalRequest !== "function") {
+      throw new Error("خدمة طلب السحب غير متوفرة");
+    }
+    const uid = resolveUserId();
+    const amountUsd = Number(document.getElementById("withdrawAmountInput")?.value);
+    const trc20Address = document.getElementById("trc20AddressInput")?.value.trim() || "";
+    await optionalApi.createWithdrawalRequest(uid, amountUsd, trc20Address);
+    form.reset();
+    if (netPreview) netPreview.textContent = "$0.00";
+    notify("تم تسجيل طلب السحب عبر USDT - TRC20 بنجاح", "success");
+    await triggerRefresh();
+  });
 
-  const simpleWithdrawForm = document.getElementById("form-withdraw");
-  if (simpleWithdrawForm && !simpleWithdrawForm.dataset.bound) {
-    simpleWithdrawForm.dataset.bound = "true";
-    simpleWithdrawForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const uid = resolveUserId();
-      if (!uid) return;
-      const amount = Number(document.getElementById("withdraw-amount")?.value || 0);
-      const trc20Address = document.getElementById("withdraw-address")?.value?.trim() || "";
-      try {
-        await helpersReady;
-        if (typeof optionalApi.withdrawFunds !== "function") {
-          throw new Error("خدمة السحب غير متوفرة");
-        }
-        await optionalApi.withdrawFunds({ telegramId: uid, amount, trc20Address });
-        simpleWithdrawForm.reset();
-        await loadAndRenderWallet(uid);
-        showToast("تم تسجيل طلب السحب");
-      } catch (err) {
-        showToast(err?.message || "تعذر تسجيل طلب السحب");
-      }
-    });
-  }
+  bindFormSubmit("form-withdraw", async (form) => {
+    const uid = resolveUserId();
+    if (!uid) return;
+    if (typeof optionalApi.withdrawFunds !== "function") {
+      throw new Error("خدمة السحب غير متوفرة");
+    }
+    const amount = Number(document.getElementById("withdraw-amount")?.value || 0);
+    const trc20Address = document.getElementById("withdraw-address")?.value?.trim() || "";
+    await optionalApi.withdrawFunds({ telegramId: uid, amount, trc20Address });
+    form.reset();
+    await triggerRefresh();
+    if (typeof showToast === "function") {
+      showToast("تم تسجيل طلب السحب");
+    }
+  });
 }
 
 export function initWalletModule(ctx) {
@@ -595,7 +563,10 @@ export function initWalletModule(ctx) {
   if (ctx && typeof ctx === "object" && ctx.user) {
     renderBalances(ctx.user);
   }
-  bindWalletEvents(() => activeUserId || uid, () => (activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)));
+  bindWalletEvents(
+    () => activeUserId || uid,
+    () => ((activeUserId || uid) ? refreshWallet(activeUserId || uid) : Promise.resolve(null))
+  );
 
   const walletNavBtn = document.querySelector('[data-target="section-wallet"]');
   if (walletNavBtn && !walletNavBtn.dataset.walletRefreshBound) {
