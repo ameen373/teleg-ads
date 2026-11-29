@@ -86,82 +86,100 @@
             <button id="btn-open-add-channel" class="primary-btn pulse-btn" type="button" data-action="toggle-add-channel" data-i18n="btn_add_channel">
               + Add Channel
             </button>
-            <button id="btn-open-bot-permissions" class="secondary-btn" type="button" data-i18n="btnBotPermissions">
-              🤖 Bot Permissions
-            </button>
             <button id="btn-toggle-my-channels" class="secondary-btn" type="button" data-i18n="myChannelsListBtn">
               📺 My Registered Channels
             </button>
           </div>
         </div>
 
-        <!-- دليل صلاحيات البوت المطلوبة (Progressive Disclosure) -->
-        <div id="bot-permissions-panel" class="collapsible-panel progressive-box hidden glass-panel">
-          <div class="panel-header">
-            <h3 data-i18n="botPermissionsTitle">@adTelega_bot Required Permissions</h3>
-            <button id="btn-close-bot-permissions" class="close-btn" type="button">✕</button>
-          </div>
-          <ul id="bot-permissions-list" class="clean-list">
-            <li data-i18n="permPostMessages">Post Messages (Publish scheduled ads)</li>
-            <li data-i18n="permEditMessages">Edit Messages (Update ad metrics & links)</li>
-            <li data-i18n="permDeleteMessages">Delete Messages (Remove expired campaigns)</li>
-          </ul>
-          <a id="link-add-bot-admin" href="https://t.me/adTelega_bot" class="primary-btn full-width" target="_blank" rel="noopener noreferrer" data-i18n="btnGoAddBot">
-            Open @adTelega_bot to Add as Admin
-          </a>
-        </div>
-
-        <!-- لوحة إضافة وإعداد القناة الموحدة -->
+        <!-- معالج إضافة القناة من 3 خطوات -->
         <div id="add-channel-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
             <h3 class="card-title" data-i18n="addChannelTitle">Add New Channel</h3>
             <button id="btn-close-add-channel" class="close-btn" type="button">✕</button>
           </div>
 
-          <div class="form-group">
-            <a id="bot-admin-link" href="https://t.me/adTelega_bot" target="_blank" rel="noopener noreferrer" class="bot-link-btn">
-              🤖 Add @adTelega_bot as Admin
-            </a>
-            <p class="hint-text" data-i18n="publicChannelOnlyHint">
-              Public channels only. The bot automatically detects who added it as administrator.
-            </p>
+          <div class="wizard-steps row-gap mb-12">
+            <button type="button" class="step-chip chip-btn channel-step-tab active" data-channel-step="1">
+              1. إضافة البوت كمسؤول
+            </button>
+            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="2">
+              2. بيانات وإعدادات القناة
+            </button>
+            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="3">
+              3. تأكيد الإضافة
+            </button>
           </div>
 
-          <div class="form-group">
-            <label for="channel-select-detected" data-i18n="selectDetectedChannel">Select Detected Channel</label>
+          <!-- الخطوة 1: إضافة البوت كمسؤول والانتظار التلقائي للتعرف عليه -->
+          <div id="channel-step-1" class="channel-step-box">
+            <div class="form-group">
+              <a id="channel-step1-bot-link" href="https://t.me/adTelega_bot?startchannel=admin" target="_blank" rel="noopener noreferrer" class="primary-btn full-width">
+                إضافة @adTelega_bot كمسؤول في القناة
+              </a>
+              <p id="bot-detection-status" class="hint-text" style="margin-top:10px;">
+                بانتظار إضافتك للبوت كمسؤول في القناة العامة... سيتعرف البوت وينتقل تلقائياً للخطوة الثانية.
+              </p>
+              <p class="hint-text" data-i18n="publicChannelOnlyHint">
+                Public channels only. The bot automatically detects who added it as administrator.
+              </p>
+            </div>
+
+            <button id="btn-check-bot-added" class="secondary-btn full-width" type="button">
+              تحقق من إضافة البوت الآن
+            </button>
+          </div>
+
+          <!-- الخطوة 2: مراجعة القناة المكتشفة وتحديد الإعدادات -->
+          <div id="channel-step-2" class="channel-step-box hidden">
+            <div id="detected-channel-card" class="item-card mb-12"></div>
+
+            <div class="form-group">
+              <label for="channel-select-detected" data-i18n="selectDetectedChannel">Select Detected Channel</label>
+              <div class="row-gap">
+                <select id="channel-select-detected" class="modern-input"></select>
+                <button id="btn-refresh-detected" class="secondary-btn btn-sm" type="button" data-i18n="refreshBtn">Refresh</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="channel-input" data-i18n="channelUsernameLabel">Or Enter Channel Username (@username or chat_id)</label>
+              <input type="text" id="channel-input" class="modern-input" data-i18n-placeholder="placeholder_channel" placeholder="@channel_username" />
+            </div>
+
+            <div class="form-group">
+              <label for="channel-cpm-price" data-i18n="channelPriceLabel">CPM Price per 1000 views ($1 - $3)</label>
+              <input id="channel-cpm-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="1" />
+            </div>
+
+            <div class="form-group">
+              <label for="channel-language" data-i18n="channelLanguageLabel">Channel Language</label>
+              <select id="channel-language" class="modern-input"></select>
+            </div>
+
+            <div class="form-group">
+              <label for="channel-category" data-i18n="channelCategoryLabel">Channel Category</label>
+              <select id="channel-category" class="modern-input"></select>
+            </div>
+
             <div class="row-gap">
-              <select id="channel-select-detected" class="modern-input"></select>
-              <button id="btn-refresh-detected" class="secondary-btn btn-sm" type="button" data-i18n="refreshBtn">Refresh</button>
+              <button id="btn-step2-back" class="secondary-btn" type="button">السابق</button>
+              <button id="btn-step2-next" class="primary-btn full-width" type="button">التالي: تأكيد الإضافة</button>
             </div>
           </div>
 
-          <div class="form-group">
-            <label for="channel-input" data-i18n="channelUsernameLabel">Or Enter Channel Username (@username or chat_id)</label>
-            <input type="text" id="channel-input" class="modern-input" data-i18n-placeholder="placeholder_channel" placeholder="@channel_username" />
-          </div>
+          <!-- الخطوة 3: تأكيد وحفظ القناة -->
+          <div id="channel-step-3" class="channel-step-box hidden">
+            <div id="channel-step3-summary" class="mb-12"></div>
 
-          <div class="form-group">
-            <label for="channel-cpm-price" data-i18n="channelPriceLabel">CPM Price per 1000 views ($1 - $3)</label>
-            <input id="channel-cpm-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="1" />
-          </div>
-
-          <div class="form-group">
-            <label for="channel-language" data-i18n="channelLanguageLabel">Channel Language</label>
-            <select id="channel-language" class="modern-input"></select>
-          </div>
-
-          <div class="form-group">
-            <label for="channel-category" data-i18n="channelCategoryLabel">Channel Category</label>
-            <select id="channel-category" class="modern-input"></select>
-          </div>
-
-          <div class="action-grid">
-            <button id="btn-submit-channel-config" class="primary-btn full-width" type="button" data-i18n="saveChannelBtn">
-              Save & Verify
-            </button>
-            <button id="submit-channel-btn" class="secondary-btn full-width" type="button" data-i18n="btn_verify_channel">
-              Verify & Connect
-            </button>
+            <div class="action-grid">
+              <button id="btn-confirm-add-channel" class="primary-btn full-width" type="button" data-i18n="saveChannelBtn">
+                تأكيد وحفظ القناة
+              </button>
+              <button id="btn-step3-back" class="secondary-btn full-width" type="button">
+                العودة لتعديل البيانات
+              </button>
+            </div>
           </div>
         </div>
 
@@ -654,7 +672,7 @@
           <div class="nav-icon-wrap">
             <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l-.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
             <span id="badge-admin" class="nav-badge hidden">0</span>
           </div>
