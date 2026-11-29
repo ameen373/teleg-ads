@@ -15,8 +15,10 @@ let campaignsCache = [];
 let verifiedChannelsCache = [];
 let favoriteChannelIds = new Set();
 let onlyFavorites = false;
+let campaignStatusFilter = "all";
 let selectedChannelIdsForCampaign = new Set();
-let uploadedMediaPayload = null;
+let currentCampaignStep = 1;
+let advertiserBalanceUsd = 0;
 
 const helpersReady = safeImport("./api.js").then((mod) => {
   optionalApi = mod || {};
@@ -31,11 +33,11 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-function safeTranslate(key, fallback = "No campaigns") {
+function safeTranslate(key, fallback = "") {
   try {
     if (typeof t === "function") {
       const result = t(key);
-      if (typeof result === "string" && result.trim() !== "") {
+      if (typeof result === "string" && result.trim() !== "" && result !== key) {
         return result;
       }
     }
@@ -46,9 +48,13 @@ function safeTranslate(key, fallback = "No campaigns") {
 }
 
 async function postCampaignJson(url, body) {
+  const initData = window?.Telegram?.WebApp?.initData || "";
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(initData ? { "X-Telegram-Init-Data": initData } : {})
+    },
     body: JSON.stringify(body)
   });
   const data = await res.json().catch(() => ({}));
@@ -74,7 +80,7 @@ export async function createCampaign(advertiserIdOrPayload, title, budgetUsd, ex
     budgetUsd,
     ...extraPayload
   };
-  return postCampaignJson("/api/campaigns/create", payload);
+  return postCampaignJson("/api/campaigns", payload);
 }
 
 export async function settleCampaignBudget(campaignId, spentUsd) {
@@ -84,12 +90,8 @@ export async function settleCampaignBudget(campaignId, spentUsd) {
 }
 
 function resolveAdvertiserId(apiService, ctxObj) {
-  if (ctxObj && ctxObj.userId) {
-    return String(ctxObj.userId);
-  }
-  if (activeUserId) {
-    return String(activeUserId);
-  }
+  if (ctxObj && ctxObj.userId) return String(ctxObj.userId);
+  if (activeUserId) return String(activeUserId);
   if (apiService) {
     if (typeof apiService.getCurrentUserId === "function") {
       const uid = apiService.getCurrentUserId();
@@ -111,224 +113,61 @@ function resolveAdvertiserId(apiService, ctxObj) {
 }
 
 export function populateCampaignTargetSelects(languages = [], categories = []) {
+  const lang = typeof getLang === "function" ? getLang() : "ar";
   const [langIds, catIds] = [
-    ["campaign-target-language", "wizard-campaign-target-language", "target-language"],
-    ["campaign-target-category", "wizard-campaign-target-category", "target-category"]
+    ["target-language", "campaign-target-language"],
+    ["target-category", "campaign-target-category"]
   ];
 
   langIds.forEach((id) => {
     const el = document.getElementById(id);
-    if (el) {
-      el.innerHTML =
-        '<option value="ALL">ALL</option>' +
-        languages.map((l) => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join("");
-    }
+    if (!el) return;
+    el.innerHTML =
+      `<option value="all">${lang === "ar" ? "جميع اللغات" : "All Languages"}</option>` +
+      languages
+        .map((item) => {
+          const code = typeof item === "object" ? item.code || item.id : item;
+          const label =
+            typeof item === "object" ? (lang === "ar" ? item.ar || item.name : item.en || item.name) : item;
+          return `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`;
+        })
+        .join("");
   });
 
   catIds.forEach((id) => {
     const el = document.getElementById(id);
-    if (el) {
-      el.innerHTML =
-        '<option value="ALL">ALL</option>' +
-        categories.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
-    }
+    if (!el) return;
+    el.innerHTML =
+      `<option value="all">${lang === "ar" ? "جميع التصنيفات" : "All Categories"}</option>` +
+      categories
+        .map((item) => {
+          const code = typeof item === "object" ? item.id || item.code : item;
+          const label =
+            typeof item === "object" ? (lang === "ar" ? item.ar || item.name : item.en || item.name) : item;
+          return `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`;
+        })
+        .join("");
   });
 }
 
 export function setFavoriteChannelsList(ids = []) {
-  favoriteChannelIds = new Set(Array.isArray(ids) ? ids : []);
-}
-
-function setWizardStep(stepNum) {
-  document.querySelectorAll(".step-chip").forEach((chip) => {
-    chip.classList.toggle("active", Number(chip.dataset.step) === Number(stepNum));
-  });
-  document.querySelectorAll(".wizard-step-panel").forEach((panel) => {
-    panel.classList.toggle("hidden", panel.id !== `wizard-step-${stepNum}`);
-  });
-  if (Number(stepNum) === 4) {
-    updateWizardLivePreview();
-  }
-}
-
-function syncBudgetOpenTargeting() {
-  const wizardBudget = Number(document.getElementById("wizard-campaign-budget")?.value || 0);
-  const panelBudget = Number(
-    (document.getElementById("ad-budget-input") || document.getElementById("campaign-budget"))?.value || 0
-  );
-  const budgetVal = wizardBudget || panelBudget;
-  const isOpen = budgetVal > 1000;
-
-  document.getElementById("open-targeting-banner")?.classList.toggle("hidden", !isOpen);
-  document.getElementById("standard-targeting-fields")?.classList.toggle("hidden", isOpen);
-
-  const openTargetCheckbox = document.getElementById("campaign-open-targeting");
-  const standardBox = document.getElementById("standard-targeting-box");
-  if (openTargetCheckbox) {
-    if (!isOpen) {
-      openTargetCheckbox.checked = false;
-      openTargetCheckbox.disabled = true;
-    } else {
-      openTargetCheckbox.disabled = false;
-    }
-  }
-  if (standardBox) {
-    standardBox.classList.toggle("hidden", Boolean(openTargetCheckbox?.checked));
-  }
-}
-
-function updateWizardLivePreview() {
-  const text =
-    (document.getElementById("wizard-campaign-text") || document.getElementById("campaign-text"))?.value || "";
-  const presetBtn = document.getElementById("campaign-preset-button")?.value || "Open";
-  const customBtnText = document.getElementById("campaign-custom-button-text")?.value || "";
-  const btnUrl = document.getElementById("campaign-button-url")?.value || "#";
-  const btnLabel = presetBtn === "custom" ? customBtnText || "Open" : presetBtn;
-
-  const previewTextEl = document.getElementById("preview-text");
-  const previewBtnWrap = document.getElementById("preview-button-wrap");
-  const previewMediaWrap = document.getElementById("preview-media-wrap");
-
-  if (previewTextEl) previewTextEl.textContent = text;
-  if (previewBtnWrap) {
-    previewBtnWrap.innerHTML = `<a class="btn btn-primary btn-sm" href="${escapeHtml(btnUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(btnLabel)}</a>`;
-  }
-  if (previewMediaWrap) {
-    if (uploadedMediaPayload?.dataUrl) {
-      if (uploadedMediaPayload.mimeType?.startsWith("video/")) {
-        previewMediaWrap.innerHTML = `<video src="${uploadedMediaPayload.dataUrl}" controls></video>`;
-      } else {
-        previewMediaWrap.innerHTML = `<img src="${uploadedMediaPayload.dataUrl}" alt="" />`;
-      }
-    } else {
-      previewMediaWrap.innerHTML = "";
-    }
-  }
-}
-
-function collectWizardCampaignData(overrideStatus, apiService, ctxObj) {
-  const uid = resolveAdvertiserId(apiService, ctxObj);
-  const budget = Number(
-    (document.getElementById("wizard-campaign-budget") || document.getElementById("campaign-budget"))?.value || 0
-  );
-  const presetBtn = document.getElementById("campaign-preset-button")?.value || "Open";
-  const customBtn = document.getElementById("campaign-custom-button-text")?.value?.trim() || "";
-  const buttonText = presetBtn === "custom" ? customBtn || "Open" : presetBtn;
-  const buttonUrl = document.getElementById("campaign-button-url")?.value?.trim() || "";
-
-  const scheduleMode = document.getElementById("campaign-schedule-mode")?.value || "now";
-  const scheduleAt =
-    scheduleMode === "scheduled"
-      ? document.getElementById("campaign-schedule-at")?.value || null
-      : null;
-
-  const status = overrideStatus || (scheduleMode === "scheduled" ? "scheduled" : "active");
-
-  return {
-    advertiserTelegramId: uid,
-    advertiserId: uid,
-    userId: uid,
-    title:
-      (document.getElementById("wizard-campaign-title") || document.getElementById("campaign-title"))?.value?.trim() ||
-      "",
-    postText:
-      (document.getElementById("wizard-campaign-text") || document.getElementById("campaign-text"))?.value?.trim() ||
-      "",
-    budget,
-    budgetUsd: budget,
-    mediaType: uploadedMediaPayload?.mimeType?.startsWith("video/")
-      ? "video"
-      : uploadedMediaPayload?.mimeType?.startsWith("image/")
-      ? "photo"
-      : "none",
-    mediaBase64: uploadedMediaPayload?.dataUrl || "",
-    mediaFileName: uploadedMediaPayload?.fileName || "",
-    mediaMimeType: uploadedMediaPayload?.mimeType || "",
-    targetPriceMin: document.getElementById("campaign-price-min")?.value || null,
-    targetPriceMax: document.getElementById("campaign-price-max")?.value || null,
-    targetLanguage:
-      (document.getElementById("wizard-campaign-target-language") ||
-        document.getElementById("campaign-target-language"))?.value || "ALL",
-    targetCategory:
-      (document.getElementById("wizard-campaign-target-category") ||
-        document.getElementById("campaign-target-category"))?.value || "ALL",
-    buttonText,
-    buttonUrl,
-    scheduleAt,
-    selectedChannelIds: Array.from(selectedChannelIdsForCampaign),
-    status
-  };
-}
-
-function renderWizardCampaignsList() {
-  const listEl = document.getElementById("campaigns-list");
-  if (!listEl) return;
-
-  if (!campaignsCache.length) {
-    const emptyText = escapeHtml(safeTranslate("empty_campaigns", "—"));
-    listEl.innerHTML = `<div class="card muted-label">${emptyText}</div>`;
-    return;
-  }
-
-  listEl.innerHTML = campaignsCache
-    .map((camp) => {
-      const statusLabel =
-        safeTranslate(`statusLabels.${camp.status}`) ||
-        camp.statusUsd ||
-        camp.status ||
-        "Running";
-      const canResume = camp.status === "paused" || camp.status === "draft";
-      const canPause = camp.status === "active";
-
-      return `
-        <div class="list-item">
-          <div class="item-top">
-            <div>
-              <strong>${escapeHtml(camp.title || "Campaign")}</strong>
-              <div class="muted-label" style="font-size:0.8rem;">
-                Views: <strong>${Number(camp.totalViews ?? camp.stats?.totalViews ?? 0)}</strong> |
-                Spent: <strong>$${Number(camp.spentAmount ?? 0).toFixed(2)}</strong> /
-                Budget: <strong>$${Number(camp.budget ?? camp.budgetUsd ?? camp.totalBudget ?? 0).toFixed(2)}</strong>
-                ${camp.openTargeting ? " | 🌍" : ""}
-              </div>
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <span class="pill">${escapeHtml(statusLabel)}</span>
-              ${
-                canResume
-                  ? `<button type="button" class="btn btn-success btn-sm btn-resume-campaign" data-id="${escapeHtml(camp.id)}">Resume</button>`
-                  : ""
-              }
-              ${
-                canPause
-                  ? `<button type="button" class="btn btn-secondary btn-sm btn-pause-campaign" data-id="${escapeHtml(camp.id)}">Pause</button>`
-                  : ""
-              }
-            </div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
+  favoriteChannelIds = new Set(Array.isArray(ids) ? ids.map(String) : []);
 }
 
 export async function loadAndRenderCampaigns(userId) {
   if (userId) activeUserId = String(userId);
   await helpersReady;
-  if (typeof optionalApi.fetchCampaigns !== "function") return;
-  const data = await optionalApi.fetchCampaigns(activeUserId || userId);
-  campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
-  renderWizardCampaignsList();
+  if (typeof optionalApi.fetchCampaigns === "function") {
+    const data = await optionalApi.fetchCampaigns(activeUserId || userId);
+    campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
+  }
 }
 
 export async function loadAndRenderMarketplace() {
   await helpersReady;
-  if (typeof optionalApi.fetchVerifiedChannels !== "function") return;
-  const data = await optionalApi.fetchVerifiedChannels();
-  verifiedChannelsCache = Array.isArray(data?.channels) ? data.channels : [];
-  const marketEl = document.getElementById("marketplace-channels-list");
-  if (marketEl) {
-    marketEl.dispatchEvent(new CustomEvent("telega:render-channels"));
+  if (typeof optionalApi.fetchVerifiedChannels === "function") {
+    const data = await optionalApi.fetchVerifiedChannels();
+    verifiedChannelsCache = Array.isArray(data?.channels) ? data.channels : [];
   }
 }
 
@@ -346,61 +185,63 @@ export function initCampaignsModule(apiServiceOrCtx) {
     activeUserId = String(ctxObj.userId);
   }
   if (Array.isArray(ctxObj?.user?.favoriteChannels)) {
-    favoriteChannelIds = new Set(ctxObj.user.favoriteChannels);
+    favoriteChannelIds = new Set(ctxObj.user.favoriteChannels.map(String));
   }
 
-  let uploadedMedia = { mediaUrl: "", mediaType: "none" };
+  let uploadedMedia = { mediaUrl: "", mediaType: "none", localPreviewUrl: "" };
 
-  const toggleBtn =
-    document.querySelector('[data-action="toggle-create-campaign"]') ||
-    document.getElementById("btn-open-create-campaign");
+  // أزرار التنقل الرئيسية في قسم الترويج
+  const toggleCreateBtn =
+    document.getElementById("btn-open-create-campaign") ||
+    document.querySelector('[data-action="toggle-create-campaign"]');
+  const closeWizardBtn = document.getElementById("btn-close-campaign-wizard");
   const openMyCampaignsBtn = document.getElementById("btn-open-my-campaigns");
   const openVerifiedBtn = document.getElementById("btn-open-verified-channels");
   const openLogsBtn = document.getElementById("btn-open-publish-logs");
 
+  // عناصر معالج الـ 3 خطوات
   const panel = document.getElementById("create-campaign-panel");
-  const submitBtn =
-    document.getElementById("submit-campaign-btn") ||
-    document.getElementById("btn-launch-campaign");
-  const saveDraftBtn = document.getElementById("btn-save-draft");
-
-  const titleInput =
-    document.getElementById("ad-title-input") ||
-    document.getElementById("campaign-title");
-  const contentInput =
-    document.getElementById("ad-content-input") ||
-    document.getElementById("campaign-text");
-  const budgetInput =
-    document.getElementById("ad-budget-input") ||
-    document.getElementById("campaign-budget");
-
+  const titleInput = document.getElementById("ad-title-input");
+  const contentInput = document.getElementById("ad-content-input");
   const mediaInput = document.getElementById("campaign-media-file");
-  const wizardMediaInput = document.getElementById("wizard-campaign-media-file");
+  const mediaStatusEl = document.getElementById("campaign-media-status");
   const btnPreset = document.getElementById("campaign-btn-preset");
   const btnCustom = document.getElementById("campaign-btn-custom");
   const btnUrl = document.getElementById("campaign-btn-url");
-  const openTargetCheckbox = document.getElementById("campaign-open-targeting");
-  const previewBox = document.getElementById("campaign-live-preview");
 
-  const listContainer = document.getElementById("campaigns-list");
+  const budgetInput = document.getElementById("ad-budget-input");
+  const budgetWarningEl = document.getElementById("campaign-budget-warning");
+  const walletBalanceDisplayEl = document.getElementById("campaign-wallet-balance-display");
+  const openTargetCheckbox = document.getElementById("campaign-open-targeting");
+  const openTargetingBanner = document.getElementById("open-targeting-banner");
+  const standardTargetingBox = document.getElementById("standard-targeting-box");
+  const minPriceInput = document.getElementById("target-min-price");
+  const maxPriceInput = document.getElementById("target-max-price");
+  const targetLangSelect = document.getElementById("target-language");
+  const targetCatSelect = document.getElementById("target-category");
+  const selectableChannelsEl = document.getElementById("wizard-selectable-channels");
+  const selectedCountBadgeEl = document.getElementById("selected-channels-count-badge");
+
+  const scheduleSelect = document.getElementById("campaign-schedule");
+  const scheduleAtInput = document.getElementById("campaign-schedule-at");
+  const step3SummaryEl = document.getElementById("campaign-step3-summary");
+  const previewBox = document.getElementById("campaign-live-preview");
+  const submitBtn = document.getElementById("submit-campaign-btn");
+  const saveDraftBtn = document.getElementById("btn-save-draft");
+
+  // قوائم العرض
   const myCampaignsListEl = document.getElementById("my-campaigns-list");
   const verifiedListEl = document.getElementById("verified-channels-list");
-  const marketplaceListEl = document.getElementById("marketplace-channels-list");
+  const publishLogsListEl = document.getElementById("publish-logs-list");
 
-  const panelsGroupSelector = document.getElementById("section-promotion")
-    ? "#section-promotion .collapsible-panel"
-    : "#section-campaigns .collapsible-panel";
+  const panelsGroupSelector = "#section-campaigns .collapsible-panel";
 
-  function setCampaignPanel(panelId, forceState) {
-    const target = document.getElementById(panelId);
-    if (!target) return;
-    if (typeof forceState === "boolean") {
-      target.classList.toggle("hidden", !forceState);
-    } else if (document.querySelector(panelsGroupSelector)) {
-      showOnlyPanel(panelId, panelsGroupSelector);
-    } else {
-      target.classList.toggle("hidden");
-    }
+  function highlightTopNavButton(activeBtn) {
+    [toggleCreateBtn, openMyCampaignsBtn, openVerifiedBtn, openLogsBtn].forEach((btn) => {
+      if (!btn) return;
+      if (btn === toggleCreateBtn) return; // الزر الأساسي يحتفظ بلونه
+      btn.classList.toggle("active", btn === activeBtn);
+    });
   }
 
   function getSelectedButtonLabel() {
@@ -411,20 +252,211 @@ export function initCampaignsModule(apiServiceOrCtx) {
     return btnPreset.value;
   }
 
-  function updateLivePreview() {
-    if (previewBox) {
-      const bodyText = contentInput?.value || "...";
-      const btnLabel = getSelectedButtonLabel();
-      const mediaNote =
-        uploadedMedia.mediaType !== "none" ? `\n[مرفق: ${uploadedMedia.mediaType}]` : "";
+  function updateSelectedChannelsBadge() {
+    if (!selectedCountBadgeEl) return;
+    const count = selectedChannelIdsForCampaign.size;
+    selectedCountBadgeEl.textContent =
+      count > 0 ? `${count} قناة محددة` : "الكل حسب الفلتر";
+  }
 
-      previewBox.textContent =
-        `${bodyText}${mediaNote}\n\n` +
-        `— — —\n` +
-        `Powered by Telega.ads (رابط إحالة الناشر)\n` +
-        `[ زر تفاعلي: ${btnLabel} ]`;
+  function syncBudgetAndBalanceState() {
+    const budget = Number(budgetInput?.value || 0);
+    const isOver1000 = budget > 1000;
+
+    openTargetingBanner?.classList.toggle("hidden", !isOver1000);
+
+    if (openTargetCheckbox) {
+      if (!isOver1000) {
+        openTargetCheckbox.checked = false;
+        openTargetCheckbox.disabled = true;
+      } else {
+        openTargetCheckbox.disabled = false;
+      }
     }
-    updateWizardLivePreview();
+
+    if (standardTargetingBox) {
+      standardTargetingBox.classList.toggle("hidden", Boolean(openTargetCheckbox?.checked));
+    }
+
+    if (budgetWarningEl) {
+      const insufficient = budget > 0 && advertiserBalanceUsd > 0 && budget > advertiserBalanceUsd;
+      const zeroBalance = budget > 0 && advertiserBalanceUsd <= 0;
+      budgetWarningEl.classList.toggle("hidden", !(insufficient || zeroBalance));
+    }
+  }
+
+  function renderWizardSelectableChannels() {
+    if (!selectableChannelsEl) return;
+    if (!verifiedChannelsCache.length) {
+      selectableChannelsEl.innerHTML =
+        '<div class="hint-text" style="padding:8px;">لا توجد قنوات معتمدة متاحة حالياً، سيتم النشر تلقائياً حسب معايير الاستهداف.</div>';
+      return;
+    }
+
+    selectableChannelsEl.innerHTML = verifiedChannelsCache
+      .map((ch) => {
+        const chId = String(ch.id);
+        const isSelected = selectedChannelIdsForCampaign.has(chId);
+        return `
+          <div class="item-card" style="padding:8px 10px;display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <div>
+              <strong style="font-size:0.9rem;">${escapeHtml(ch.title || ch.username)}</strong>
+              <div class="hint-text" style="font-size:0.78rem;">
+                ${Number(ch.subscribers || 0).toLocaleString()} مشترك • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")}
+              </div>
+            </div>
+            <button type="button" class="${isSelected ? "primary-btn" : "secondary-btn"} btn-sm btn-wizard-toggle-ch" data-id="${escapeHtml(chId)}">
+              ${isSelected ? "✓ محددة" : "+ اختيار"}
+            </button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderStep3SummaryAndPreview() {
+    const title = titleInput?.value?.trim() || "—";
+    const bodyText = contentInput?.value?.trim() || "...";
+    const budget = Number(budgetInput?.value || 0);
+    const btnLabel = getSelectedButtonLabel();
+    const btnLink = btnUrl?.value?.trim() || "رابط إحالة الناشر التلقائي";
+    const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
+    const minCpm = Number(minPriceInput?.value || 1).toFixed(2);
+    const maxCpm = Number(maxPriceInput?.value || 3).toFixed(2);
+    const langText = targetLangSelect?.options[targetLangSelect.selectedIndex]?.text || "جميع اللغات";
+    const catText = targetCatSelect?.options[targetCatSelect.selectedIndex]?.text || "جميع التصنيفات";
+    const selectedCount = selectedChannelIdsForCampaign.size;
+
+    const scheduleMap = {
+      immediate: "نشر فوري بعد الإطلاق",
+      peak_hours: "مجدول في أوقات الذروة",
+      custom_date: scheduleAtInput?.value
+        ? `مجدول في: ${scheduleAtInput.value.replace("T", " ")}`
+        : "تاريخ ووقت مخصص"
+    };
+    const scheduleLabel = scheduleMap[scheduleSelect?.value || "immediate"] || "نشر فوري";
+
+    if (step3SummaryEl) {
+      const targetingDesc = isOpenTarget
+        ? "🌍 استهداف مفتوح لجميع القنوات"
+        : selectedCount > 0
+          ? `🎯 ${selectedCount} قناة محددة يدوياً`
+          : `CPM ($${minCpm} - $${maxCpm}) • ${escapeHtml(langText)} • ${escapeHtml(catText)}`;
+
+      step3SummaryEl.innerHTML = `
+        <h4 style="margin:0 0 8px 0;">📋 ملخص الحملة قبل الإطلاق</h4>
+        <div class="hint-text" style="line-height:1.7;">
+          <div><strong>اسم الحملة:</strong> ${escapeHtml(title)}</div>
+          <div><strong>الميزانية الإجمالية:</strong> <span class="highlight-success">$${budget.toFixed(2)} USDT</span></div>
+          <div><strong>الاستهداف:</strong> ${targetingDesc}</div>
+          <div><strong>التوقيت:</strong> ${escapeHtml(scheduleLabel)}</div>
+          <div><strong>رابط الزر:</strong> ${escapeHtml(btnLink)}</div>
+        </div>
+      `;
+    }
+
+    if (previewBox) {
+      let mediaHtml = "";
+      const previewSrc = uploadedMedia.localPreviewUrl || uploadedMedia.mediaUrl;
+      if (uploadedMedia.mediaType === "photo" && previewSrc) {
+        mediaHtml = `<img src="${escapeHtml(previewSrc)}" alt="Ad Media" style="max-width:100%;border-radius:8px;margin-bottom:8px;" />`;
+      } else if (uploadedMedia.mediaType === "video" && previewSrc) {
+        mediaHtml = `<video src="${escapeHtml(previewSrc)}" controls style="max-width:100%;border-radius:8px;margin-bottom:8px;"></video>`;
+      } else if (uploadedMedia.mediaType !== "none") {
+        mediaHtml = `<div class="pill mb-8">📎 مرفق: ${uploadedMedia.mediaType === "video" ? "فيديو" : "صورة"}</div>`;
+      }
+
+      previewBox.innerHTML = `
+        ${mediaHtml}
+        <div style="white-space:pre-wrap;margin-bottom:10px;">${escapeHtml(bodyText)}</div>
+        <div style="border-top:1px solid rgba(255,255,255,0.12);padding-top:6px;font-size:0.82rem;opacity:0.85;">
+          Powered by <span style="text-decoration:underline;">Telega.ads</span>
+        </div>
+        <div style="margin-top:10px;">
+          <span class="primary-btn btn-sm" style="display:inline-block;width:100%;text-align:center;pointer-events:none;">
+            🔗 ${escapeHtml(btnLabel)}
+          </span>
+        </div>
+      `;
+    }
+  }
+
+  function validateStep(stepNumber) {
+    if (stepNumber === 1) {
+      const title = titleInput?.value?.trim() || "";
+      const content = contentInput?.value?.trim() || "";
+      if (!title) {
+        showToast("يرجى إدخال عنوان الحملة الإعلانية");
+        titleInput?.focus();
+        return false;
+      }
+      if (!content) {
+        showToast("يرجى كتابة نص الرسالة الإعلانية");
+        contentInput?.focus();
+        return false;
+      }
+      return true;
+    }
+
+    if (stepNumber === 2) {
+      const budget = Number(budgetInput?.value || 0);
+      if (Number.isNaN(budget) || budget < 1) {
+        showToast("يرجى إدخال ميزانية صحيحة لا تقل عن $1.00 USDT");
+        budgetInput?.focus();
+        return false;
+      }
+      const minP = Number(minPriceInput?.value || 1);
+      const maxP = Number(maxPriceInput?.value || 3);
+      if (!openTargetCheckbox?.checked && minP > maxP) {
+        showToast("الحد الأدنى لسعر CPM يجب أن يكون أقل أو يساوي الحد الأقصى");
+        return false;
+      }
+      return true;
+    }
+
+    return true;
+  }
+
+  function goToCampaignStep(stepNum) {
+    const targetStep = Number(stepNum);
+    if (targetStep > currentCampaignStep) {
+      for (let s = currentCampaignStep; s < targetStep; s += 1) {
+        if (!validateStep(s)) return;
+      }
+    }
+
+    currentCampaignStep = targetStep;
+
+    document.querySelectorAll(".campaign-step-tab").forEach((tab) => {
+      tab.classList.toggle("active", Number(tab.dataset.campaignStep) === targetStep);
+    });
+
+    [1, 2, 3].forEach((num) => {
+      const box = document.getElementById(`campaign-step-${num}`);
+      if (box) box.classList.toggle("hidden", num !== targetStep);
+    });
+
+    if (targetStep === 2) {
+      syncBudgetAndBalanceState();
+      renderWizardSelectableChannels();
+    } else if (targetStep === 3) {
+      renderStep3SummaryAndPreview();
+    }
+  }
+
+  async function refreshAdvertiserBalance() {
+    const uid = resolveAdvertiserId(apiService, ctxObj);
+    if (!uid || typeof apiService?.fetchWalletOverview !== "function") return;
+    try {
+      const data = await apiService.fetchWalletOverview(uid);
+      advertiserBalanceUsd = Number(data?.wallet?.balanceUsd || 0);
+      if (walletBalanceDisplayEl) {
+        walletBalanceDisplayEl.textContent = `$${advertiserBalanceUsd.toFixed(2)} USDT`;
+      }
+      syncBudgetAndBalanceState();
+    } catch {
+      // تجاهل أخطاء تحديث الرصيد الصامتة
+    }
   }
 
   function collectCampaignForm(saveAsDraft = false) {
@@ -432,20 +464,26 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const adText = contentInput?.value?.trim() || "";
     const budget = Number(budgetInput?.value || 0);
     const openTargeting = Boolean(openTargetCheckbox?.checked && budget > 1000);
-    const minPrice = Number(document.getElementById("target-min-price")?.value || 1);
-    const maxPrice = Number(document.getElementById("target-max-price")?.value || 3);
-    const langVal = document.getElementById("target-language")?.value || "all";
-    const catVal = document.getElementById("target-category")?.value || "all";
+    const minPrice = Number(minPriceInput?.value || 1);
+    const maxPrice = Number(maxPriceInput?.value || 3);
+    const langVal = targetLangSelect?.value || "all";
+    const catVal = targetCatSelect?.value || "all";
     const buttonText = getSelectedButtonLabel();
     const buttonUrl = btnUrl?.value?.trim() || "";
-    const scheduleType = document.getElementById("campaign-schedule")?.value || "immediate";
+    const scheduleType = scheduleSelect?.value || "immediate";
+    const scheduledAt =
+      scheduleType === "custom_date" && scheduleAtInput?.value
+        ? new Date(scheduleAtInput.value).toISOString()
+        : null;
     const advertiserId = resolveAdvertiserId(apiService, ctxObj);
+    const specificChannelIds = Array.from(selectedChannelIdsForCampaign);
 
     return {
       ...(advertiserId ? { advertiserId, userId: advertiserId } : {}),
       title,
       content: adText,
       adText,
+      postText: adText,
       mediaUrl: uploadedMedia.mediaUrl,
       mediaType: uploadedMedia.mediaType,
       buttonText,
@@ -453,13 +491,26 @@ export function initCampaignsModule(apiServiceOrCtx) {
       budget,
       budgetUsd: budget,
       scheduleType,
+      scheduledAt,
+      status: saveAsDraft
+        ? "draft"
+        : scheduleType === "peak_hours" || scheduleType === "custom_date"
+          ? "scheduled"
+          : "active",
       saveAsDraft,
+      selectedChannelIds: specificChannelIds,
+      openTargeting,
+      targetPriceMin: minPrice,
+      targetPriceMax: maxPrice,
+      targetLanguage: langVal,
+      targetCategory: catVal,
       targeting: {
         minPrice,
         maxPrice,
         languages: langVal && langVal !== "all" ? [langVal] : [],
         categories: catVal && catVal !== "all" ? [catVal] : [],
-        openTargeting
+        openTargeting,
+        specificChannelIds
       }
     };
   }
@@ -469,137 +520,180 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (contentInput) contentInput.value = "";
     if (budgetInput) budgetInput.value = "";
     if (mediaInput) mediaInput.value = "";
-    const statusEl = document.getElementById("campaign-media-status");
-    if (statusEl) statusEl.textContent = "";
-    uploadedMedia = { mediaUrl: "", mediaType: "none" };
-    syncBudgetOpenTargeting();
-    updateLivePreview();
-  }
-
-  function renderEmptyState() {
-    if (!listContainer) return;
-    const emptyText = escapeHtml(safeTranslate("empty_campaigns", "No campaigns"));
-    listContainer.innerHTML = `<div class="glass-panel data-card"><span style="color:var(--text-muted)">${emptyText}</span></div>`;
-  }
-
-  async function loadCampaigns() {
-    const uid = resolveAdvertiserId(apiService, ctxObj);
-    if (uid) activeUserId = uid;
-
-    if (uid) {
-      await helpersReady;
-      if (typeof optionalApi.fetchCampaigns === "function") {
-        try {
-          const wData = await optionalApi.fetchCampaigns(uid);
-          if (Array.isArray(wData?.campaigns)) {
-            campaignsCache = wData.campaigns;
-            renderWizardCampaignsList();
-            return;
-          }
-        } catch {
-          // الانتقال إلى مسار getCampaigns القديم
-        }
-      }
+    if (btnPreset) btnPreset.value = "Open";
+    if (btnCustom) {
+      btnCustom.value = "";
+      btnCustom.classList.add("hidden");
     }
-
-    if (!listContainer) return;
-
-    if (!apiService || typeof apiService.getCampaigns !== "function") {
-      renderEmptyState();
-      return;
+    if (btnUrl) btnUrl.value = "";
+    if (scheduleSelect) scheduleSelect.value = "immediate";
+    if (scheduleAtInput) {
+      scheduleAtInput.value = "";
+      scheduleAtInput.classList.add("hidden");
     }
-
-    try {
-      const res = await apiService.getCampaigns();
-      const campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
-
-      if (campaigns.length === 0) {
-        renderEmptyState();
-        return;
-      }
-
-      listContainer.innerHTML = campaigns
-        .map((cp) => {
-          const rawBudget = cp?.budgetUsd ?? cp?.budget ?? cp?.totalBudget ?? 0;
-          const numericBudget = Number(rawBudget);
-          const displayBudget = Number.isFinite(numericBudget) ? numericBudget : 0;
-          const safeTitle = escapeHtml(cp?.title ?? "");
-          const safeStatus = escapeHtml(cp?.status || "Running");
-
-          return `
-          <div class="glass-panel data-card">
-            <div>
-              <strong>${safeTitle}</strong>
-              <div style="font-size:0.8rem;color:var(--text-muted)">$${displayBudget} USDT</div>
-            </div>
-            <span style="color:var(--accent-primary);font-weight:700">${safeStatus}</span>
-          </div>`;
-        })
-        .join("");
-    } catch {
-      renderEmptyState();
-    }
+    if (mediaStatusEl) mediaStatusEl.textContent = "";
+    uploadedMedia = { mediaUrl: "", mediaType: "none", localPreviewUrl: "" };
+    selectedChannelIdsForCampaign.clear();
+    updateSelectedChannelsBadge();
+    currentCampaignStep = 1;
+    goToCampaignStep(1);
   }
 
   async function renderMyCampaigns() {
     const userId = resolveAdvertiserId(apiService, ctxObj);
-    if (!myCampaignsListEl || !userId || typeof apiService?.getMyCampaigns !== "function") return;
+    if (!myCampaignsListEl) return;
 
     try {
-      const { campaigns } = await apiService.getMyCampaigns(userId);
-      if (!campaigns || !campaigns.length) {
-        myCampaignsListEl.innerHTML = '<div class="item-card"><p class="hint-text">لا توجد حملات بعد.</p></div>';
+      let campaigns = [];
+      if (typeof apiService?.getCampaigns === "function") {
+        const res = await apiService.getCampaigns();
+        campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
+      } else if (userId && typeof apiService?.getMyCampaigns === "function") {
+        const res = await apiService.getMyCampaigns(userId);
+        campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
+      }
+
+      campaignsCache = campaigns;
+
+      // تحديث شارة عدد الحملات النشطة في الشريط السفلي
+      const activeCount = campaigns.filter((c) => c?.status === "active").length;
+      const badgeEl = document.getElementById("badge-campaigns");
+      if (badgeEl) {
+        badgeEl.textContent = String(activeCount);
+        badgeEl.classList.toggle("hidden", activeCount === 0);
+      }
+
+      const filtered =
+        campaignStatusFilter === "all"
+          ? campaigns
+          : campaigns.filter((c) => String(c?.status || "").toLowerCase() === campaignStatusFilter);
+
+      if (!filtered.length) {
+        myCampaignsListEl.innerHTML =
+          '<div class="item-card"><p class="hint-text">لا توجد حملات مطابقة في هذا القسم حالياً.</p></div>';
         return;
       }
 
-      myCampaignsListEl.innerHTML = campaigns
+      const statusLabels = {
+        active: safeTranslate("statusActive", "نشطة"),
+        paused: safeTranslate("statusPaused", "متوقفة"),
+        scheduled: safeTranslate("statusScheduled", "مجدولة"),
+        draft: safeTranslate("statusDraft", "مسودة"),
+        ended: safeTranslate("statusEnded", "منتهية")
+      };
+
+      myCampaignsListEl.innerHTML = filtered
         .map((c) => {
-          const statusMap = {
-            active: safeTranslate("statusActive", "Active"),
-            paused: safeTranslate("statusPaused", "Paused"),
-            scheduled: safeTranslate("statusScheduled", "Scheduled"),
-            draft: safeTranslate("statusDraft", "Draft")
-          };
-          const statusLabel = escapeHtml(statusMap[c?.status] || c?.status || "");
-          const safeStatusClass = escapeHtml(c?.status || "");
-          const safeTitle = escapeHtml(c?.title || "");
+          const statusKey = String(c?.status || "active").toLowerCase();
+          const statusLabel = escapeHtml(statusLabels[statusKey] || statusKey);
+          const safeTitle = escapeHtml(c?.title || "حملة إعلانية");
           const safeId = escapeHtml(c?.id || "");
-          const canResume = c?.status === "paused" || c?.status === "draft";
+          const totalBudget = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
+          const remainingBudget = Number(c?.remainingBudgetUsd ?? c?.remainingBudget ?? 0);
+          const totalViews = Number(c?.stats?.totalViews ?? c?.totalViews ?? 0);
+          const channelsPublished = Number(c?.stats?.channelsPublished ?? 0);
+
+          const canPause = statusKey === "active";
+          const canResume = statusKey === "paused" || statusKey === "draft";
+          const canSettle = (statusKey === "active" || statusKey === "paused") && !c?.settled;
 
           return `
             <div class="item-card">
               <div class="item-header">
                 <strong>${safeTitle}</strong>
-                <span class="status-pill status-${safeStatusClass}">${statusLabel}</span>
+                <span class="status-pill status-${escapeHtml(statusKey)}">${statusLabel}</span>
               </div>
-              <p class="hint-text">المشاهدات: ${Number(c?.stats?.totalViews || 0)} | القنوات المنشورة: ${Number(c?.stats?.channelsPublished || 0)}</p>
-              <p class="hint-text">الميزانية المتبقية: $${Number(c?.remainingBudget || 0).toFixed(2)} / $${Number(c?.totalBudget || 0).toFixed(2)}</p>
-              ${
-                canResume
-                  ? `
-                    <div class="row-gap mt-8">
-                      <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="شحن ميزانية ($)" class="input-field" />
-                      <button class="primary-btn btn-resume-campaign" data-id="${safeId}" type="button">استئناف (Resume)</button>
-                    </div>
-                  `
-                  : ""
-              }
+              <p class="hint-text">
+                👁️ المشاهدات: <strong>${totalViews.toLocaleString()}</strong> |
+                📢 القنوات: <strong>${channelsPublished}</strong>
+              </p>
+              <p class="hint-text">
+                💰 المتبقي: <strong>$${remainingBudget.toFixed(2)}</strong> / $${totalBudget.toFixed(2)}
+                ${c?.openTargeting ? " | 🌍 استهداف مفتوح" : ""}
+              </p>
+
+              <div class="row-gap mt-8" style="flex-wrap:wrap;">
+                ${
+                  canPause
+                    ? `<button class="secondary-btn btn-sm btn-pause-campaign" data-id="${safeId}" type="button">⏸️ إيقاف مؤقت</button>`
+                    : ""
+                }
+                ${
+                  canResume
+                    ? `
+                      <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="شحن إضافي ($)" class="modern-input input-sm" style="max-width:130px;" />
+                      <button class="primary-btn btn-sm btn-resume-campaign" data-id="${safeId}" type="button">▶️ استئناف</button>
+                    `
+                    : ""
+                }
+                ${
+                  canSettle
+                    ? `<button class="ghost-btn btn-sm btn-settle-campaign" data-id="${safeId}" type="button">🏁 إنهاء واسترداد المتبقي</button>`
+                    : ""
+                }
+              </div>
             </div>
           `;
         })
         .join("");
 
+      // ربط أزرار الإيقاف المؤقت
+      myCampaignsListEl.querySelectorAll(".btn-pause-campaign").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.getAttribute("data-id") || "";
+          try {
+            if (typeof apiService?.updateCampaign === "function") {
+              await apiService.updateCampaign(id, { status: "paused" });
+            } else {
+              await optionalApi.updateCampaign?.(id, { status: "paused" });
+            }
+            showToast("تم إيقاف الحملة مؤقتاً");
+            await renderMyCampaigns();
+          } catch (err) {
+            showToast(err?.message || "تعذر إيقاف الحملة");
+          }
+        });
+      });
+
+      // ربط أزرار الاستئناف
       myCampaignsListEl.querySelectorAll(".btn-resume-campaign").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const id = btn.getAttribute("data-id") || "";
           const addBudget = Number(document.getElementById(`topup-${id}`)?.value || 0);
-          if (typeof apiService?.resumeCampaign !== "function") return;
           try {
-            await apiService.resumeCampaign(id, userId, addBudget);
+            if (typeof apiService?.resumeCampaign === "function") {
+              await apiService.resumeCampaign(id, userId, addBudget);
+            } else {
+              await postCampaignJson(`/api/campaigns/${encodeURIComponent(id)}/resume`, {
+                advertiserId: userId,
+                addBudget
+              });
+            }
             showToast("تم استئناف الحملة وإعادة النشر");
             await renderMyCampaigns();
+            await refreshAdvertiserBalance();
           } catch (err) {
             showToast(err?.message || "تعذر استئناف الحملة");
+          }
+        });
+      });
+
+      // ربط أزرار إنهاء الحملة وتسوية المتبقي
+      myCampaignsListEl.querySelectorAll(".btn-settle-campaign").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.getAttribute("data-id") || "";
+          try {
+            const res = await settleCampaignBudget(id);
+            const refunded = Number(res?.refundAmountUsd || 0);
+            showToast(
+              refunded > 0
+                ? `تم إنهاء الحملة وإعادة $${refunded.toFixed(2)} إلى رصيدك`
+                : "تم إنهاء الحملة بنجاح"
+            );
+            await renderMyCampaigns();
+            await refreshAdvertiserBalance();
+          } catch (err) {
+            showToast(err?.message || "تعذر إنهاء الحملة");
           }
         });
       });
@@ -608,22 +702,18 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
   }
 
-  function renderChannelCardsInto(targetEl, mode) {
-    if (!targetEl) return;
+  function renderVerifiedChannelsList() {
+    if (!verifiedListEl) return;
     const lang = typeof getLang === "function" ? getLang() : "ar";
-    const searchQuery = (
-      document.getElementById("marketplace-search")?.value ||
-      document.getElementById("search-verified-channels")?.value ||
-      ""
-    )
+    const searchQuery = (document.getElementById("search-verified-channels")?.value || "")
       .trim()
       .toLowerCase();
 
     const fallbackAvatar =
-      'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44"><rect width="44" height="44" fill="%23dbeafe"/></svg>';
+      'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44"><rect width="44" height="44" rx="22" fill="%233b82f6"/></svg>';
 
     const filtered = verifiedChannelsCache.filter((ch) => {
-      if (onlyFavorites && !favoriteChannelIds.has(ch?.id)) return false;
+      if (onlyFavorites && !favoriteChannelIds.has(String(ch?.id))) return false;
       if (!searchQuery) return true;
       return (
         (ch?.title || "").toLowerCase().includes(searchQuery) ||
@@ -632,69 +722,44 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
 
     if (!filtered.length) {
-      targetEl.innerHTML =
-        mode === "marketplace"
-          ? `<div class="card muted-label">—</div>`
-          : '<div class="item-card"><p class="hint-text">لا توجد قنوات مطابقة.</p></div>';
+      verifiedListEl.innerHTML =
+        '<div class="item-card"><p class="hint-text">لا توجد قنوات معتمدة مطابقة لبحثك.</p></div>';
       return;
     }
 
-    targetEl.innerHTML = filtered
+    verifiedListEl.innerHTML = filtered
       .map((ch) => {
         const rawId = String(ch?.id ?? "");
         const safeId = escapeHtml(rawId);
         const safeTitle = escapeHtml(ch?.title || ch?.username || "");
+        const safeUser = ch?.username ? `@${escapeHtml(ch.username.replace(/^@/, ""))}` : "";
         const isFav = favoriteChannelIds.has(rawId);
-        const isSelected = selectedChannelIdsForCampaign.has(rawId);
         const catObj = (window.__TELEGA_META__?.categories || []).find((x) => x.id === ch?.category);
         const catText = escapeHtml(catObj ? (lang === "ar" ? catObj.ar : catObj.en) : ch?.category || "");
         const avatar = escapeHtml(ch?.photoUrl || fallbackAvatar);
         const safeLang = escapeHtml(ch?.language || "");
         const subscribers = Number(ch?.subscribers || 0);
-        const cpmPrice = Number(ch?.cpmPrice || 0);
-
-        if (mode === "marketplace") {
-          return `
-            <div class="list-item">
-              <div class="item-top">
-                <div class="item-title-row">
-                  ${ch?.photoUrl ? `<img class="channel-thumb" src="${avatar}" alt="" />` : ""}
-                  <div>
-                    <strong>${safeTitle}</strong>
-                    <div class="muted-label" style="font-size:0.8rem;">
-                      Subs: ${subscribers} | CPM: $${cpmPrice} | ${safeLang} | ${catText}
-                    </div>
-                  </div>
-                </div>
-                <div style="display:flex;gap:6px;">
-                  <button type="button" class="btn btn-ghost btn-sm btn-fav-channel" data-id="${safeId}">
-                    ${isFav ? "★" : "☆"}
-                  </button>
-                  <button type="button" class="btn ${isSelected ? "btn-success" : "btn-primary"} btn-sm btn-select-channel" data-id="${safeId}">
-                    ${isSelected ? "✓" : "+"}
-                  </button>
-                </div>
-              </div>
-            </div>
-          `;
-        }
+        const cpmPrice = Number(ch?.cpmPrice || 1);
 
         return `
           <div class="item-card">
             <div class="item-header">
-              <img src="${avatar}" alt="${safeTitle}" class="channel-avatar" />
-              <div>
-                <strong>${safeTitle}</strong>
-                <p class="hint-text">${subscribers} مشترك | $${cpmPrice} / 1000 مشاهدة</p>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <img src="${avatar}" alt="${safeTitle}" class="channel-avatar" />
+                <div>
+                  <strong>${safeTitle}</strong>
+                  <div class="hint-text" style="font-size:0.8rem;">${safeUser} • ${subscribers.toLocaleString()} مشترك</div>
+                </div>
               </div>
+              <span class="pill">$${cpmPrice.toFixed(2)} CPM</span>
             </div>
-            <p class="hint-text">اللغة: ${safeLang} | التصنيف: ${catText}</p>
+            <p class="hint-text mt-8">اللغة: ${safeLang} | التصنيف: ${catText}</p>
             <div class="row-gap mt-8">
-              <button class="ghost-btn btn-fav-channel" data-id="${safeId}" type="button">
+              <button class="secondary-btn btn-fav-channel" data-id="${safeId}" type="button">
                 ${isFav ? "⭐ في المفضلة" : "☆ للمفضلة"}
               </button>
-              <button class="primary-btn btn-publish-here" data-id="${safeId}" type="button">
-                نشر هنا
+              <button class="primary-btn full-width btn-publish-here" data-id="${safeId}" type="button">
+                📢 نشر إعلان هنا
               </button>
             </div>
           </div>
@@ -703,288 +768,313 @@ export function initCampaignsModule(apiServiceOrCtx) {
       .join("");
   }
 
-  function renderAllChannelLists() {
-    renderChannelCardsInto(verifiedListEl, "verified");
-    renderChannelCardsInto(marketplaceListEl, "marketplace");
-  }
-
   async function handleFavoriteToggle(channelId) {
     const uid = resolveAdvertiserId(apiService, ctxObj);
     if (!uid || !channelId) return;
 
     try {
       await helpersReady;
-      const favFn = optionalApi.toggleFavoriteChannel || apiService?.toggleFavoriteChannel;
+      const favFn = apiService?.toggleFavoriteChannel || optionalApi.toggleFavoriteChannel;
       if (typeof favFn === "function") {
         const res = await favFn(uid, channelId);
-        const list = Array.isArray(res?.favoriteChannels) ? res.favoriteChannels : [];
+        const list = Array.isArray(res?.favoriteChannels) ? res.favoriteChannels.map(String) : [];
         favoriteChannelIds = new Set(list);
-        if (ctxObj?.user) {
-          ctxObj.user.favoriteChannels = list;
-        }
       } else if (favoriteChannelIds.has(channelId)) {
         favoriteChannelIds.delete(channelId);
       } else {
         favoriteChannelIds.add(channelId);
       }
-      renderAllChannelLists();
+      renderVerifiedChannelsList();
     } catch (err) {
       showToast(err?.message || "تعذر تحديث المفضلة");
     }
   }
 
   async function fetchAndRenderVerifiedChannels() {
-    const search =
-      document.getElementById("search-verified-channels")?.value ||
-      document.getElementById("marketplace-search")?.value ||
-      "";
+    const search = document.getElementById("search-verified-channels")?.value || "";
     try {
-      await helpersReady;
-      if (typeof optionalApi.fetchVerifiedChannels === "function") {
-        const res = await optionalApi.fetchVerifiedChannels();
-        verifiedChannelsCache = Array.isArray(res?.channels) ? res.channels : [];
-      } else if (typeof apiService?.getVerifiedChannels === "function") {
+      if (typeof apiService?.getVerifiedChannels === "function") {
         const res = await apiService.getVerifiedChannels({ search });
         verifiedChannelsCache = Array.isArray(res?.channels) ? res.channels : [];
+      } else {
+        await helpersReady;
+        if (typeof optionalApi.fetchVerifiedChannels === "function") {
+          const res = await optionalApi.fetchVerifiedChannels();
+          verifiedChannelsCache = Array.isArray(res?.channels) ? res.channels : [];
+        }
       }
-      renderAllChannelLists();
+      renderVerifiedChannelsList();
+      renderWizardSelectableChannels();
     } catch (err) {
       showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
     }
   }
 
   async function renderPublishLogs() {
-    const listEl = document.getElementById("publish-logs-list");
-    if (!listEl || typeof apiService?.getPublishLogs !== "function") return;
+    if (!publishLogsListEl || typeof apiService?.getPublishLogs !== "function") return;
     const userId = resolveAdvertiserId(apiService, ctxObj);
     try {
       const { logs } = await apiService.getPublishLogs(userId);
       if (!logs || !logs.length) {
-        listEl.innerHTML = '<div class="item-card"><p class="hint-text">لا توجد عمليات نشر مسجلة.</p></div>';
+        publishLogsListEl.innerHTML =
+          '<div class="item-card"><p class="hint-text">لا توجد عمليات نشر مسجلة حتى الآن.</p></div>';
         return;
       }
 
-      listEl.innerHTML = logs
-        .map(
-          (l) => `
-          <div class="item-card">
-            <strong>مشاهدات محتسبة: ${Number(l?.countedViews || 0)}</strong>
-            <p class="hint-text">المبلغ المسوى: $${Number(l?.settledAmount || 0).toFixed(2)}</p>
-          </div>
-        `
-        )
+      publishLogsListEl.innerHTML = logs
+        .map((l) => {
+          const dateStr = l?.publishedAt
+            ? new Date(l.publishedAt).toLocaleString("ar-EG", { dateStyle: "short", timeStyle: "short" })
+            : "";
+          return `
+            <div class="item-card">
+              <div class="item-header">
+                <strong>حملة #${escapeHtml(String(l?.campaignId || "").slice(-6))}</strong>
+                <span class="pill">${escapeHtml(dateStr)}</span>
+              </div>
+              <p class="hint-text">
+                👁️ المشاهدات المحتسبة: <strong>${Number(l?.countedViews || 0).toLocaleString()}</strong> |
+                💵 التسوية: <strong>$${Number(l?.settledAmount || 0).toFixed(2)}</strong>
+              </p>
+            </div>
+          `;
+        })
         .join("");
     } catch (err) {
       showToast(err?.message || "تعذر تحميل سجل النشر");
     }
   }
 
-  // ==================== Wizard Bindings ====================
-  const btnToggleCampList = document.getElementById("btn-toggle-campaigns-list");
-  if (btnToggleCampList && !btnToggleCampList.dataset.bound) {
-    btnToggleCampList.dataset.bound = "true";
-    btnToggleCampList.addEventListener("click", async () => {
-      setCampaignPanel("campaigns-list-panel");
-      const uid = resolveAdvertiserId(apiService, ctxObj);
-      if (uid) await loadAndRenderCampaigns(uid);
+  // ==================== ربط أحداث التبويبات والـ 3 خطوات ====================
+
+  if (toggleCreateBtn && !toggleCreateBtn.dataset.bound) {
+    toggleCreateBtn.dataset.bound = "true";
+    toggleCreateBtn.addEventListener("click", async () => {
+      const isCurrentlyHidden = panel?.classList.contains("hidden");
+      if (isCurrentlyHidden) {
+        showOnlyPanel("create-campaign-panel", panelsGroupSelector);
+        highlightTopNavButton(null);
+        goToCampaignStep(currentCampaignStep || 1);
+        await refreshAdvertiserBalance();
+        if (!verifiedChannelsCache.length) {
+          await fetchAndRenderVerifiedChannels();
+        }
+      } else {
+        showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
+        highlightTopNavButton(openMyCampaignsBtn);
+      }
     });
   }
 
-  const btnOpenWizard = document.getElementById("btn-open-campaign-wizard");
-  if (btnOpenWizard && !btnOpenWizard.dataset.bound) {
-    btnOpenWizard.dataset.bound = "true";
-    btnOpenWizard.addEventListener("click", () => {
-      setCampaignPanel("campaign-wizard");
-      setWizardStep(1);
-      syncBudgetOpenTargeting();
+  if (closeWizardBtn && !closeWizardBtn.dataset.bound) {
+    closeWizardBtn.dataset.bound = "true";
+    closeWizardBtn.addEventListener("click", () => {
+      showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
+      highlightTopNavButton(openMyCampaignsBtn);
     });
   }
 
-  const btnCloseWizard = document.getElementById("btn-close-campaign-wizard");
-  if (btnCloseWizard && !btnCloseWizard.dataset.bound) {
-    btnCloseWizard.dataset.bound = "true";
-    btnCloseWizard.addEventListener("click", () => {
-      setCampaignPanel("campaign-wizard", false);
+  // تبويبات الخطوات الثلاث
+  document.querySelectorAll(".campaign-step-tab").forEach((tab) => {
+    if (tab.dataset.bound) return;
+    tab.dataset.bound = "true";
+    tab.addEventListener("click", () => {
+      goToCampaignStep(Number(tab.dataset.campaignStep));
+    });
+  });
+
+  // أزرار التالي والسابق للخطوات الثلاث
+  document.getElementById("btn-camp-step1-next")?.addEventListener("click", () => goToCampaignStep(2));
+  document.getElementById("btn-camp-step2-back")?.addEventListener("click", () => goToCampaignStep(1));
+  document.getElementById("btn-camp-step2-next")?.addEventListener("click", () => goToCampaignStep(3));
+  document.getElementById("btn-camp-step3-back")?.addEventListener("click", () => goToCampaignStep(2));
+
+  // اختيار قنوات محددة من داخل الخطوة 2
+  if (selectableChannelsEl && !selectableChannelsEl.dataset.bound) {
+    selectableChannelsEl.dataset.bound = "true";
+    selectableChannelsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest(".btn-wizard-toggle-ch");
+      if (!btn) return;
+      const chId = String(btn.dataset.id || "");
+      if (!chId) return;
+      if (selectedChannelIdsForCampaign.has(chId)) {
+        selectedChannelIdsForCampaign.delete(chId);
+      } else {
+        selectedChannelIdsForCampaign.add(chId);
+      }
+      updateSelectedChannelsBadge();
+      renderWizardSelectableChannels();
     });
   }
 
-  const btnToggleMarket = document.getElementById("btn-toggle-marketplace");
-  if (btnToggleMarket && !btnToggleMarket.dataset.bound) {
-    btnToggleMarket.dataset.bound = "true";
-    btnToggleMarket.addEventListener("click", async () => {
-      setCampaignPanel("marketplace-panel");
+  // أحداث الحقول التفاعلية
+  if (btnPreset && !btnPreset.dataset.bound) {
+    btnPreset.dataset.bound = "true";
+    btnPreset.addEventListener("change", () => {
+      btnCustom?.classList.toggle("hidden", btnPreset.value !== "custom");
+      renderStep3SummaryAndPreview();
+    });
+  }
+
+  [btnCustom, contentInput, titleInput, btnUrl].forEach((el) => {
+    if (!el || el.dataset.previewBound) return;
+    el.dataset.previewBound = "true";
+    el.addEventListener("input", () => {
+      if (currentCampaignStep === 3) renderStep3SummaryAndPreview();
+    });
+  });
+
+  if (budgetInput && !budgetInput.dataset.bound) {
+    budgetInput.dataset.bound = "true";
+    budgetInput.addEventListener("input", syncBudgetAndBalanceState);
+  }
+
+  if (openTargetCheckbox && !openTargetCheckbox.dataset.bound) {
+    openTargetCheckbox.dataset.bound = "true";
+    openTargetCheckbox.addEventListener("change", syncBudgetAndBalanceState);
+  }
+
+  if (scheduleSelect && !scheduleSelect.dataset.bound) {
+    scheduleSelect.dataset.bound = "true";
+    scheduleSelect.addEventListener("change", () => {
+      scheduleAtInput?.classList.toggle("hidden", scheduleSelect.value !== "custom_date");
+      renderStep3SummaryAndPreview();
+    });
+  }
+
+  if (scheduleAtInput && !scheduleAtInput.dataset.bound) {
+    scheduleAtInput.dataset.bound = "true";
+    scheduleAtInput.addEventListener("change", renderStep3SummaryAndPreview);
+  }
+
+  // رفع الوسائط في الخطوة 1
+  if (mediaInput && !mediaInput.dataset.bound) {
+    mediaInput.dataset.bound = "true";
+    mediaInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) {
+        uploadedMedia = { mediaUrl: "", mediaType: "none", localPreviewUrl: "" };
+        if (mediaStatusEl) mediaStatusEl.textContent = "";
+        return;
+      }
+
+      const localUrl = URL.createObjectURL(file);
+      const inferredType = file.type.startsWith("video/") ? "video" : "photo";
+
+      if (typeof apiService?.uploadMedia !== "function") {
+        uploadedMedia = { mediaUrl: "", mediaType: inferredType, localPreviewUrl: localUrl };
+        return;
+      }
+
+      try {
+        if (mediaStatusEl) mediaStatusEl.textContent = "⏳ جاري رفع الملف...";
+        const res = await apiService.uploadMedia(file);
+        uploadedMedia = {
+          mediaUrl: res?.mediaUrl || "",
+          mediaType: res?.mediaType || inferredType,
+          localPreviewUrl: localUrl
+        };
+        if (mediaStatusEl) {
+          mediaStatusEl.textContent = `✅ تم إرفاق ${uploadedMedia.mediaType === "video" ? "فيديو" : "صورة"} بنجاح`;
+        }
+      } catch (err) {
+        if (mediaStatusEl) mediaStatusEl.textContent = "";
+        showToast(err?.message || "تعذر رفع الملف");
+      }
+    });
+  }
+
+  // إطلاق الحملة في الخطوة 3
+  if (submitBtn && !submitBtn.dataset.bound) {
+    submitBtn.dataset.bound = "true";
+    submitBtn.addEventListener("click", async () => {
+      if (!validateStep(1) || !validateStep(2)) return;
+
+      submitBtn.disabled = true;
+      try {
+        const payload = collectCampaignForm(false);
+        if (typeof apiService?.createCampaign === "function") {
+          await apiService.createCampaign(payload);
+        } else {
+          await createCampaign(payload);
+        }
+
+        resetCampaignForm();
+        showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
+        highlightTopNavButton(openMyCampaignsBtn);
+        showToast("🚀 تم إطلاق الحملة الإعلانية بنجاح");
+        await renderMyCampaigns();
+        await refreshAdvertiserBalance();
+      } catch (err) {
+        showToast(err?.message || "تعذر إطلاق الحملة");
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  }
+
+  // حفظ كمسودة في الخطوة 3
+  if (saveDraftBtn && !saveDraftBtn.dataset.bound) {
+    saveDraftBtn.dataset.bound = "true";
+    saveDraftBtn.addEventListener("click", async () => {
+      if (!validateStep(1)) return;
+
+      saveDraftBtn.disabled = true;
+      try {
+        const payload = collectCampaignForm(true);
+        if (typeof apiService?.createCampaign === "function") {
+          await apiService.createCampaign(payload);
+        } else {
+          await createCampaign(payload);
+        }
+
+        resetCampaignForm();
+        showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
+        highlightTopNavButton(openMyCampaignsBtn);
+        showToast("💾 تم حفظ الحملة كمسودة");
+        await renderMyCampaigns();
+      } catch (err) {
+        showToast(err?.message || "تعذر حفظ المسودة");
+      } finally {
+        saveDraftBtn.disabled = false;
+      }
+    });
+  }
+
+  // تبويب حملاتي
+  if (openMyCampaignsBtn && !openMyCampaignsBtn.dataset.bound) {
+    openMyCampaignsBtn.dataset.bound = "true";
+    openMyCampaignsBtn.addEventListener("click", async () => {
+      showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
+      highlightTopNavButton(openMyCampaignsBtn);
+      await renderMyCampaigns();
+    });
+  }
+
+  // فلاتر حالة الحملات داخل قسم حملاتي
+  document.querySelectorAll(".campaign-status-filter").forEach((chip) => {
+    if (chip.dataset.bound) return;
+    chip.dataset.bound = "true";
+    chip.addEventListener("click", async () => {
+      campaignStatusFilter = chip.dataset.campFilter || "all";
+      document.querySelectorAll(".campaign-status-filter").forEach((c) => {
+        c.classList.toggle("active", c === chip);
+      });
+      await renderMyCampaigns();
+    });
+  });
+
+  // تبويب القنوات المعتمدة
+  if (openVerifiedBtn && !openVerifiedBtn.dataset.bound) {
+    openVerifiedBtn.dataset.bound = "true";
+    openVerifiedBtn.addEventListener("click", async () => {
+      showOnlyPanel("verified-channels-panel", panelsGroupSelector);
+      highlightTopNavButton(openVerifiedBtn);
       await fetchAndRenderVerifiedChannels();
     });
   }
 
-  document.querySelectorAll(".step-chip").forEach((chip) => {
-    if (chip.dataset.bound) return;
-    chip.dataset.bound = "true";
-    chip.addEventListener("click", () => setWizardStep(chip.dataset.step));
-  });
-
-  document.querySelectorAll(".next-step-btn").forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", () => setWizardStep(btn.dataset.next));
-  });
-
-  document.querySelectorAll(".prev-step-btn").forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", () => setWizardStep(btn.dataset.prev));
-  });
-
-  const wizardBudgetEl = document.getElementById("wizard-campaign-budget");
-  if (wizardBudgetEl && !wizardBudgetEl.dataset.bound) {
-    wizardBudgetEl.dataset.bound = "true";
-    wizardBudgetEl.addEventListener("input", syncBudgetOpenTargeting);
-  }
-
-  const presetSelectEl = document.getElementById("campaign-preset-button");
-  if (presetSelectEl && !presetSelectEl.dataset.bound) {
-    presetSelectEl.dataset.bound = "true";
-    presetSelectEl.addEventListener("change", (e) => {
-      const isCustom = e.target.value === "custom";
-      document.getElementById("custom-button-text-wrap")?.classList.toggle("hidden", !isCustom);
-      btnCustom?.classList.toggle("hidden", !isCustom);
-      updateLivePreview();
-    });
-  }
-
-  const scheduleModeEl = document.getElementById("campaign-schedule-mode");
-  if (scheduleModeEl && !scheduleModeEl.dataset.bound) {
-    scheduleModeEl.dataset.bound = "true";
-    scheduleModeEl.addEventListener("change", (e) => {
-      const isSched = e.target.value === "scheduled";
-      document.getElementById("schedule-datetime-wrap")?.classList.toggle("hidden", !isSched);
-    });
-  }
-
-  if (wizardMediaInput && !wizardMediaInput.dataset.bound) {
-    wizardMediaInput.dataset.bound = "true";
-    wizardMediaInput.addEventListener("change", (e) => {
-      const file = e.target.files?.[0];
-      if (!file) {
-        uploadedMediaPayload = null;
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        uploadedMediaPayload = {
-          dataUrl: String(reader.result || ""),
-          fileName: file.name,
-          mimeType: file.type
-        };
-        updateWizardLivePreview();
-      };
-      reader.readAsDataURL(file);
-    });
-  }
-
-  const btnWizardDraft = document.getElementById("btn-wizard-save-draft");
-  if (btnWizardDraft && !btnWizardDraft.dataset.bound) {
-    btnWizardDraft.dataset.bound = "true";
-    btnWizardDraft.addEventListener("click", async () => {
-      const uid = resolveAdvertiserId(apiService, ctxObj);
-      if (!uid) return;
-      try {
-        const payload = collectWizardCampaignData("draft", apiService, ctxObj);
-        await createCampaign(payload);
-        document.getElementById("form-campaign")?.reset();
-        uploadedMediaPayload = null;
-        selectedChannelIdsForCampaign.clear();
-        setCampaignPanel("campaign-wizard", false);
-        await loadAndRenderCampaigns(uid);
-        setCampaignPanel("campaigns-list-panel", true);
-        showToast("تم حفظ الحملة كمسودة");
-      } catch (err) {
-        showToast(err?.message || "تعذر حفظ المسودة");
-      }
-    });
-  }
-
-  const wizardForm = document.getElementById("form-campaign");
-  if (wizardForm && !wizardForm.dataset.bound) {
-    wizardForm.dataset.bound = "true";
-    wizardForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const uid = resolveAdvertiserId(apiService, ctxObj);
-      if (!uid) return;
-      try {
-        const payload = collectWizardCampaignData(undefined, apiService, ctxObj);
-        await createCampaign(payload);
-        e.target.reset();
-        uploadedMediaPayload = null;
-        selectedChannelIdsForCampaign.clear();
-        setCampaignPanel("campaign-wizard", false);
-        await loadAndRenderCampaigns(uid);
-        setCampaignPanel("campaigns-list-panel", true);
-        showToast("تم إطلاق الحملة بنجاح");
-      } catch (err) {
-        showToast(err?.message || "تعذر إطلاق الحملة");
-      }
-    });
-  }
-
-  if (listContainer && !listContainer.dataset.campaignActionsBound) {
-    listContainer.dataset.campaignActionsBound = "true";
-    listContainer.addEventListener("click", async (e) => {
-      const uid = resolveAdvertiserId(apiService, ctxObj);
-      const resumeBtn = e.target.closest(".btn-resume-campaign");
-      if (resumeBtn) {
-        try {
-          await helpersReady;
-          if (typeof optionalApi.updateCampaign === "function") {
-            await optionalApi.updateCampaign(resumeBtn.dataset.id, { status: "active" });
-          }
-          await loadAndRenderCampaigns(uid);
-          showToast("تم استئناف الحملة");
-        } catch (err) {
-          showToast(err?.message || "تعذر استئناف الحملة");
-        }
-        return;
-      }
-
-      const pauseBtn = e.target.closest(".btn-pause-campaign");
-      if (pauseBtn) {
-        try {
-          await helpersReady;
-          if (typeof optionalApi.updateCampaign === "function") {
-            await optionalApi.updateCampaign(pauseBtn.dataset.id, { status: "paused" });
-          }
-          await loadAndRenderCampaigns(uid);
-          showToast("تم إيقاف الحملة مؤقتاً");
-        } catch (err) {
-          showToast(err?.message || "تعذر إيقاف الحملة مؤقتاً");
-        }
-      }
-    });
-  }
-
-  if (marketplaceListEl && !marketplaceListEl.dataset.bound) {
-    marketplaceListEl.dataset.bound = "true";
-    marketplaceListEl.addEventListener("telega:render-channels", renderAllChannelLists);
-    marketplaceListEl.addEventListener("click", async (e) => {
-      const favBtn = e.target.closest(".btn-fav-channel");
-      if (favBtn) {
-        await handleFavoriteToggle(favBtn.dataset.id);
-        return;
-      }
-
-      const selBtn = e.target.closest(".btn-select-channel");
-      if (selBtn) {
-        const chId = selBtn.dataset.id;
-        if (selectedChannelIdsForCampaign.has(chId)) {
-          selectedChannelIdsForCampaign.delete(chId);
-        } else {
-          selectedChannelIdsForCampaign.add(chId);
-        }
-        renderAllChannelLists();
-      }
-    });
-  }
-
+  // التفاعل داخل قائمة القنوات المعتمدة (مفضلة + نشر إعلان هنا)
   if (verifiedListEl && !verifiedListEl.dataset.bound) {
     verifiedListEl.dataset.bound = "true";
     verifiedListEl.addEventListener("click", async (e) => {
@@ -996,178 +1086,35 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
       const pubBtn = e.target.closest(".btn-publish-here");
       if (pubBtn) {
-        const channelId = pubBtn.getAttribute("data-id") || "";
-        const payload = collectCampaignForm(false);
-        payload.targeting.specificChannelIds = [channelId];
-        try {
-          if (typeof apiService?.createCampaign === "function") {
-            await apiService.createCampaign(payload);
-          } else {
-            await createCampaign(payload.userId, payload.title, payload.budgetUsd, payload);
-          }
-          showToast("تم إرسال الإعلان للنشر في القناة المحددة");
-          await loadCampaigns();
-        } catch (err) {
-          showToast("يرجى تعبئة بيانات الحملة والميزانية أولاً: " + (err?.message || ""));
+        const channelId = String(pubBtn.getAttribute("data-id") || "");
+        if (channelId) {
+          selectedChannelIdsForCampaign.add(channelId);
+          updateSelectedChannelsBadge();
         }
-      }
-    });
-  }
-
-  // ==================== Classic Panel Bindings ====================
-  if (btnPreset && !btnPreset.dataset.classicBound) {
-    btnPreset.dataset.classicBound = "true";
-    btnPreset.addEventListener("change", () => {
-      btnCustom?.classList.toggle("hidden", btnPreset.value !== "custom");
-      updateLivePreview();
-    });
-  }
-
-  if (btnCustom && !btnCustom.dataset.bound) {
-    btnCustom.dataset.bound = "true";
-    btnCustom.addEventListener("input", updateLivePreview);
-  }
-  if (contentInput && !contentInput.dataset.bound) {
-    contentInput.dataset.bound = "true";
-    contentInput.addEventListener("input", updateLivePreview);
-  }
-  if (budgetInput && !budgetInput.dataset.bound) {
-    budgetInput.dataset.bound = "true";
-    budgetInput.addEventListener("input", syncBudgetOpenTargeting);
-  }
-  if (openTargetCheckbox && !openTargetCheckbox.dataset.bound) {
-    openTargetCheckbox.dataset.bound = "true";
-    openTargetCheckbox.addEventListener("change", syncBudgetOpenTargeting);
-  }
-
-  if (mediaInput && !mediaInput.dataset.bound) {
-    mediaInput.dataset.bound = "true";
-    mediaInput.addEventListener("change", async (e) => {
-      const file = e.target.files?.[0];
-      if (!file || typeof apiService?.uploadMedia !== "function") return;
-      const statusEl = document.getElementById("campaign-media-status");
-      try {
-        if (statusEl) statusEl.textContent = "جاري رفع الملف...";
-        const res = await apiService.uploadMedia(file);
-        uploadedMedia = { mediaUrl: res?.mediaUrl || "", mediaType: res?.mediaType || "none" };
-        if (statusEl) {
-          statusEl.textContent = `تم إرفاق ${res?.mediaType === "video" ? "فيديو" : "صورة"}`;
-        }
-        updateLivePreview();
-      } catch (err) {
-        if (statusEl) statusEl.textContent = "";
-        showToast(err?.message || "تعذر رفع الملف");
-      }
-    });
-  }
-
-  if (toggleBtn && !toggleBtn.dataset.campaignToggleBound) {
-    toggleBtn.dataset.campaignToggleBound = "true";
-    toggleBtn.addEventListener("click", () => {
-      if (panel && document.querySelector(panelsGroupSelector)) {
         showOnlyPanel("create-campaign-panel", panelsGroupSelector);
-      } else {
-        panel?.classList.toggle("hidden");
-      }
-      syncBudgetOpenTargeting();
-      updateLivePreview();
-    });
-  }
-
-  if (submitBtn && !submitBtn.dataset.campaignSubmitBound) {
-    submitBtn.dataset.campaignSubmitBound = "true";
-    submitBtn.addEventListener("click", async () => {
-      if (!titleInput || !contentInput || !budgetInput) return;
-
-      const title = titleInput.value.trim();
-      const content = contentInput.value.trim();
-      const budget = parseFloat(budgetInput.value);
-      if (!title || !content || Number.isNaN(budget) || budget <= 0) return;
-
-      submitBtn.disabled = true;
-      try {
-        const payload = collectCampaignForm(false);
-
-        if (apiService && typeof apiService.createCampaign === "function") {
-          await apiService.createCampaign(payload);
-        } else {
-          await createCampaign(payload.userId, title, budget, payload);
-        }
-
-        resetCampaignForm();
-        panel?.classList.add("hidden");
-        showToast(btnPreset || mediaInput || openTargetCheckbox ? "تم إطلاق الحملة بنجاح" : "✓");
-        await loadCampaigns();
-      } catch (err) {
-        showToast(err?.message || "Error");
-      } finally {
-        submitBtn.disabled = false;
+        highlightTopNavButton(null);
+        goToCampaignStep(1);
+        await refreshAdvertiserBalance();
+        showToast("تم اختيار القناة — أكمل بيانات إعلانك في 3 خطوات");
       }
     });
   }
 
-  if (saveDraftBtn && !saveDraftBtn.dataset.campaignDraftBound) {
-    saveDraftBtn.dataset.campaignDraftBound = "true";
-    saveDraftBtn.addEventListener("click", async () => {
-      try {
-        const payload = collectCampaignForm(true);
-        if (apiService && typeof apiService.createCampaign === "function") {
-          await apiService.createCampaign(payload);
-        } else {
-          await createCampaign(payload.userId, payload.title, payload.budgetUsd, payload);
-        }
-        showToast("تم حفظ الحملة كمسودة");
-        await loadCampaigns();
-      } catch (err) {
-        showToast(err?.message || "تعذر حفظ المسودة");
-      }
-    });
-  }
-
-  if (openMyCampaignsBtn && !openMyCampaignsBtn.dataset.bound) {
-    openMyCampaignsBtn.dataset.bound = "true";
-    openMyCampaignsBtn.addEventListener("click", async () => {
-      showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
-      await renderMyCampaigns();
-    });
-  }
-
-  if (openVerifiedBtn && !openVerifiedBtn.dataset.bound) {
-    openVerifiedBtn.dataset.bound = "true";
-    openVerifiedBtn.addEventListener("click", async () => {
-      showOnlyPanel("verified-channels-panel", panelsGroupSelector);
-      await fetchAndRenderVerifiedChannels();
-    });
-  }
-
+  // تبويب سجل النشر
   if (openLogsBtn && !openLogsBtn.dataset.bound) {
     openLogsBtn.dataset.bound = "true";
     openLogsBtn.addEventListener("click", async () => {
       showOnlyPanel("publish-logs-panel", panelsGroupSelector);
+      highlightTopNavButton(openLogsBtn);
       await renderPublishLogs();
     });
   }
 
-  const marketSearchEl = document.getElementById("marketplace-search");
-  if (marketSearchEl && !marketSearchEl.dataset.bound) {
-    marketSearchEl.dataset.bound = "true";
-    marketSearchEl.addEventListener("input", renderAllChannelLists);
-  }
-
+  // البحث والفلترة في القنوات المعتمدة
   const verifiedSearchEl = document.getElementById("search-verified-channels");
   if (verifiedSearchEl && !verifiedSearchEl.dataset.bound) {
     verifiedSearchEl.dataset.bound = "true";
-    verifiedSearchEl.addEventListener("input", fetchAndRenderVerifiedChannels);
-  }
-
-  const btnFilterFavMarket = document.getElementById("btn-filter-favorites");
-  if (btnFilterFavMarket && !btnFilterFavMarket.dataset.bound) {
-    btnFilterFavMarket.dataset.bound = "true";
-    btnFilterFavMarket.addEventListener("click", (e) => {
-      onlyFavorites = !onlyFavorites;
-      e.target.classList.toggle("btn-primary", onlyFavorites);
-      renderAllChannelLists();
-    });
+    verifiedSearchEl.addEventListener("input", renderVerifiedChannelsList);
   }
 
   const btnFilterAll = document.getElementById("btn-filter-all-channels");
@@ -1177,7 +1124,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       onlyFavorites = false;
       e.target.classList.add("active");
       document.getElementById("btn-filter-fav-channels")?.classList.remove("active");
-      renderAllChannelLists();
+      renderVerifiedChannelsList();
     });
   }
 
@@ -1188,15 +1135,14 @@ export function initCampaignsModule(apiServiceOrCtx) {
       onlyFavorites = true;
       e.target.classList.add("active");
       document.getElementById("btn-filter-all-channels")?.classList.remove("active");
-      renderAllChannelLists();
+      renderVerifiedChannelsList();
     });
   }
 
-  syncBudgetOpenTargeting();
-  updateLivePreview();
+  syncBudgetAndBalanceState();
 
   return {
-    loadCampaigns,
+    loadCampaigns: renderMyCampaigns,
     createCampaign,
     settleCampaignBudget
   };
