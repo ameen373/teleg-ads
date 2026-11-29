@@ -3,7 +3,7 @@ import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "../lang
 let alertTimer = null;
 let toastTimer = null;
 
-export function escapeHtml(value) {
+function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -18,6 +18,18 @@ function safeT(key) {
   } catch {
     return key;
   }
+}
+
+function formatNotificationItemHtml(item) {
+  return `
+    <div class="item-card">
+      <div class="item-top">
+        <strong>${escapeHtml(item?.title ?? "")}</strong>
+        <span class="pill">${escapeHtml(item?.type || "info")}</span>
+      </div>
+      <p class="hint-text">${escapeHtml(item?.message ?? "")}</p>
+    </div>
+  `;
 }
 
 /* =========================================================
@@ -39,7 +51,7 @@ export function formatDate(isoString) {
       month: "short",
       day: "numeric",
       hour: "2-digit",
-      minute: "2-digit"
+      minute: "2-digit",
     });
   } catch {
     return date.toISOString();
@@ -54,7 +66,7 @@ export function getTransactionIcon(type) {
     referral_commission: "🤝",
     campaign_spend: "📢",
     campaign_refund: "↩️",
-    withdrawal_fee: "🧾"
+    withdrawal_fee: "🧾",
   };
   return map[type] || "💳";
 }
@@ -67,7 +79,7 @@ export function getTransactionTypeLabel(type) {
     referral_commission: "عمولة إحالة (10%)",
     campaign_spend: "صرف حملة إعلانية",
     campaign_refund: "استرداد ميزانية حملة",
-    withdrawal_fee: "رسوم سحب"
+    withdrawal_fee: "رسوم سحب",
   };
   return map[type] || String(type || "");
 }
@@ -173,45 +185,17 @@ export function showToast(message) {
   }
 }
 
-export function renderNotifications(notifications = []) {
+export function renderNotificationsModal(notifications = []) {
   const items = Array.isArray(notifications) ? notifications : [];
   const countEl = document.getElementById("notif-count");
+  const badgeEl = document.getElementById("notif-badge");
   const drawerListEl = document.getElementById("notifications-drawer-list");
+  const listEl = document.getElementById("notifications-list");
 
   if (countEl) {
     countEl.textContent = String(items.length);
     countEl.classList.toggle("hidden", items.length === 0);
   }
-
-  if (drawerListEl) {
-    if (!items.length) {
-      drawerListEl.innerHTML = '<div class="list-item muted-label">—</div>';
-    } else {
-      drawerListEl.innerHTML = items
-        .map(
-          (n) => `
-          <div class="list-item">
-            <div class="item-top">
-              <strong>${escapeHtml(n?.title ?? "")}</strong>
-              <span class="pill">${escapeHtml(n?.type || "info")}</span>
-            </div>
-            <div class="muted-label" style="margin-top:6px;">${escapeHtml(n?.message ?? "")}</div>
-          </div>
-        `
-        )
-        .join("");
-    }
-  }
-
-  renderNotificationsModal(items);
-}
-
-export function renderNotificationsModal(notifications = []) {
-  const listEl = document.getElementById("notifications-list");
-  const badgeEl = document.getElementById("notif-badge");
-  if (!listEl) return;
-
-  const items = Array.isArray(notifications) ? notifications : [];
 
   if (badgeEl) {
     if (items.length > 0) {
@@ -222,23 +206,20 @@ export function renderNotificationsModal(notifications = []) {
     }
   }
 
-  if (!items.length) {
-    listEl.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
-      safeT("noData")
-    )}</p></div>`;
-    return;
+  const emptyHtml = `<div class="item-card"><p class="hint-text">${escapeHtml(safeT("noData"))}</p></div>`;
+  const renderedHtml = items.length ? items.map(formatNotificationItemHtml).join("") : emptyHtml;
+
+  if (drawerListEl) {
+    drawerListEl.innerHTML = renderedHtml;
   }
 
-  listEl.innerHTML = items
-    .map(
-      (n) => `
-      <div class="item-card">
-        <strong>${escapeHtml(n?.title ?? "")}</strong>
-        <p class="hint-text">${escapeHtml(n?.message ?? "")}</p>
-      </div>
-    `
-    )
-    .join("");
+  if (listEl) {
+    listEl.innerHTML = renderedHtml;
+  }
+}
+
+export function renderNotifications(notifications = []) {
+  renderNotificationsModal(notifications);
 }
 
 /* =========================================================
@@ -416,26 +397,22 @@ export function setNavBadge(sectionKey, count) {
   }
 }
 
-export function switchMainTab(tabName) {
-  const targetSectionId = `section-${tabName}`;
+export function activateSection(sectionName) {
+  const targetSectionId = `section-${sectionName}`;
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-section") === sectionName);
+  });
   document.querySelectorAll(".nav-tab").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === tabName);
+    btn.classList.toggle("active", btn.dataset.tab === sectionName);
+  });
+  document.querySelectorAll(".tab-section").forEach((sec) => {
+    sec.classList.toggle("active", sec.id === targetSectionId);
   });
   document.querySelectorAll(".view-section").forEach((sec) => {
     const isMatch = sec.id === targetSectionId;
     sec.classList.toggle("active-view", isMatch);
     sec.classList.toggle("active", isMatch);
   });
-}
-
-export function activateSection(sectionName) {
-  document.querySelectorAll(".nav-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.getAttribute("data-section") === sectionName);
-  });
-  document.querySelectorAll(".tab-section").forEach((sec) => {
-    sec.classList.toggle("active", sec.id === `section-${sectionName}`);
-  });
-  switchMainTab(sectionName);
 }
 
 export function initNavigation(onSectionChange) {
