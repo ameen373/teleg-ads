@@ -902,12 +902,12 @@ async function dispatchCampaign(campaignDoc) {
     const maxPrice = Number(t.maxPrice ?? campaign.targetPriceMax ?? CONFIG.MAX_CPM_PRICE);
     const langs = Array.isArray(t.languages)
       ? t.languages
-      : campaign.targetLanguage && campaign.targetLanguage !== "ALL"
+      : campaign.targetLanguage && campaign.targetLanguage !== "ALL" && campaign.targetLanguage !== "all"
         ? [campaign.targetLanguage]
         : [];
     const cats = Array.isArray(t.categories)
       ? t.categories
-      : campaign.targetCategory && campaign.targetCategory !== "ALL"
+      : campaign.targetCategory && campaign.targetCategory !== "ALL" && campaign.targetCategory !== "all"
         ? [campaign.targetCategory]
         : [];
 
@@ -2434,7 +2434,7 @@ app.get(
       });
     }
 
-    res.json({ campaigns });
+    res.json({ campaigns: sortByCreatedAtDesc(campaigns) });
   })
 );
 
@@ -2471,7 +2471,9 @@ app.post(
 
     const status = isDraft
       ? "draft"
-      : payload.scheduleType === "peak_hours" || payload.status === "scheduled"
+      : payload.scheduleType === "peak_hours" ||
+          payload.scheduleType === "custom_date" ||
+          payload.status === "scheduled"
         ? "scheduled"
         : "active";
 
@@ -2578,6 +2580,47 @@ app.post(
     } catch (err) {
       return res.status(400).json({ error: err.message || "تعذر إنشاء الحملة" });
     }
+  })
+);
+
+app.patch(
+  "/api/campaigns/:id",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const campaignId = (req.params.id || "").toString().trim();
+    const nextStatus = (req.body?.status || "").toString().trim();
+    const allowedStatuses = new Set(["active", "paused", "draft"]);
+
+    if (!allowedStatuses.has(nextStatus)) {
+      return res.status(400).json({ error: "حالة الحملة غير صالحة" });
+    }
+
+    const campaignRef = collections.campaigns.doc(campaignId);
+    const snap = await campaignRef.get();
+    if (!snap.exists) {
+      return res.status(404).json({ error: "الحملة غير موجودة" });
+    }
+
+    const campaign = snap.data() || {};
+    if (!req.isOwner && String(campaign.advertiserId) !== req.uid) {
+      return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة" });
+    }
+
+    await campaignRef.update({
+      status: nextStatus,
+      updatedAt: Date.now()
+    });
+
+    const updatedSnap = await campaignRef.get();
+    if (nextStatus === "active") {
+      await dispatchCampaign(updatedSnap);
+    }
+
+    return res.json({
+      success: true,
+      id: campaignId,
+      campaign: updatedSnap.data()
+    });
   })
 );
 
