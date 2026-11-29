@@ -1,14 +1,22 @@
 import { t, getLang } from "../language/i18n.js";
-import { showToast, showOnlyPanel } from "./ui.js";
+import { showToast, showOnlyPanel, escapeHtml } from "./ui.js";
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+async function safeImport(path) {
+  try {
+    return await import(path);
+  } catch {
+    return {};
+  }
 }
+
+let optionalApi = {};
+let activeUserId = null;
+let activeBotUsername = "adTelega_bot";
+const expandedChannelIds = new Set();
+
+const helpersReady = safeImport("./api.js").then((mod) => {
+  optionalApi = mod || {};
+});
 
 function safeTranslate(key, fallback = "") {
   try {
@@ -33,6 +41,16 @@ function getErrorMessage(err) {
   return safeTranslate("error_generic", "Error");
 }
 
+function togglePanel(panelId, forceState) {
+  const panel = document.getElementById(panelId);
+  if (!panel) return;
+  if (typeof forceState === "boolean") {
+    panel.classList.toggle("hidden", !forceState);
+  } else {
+    panel.classList.toggle("hidden");
+  }
+}
+
 function getStatusBadge(status) {
   const map = {
     approved: { label: safeTranslate("statusApproved", "Approved"), cls: "status-approved" },
@@ -52,13 +70,138 @@ function getCategoryLabel(categoryId) {
 }
 
 let latestChannelsState = {
-  channels: [],
+  channels: []
 };
 
 export function getActiveChannelsState() {
   return {
-    channels: [...latestChannelsState.channels],
+    channels: [...latestChannelsState.channels]
   };
+}
+
+export function populateChannelSelects(languages = [], categories = []) {
+  const langSelectIds = ["channel-language", "channel-wizard-language"];
+  const catSelectIds = ["channel-category", "channel-wizard-category"];
+
+  langSelectIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.innerHTML = languages
+        .map((lang) => `<option value="${escapeHtml(lang)}">${escapeHtml(lang)}</option>`)
+        .join("");
+    }
+  });
+
+  catSelectIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.innerHTML = categories
+        .map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`)
+        .join("");
+    }
+  });
+}
+
+export function renderBotPermissionsGuide(username = "adTelega_bot") {
+  activeBotUsername = String(username || "adTelega_bot").replace(/^@/, "");
+  const listEl = document.getElementById("bot-permissions-list");
+  const linkEl = document.getElementById("link-add-bot-admin");
+  const titleEl = document.querySelector('[data-i18n="botPermissionsTitle"]');
+  const btnGoEl = document.querySelector('[data-i18n="btnGoAddBot"]');
+
+  if (titleEl) {
+    const baseTitle = safeTranslate("botPermissionsTitle", "Required Bot Permissions");
+    titleEl.textContent = `${baseTitle} (@${activeBotUsername})`;
+  }
+  if (btnGoEl) {
+    btnGoEl.textContent = `@${activeBotUsername}`;
+  }
+  if (listEl) {
+    const items = safeTranslate("permissionsItems", null);
+    listEl.innerHTML = Array.isArray(items)
+      ? items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
+      : "";
+  }
+  if (linkEl) {
+    linkEl.href = `https://t.me/${activeBotUsername}?startchannel=admin`;
+  }
+}
+
+function renderDetailedChannelsList() {
+  const container = document.getElementById("my-channels-list");
+  if (!container) return;
+
+  const list = latestChannelsState.channels;
+  if (!list.length) {
+    container.innerHTML = `<div class="card muted-label">—</div>`;
+    return;
+  }
+
+  container.innerHTML = list
+    .map((ch) => {
+      const isExpanded = expandedChannelIds.has(ch.id);
+      const statusLabel = safeTranslate(`statusLabels.${ch.status}`) || ch.status || "Active";
+      const badgeClass =
+        ch.status === "approved"
+          ? "pill-approved"
+          : ch.status === "rejected" || ch.status === "bot_removed"
+          ? "pill-rejected"
+          : "pill-pending";
+
+      return `
+        <div class="list-item" data-channel-id="${escapeHtml(ch.id)}">
+          <div class="item-top">
+            <div class="item-title-row">
+              ${ch.photoUrl ? `<img class="channel-thumb" src="${escapeHtml(ch.photoUrl)}" alt="" />` : ""}
+              <div>
+                <strong>${escapeHtml(ch.title || ch.username || ch.chatId || "")}</strong>
+                <div class="muted-label" style="font-size:0.8rem;">$${Number(ch.cpmPrice || 1)} / 1K</div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="pill ${badgeClass}">${escapeHtml(statusLabel)}</span>
+              <button type="button" class="btn btn-ghost btn-sm btn-toggle-channel-details" data-id="${escapeHtml(ch.id)}">
+                ${isExpanded ? "▲" : "▼"}
+              </button>
+            </div>
+          </div>
+
+          <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${escapeHtml(ch.id)}">
+            <div>Subscribers: <strong>${Number(ch.subscribers || 0)}</strong></div>
+            <div>Language: <strong>${escapeHtml(ch.language || "")}</strong></div>
+            <div>Category: <strong>${escapeHtml(ch.category || "")}</strong></div>
+            <div>Bot Admin: <strong>${ch.botIsAdmin ? "Yes" : "No"}</strong></div>
+
+            <div class="inline-two" style="margin-top:10px;">
+              <label class="field">
+                <span>Price ($1 - $3)</span>
+                <select class="ch-edit-price" data-id="${escapeHtml(ch.id)}">
+                  ${[1, 1.5, 2, 2.5, 3]
+                    .map(
+                      (p) =>
+                        `<option value="${p}" ${Number(ch.cpmPrice) === p ? "selected" : ""}>$${p}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+              <button type="button" class="btn btn-primary btn-sm btn-save-channel-price" data-id="${escapeHtml(ch.id)}" style="align-self:end;">
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+export async function loadAndRenderMyChannels(userId) {
+  if (userId) activeUserId = userId;
+  await helpersReady;
+  if (typeof optionalApi.fetchMyChannels !== "function") return;
+  const data = await optionalApi.fetchMyChannels(activeUserId || userId);
+  latestChannelsState.channels = Array.isArray(data?.channels) ? data.channels : [];
+  renderDetailedChannelsList();
 }
 
 export function initChannelsModule(apiServiceOrCtx) {
@@ -70,7 +213,9 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
 
-  const toggleBtn = document.querySelector('[data-action="toggle-add-channel"]') || document.getElementById("btn-open-add-channel");
+  const toggleBtn =
+    document.querySelector('[data-action="toggle-add-channel"]') ||
+    document.getElementById("btn-open-add-channel");
   const toggleListBtn = document.getElementById("btn-toggle-my-channels");
   const refreshDetectedBtn = document.getElementById("btn-refresh-detected");
   const submitConfigBtn = document.getElementById("btn-submit-channel-config");
@@ -80,14 +225,14 @@ export function initChannelsModule(apiServiceOrCtx) {
   const listContainer = document.getElementById("channels-list");
   const myChannelsListEl = document.getElementById("my-channels-list");
 
-  const moduleState = {
-    channels: [],
-  };
-  latestChannelsState = moduleState;
+  const moduleState = latestChannelsState;
 
   function resolveUserId() {
     if (isContextObj && apiServiceOrCtx.userId) {
       return String(apiServiceOrCtx.userId);
+    }
+    if (activeUserId) {
+      return String(activeUserId);
     }
     try {
       const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
@@ -106,7 +251,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     listContainer.innerHTML = `<div class="glass-panel data-card"><span style="color:var(--text-muted)">${emptyText}</span></div>`;
   }
 
-  function renderMyChannelsList() {
+  function renderClassicMyChannelsList() {
     if (!myChannelsListEl) return;
 
     if (!moduleState.channels.length) {
@@ -194,7 +339,7 @@ export function initChannelsModule(apiServiceOrCtx) {
             if (isContextObj) {
               apiServiceOrCtx.myChannels = res.channels;
             }
-            renderMyChannelsList();
+            renderClassicMyChannelsList();
           }
         } catch {
           // الانتقال إلى جلب القنوات العامة في حال عدم توفر getMyChannels للمستخدم
@@ -253,6 +398,88 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
+  // ==================== Wizard & Detailed Bindings ====================
+  document.getElementById("btn-open-add-channel-wizard")?.addEventListener("click", () => {
+    togglePanel("add-channel-wizard");
+    togglePanel("bot-permissions-panel", false);
+  });
+
+  document.getElementById("btn-close-add-channel")?.addEventListener("click", () => {
+    togglePanel("add-channel-wizard", false);
+  });
+
+  document.getElementById("btn-open-bot-permissions")?.addEventListener("click", () => {
+    renderBotPermissionsGuide(activeBotUsername);
+    togglePanel("bot-permissions-panel");
+    togglePanel("add-channel-wizard", false);
+  });
+
+  document.getElementById("btn-close-bot-permissions")?.addEventListener("click", () => {
+    togglePanel("bot-permissions-panel", false);
+  });
+
+  document.getElementById("form-add-channel")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const uid = resolveUserId();
+    if (!uid) return;
+
+    const chatId = document.getElementById("channel-chat-id")?.value.trim();
+    const cpmPrice = document.getElementById("channel-price")?.value;
+    const language =
+      (document.getElementById("channel-wizard-language") || document.getElementById("channel-language"))?.value;
+    const category =
+      (document.getElementById("channel-wizard-category") || document.getElementById("channel-category"))?.value;
+
+    try {
+      await helpersReady;
+      if (typeof optionalApi.createOrLinkChannel === "function") {
+        await optionalApi.createOrLinkChannel({
+          ownerTelegramId: uid,
+          chatId,
+          cpmPrice,
+          language,
+          category
+        });
+      }
+      e.target.reset();
+      togglePanel("add-channel-wizard", false);
+      await loadAndRenderMyChannels(uid);
+      showToast("تم حفظ وربط القناة بنجاح");
+    } catch (err) {
+      showToast(getErrorMessage(err));
+    }
+  });
+
+  document.getElementById("my-channels-list")?.addEventListener("click", async (e) => {
+    const expBtn = e.target.closest(".btn-toggle-channel-details");
+    if (expBtn) {
+      const id = expBtn.dataset.id;
+      if (expandedChannelIds.has(id)) expandedChannelIds.delete(id);
+      else expandedChannelIds.add(id);
+      renderDetailedChannelsList();
+      return;
+    }
+
+    const saveBtn = e.target.closest(".btn-save-channel-price");
+    if (saveBtn) {
+      const id = saveBtn.dataset.id;
+      const selectEl = document.querySelector(`.ch-edit-price[data-id="${id}"]`);
+      const cpmPrice = selectEl ? Number(selectEl.value) : 1;
+      const uid = resolveUserId();
+      try {
+        await helpersReady;
+        if (typeof optionalApi.updateChannelSettings === "function") {
+          await optionalApi.updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
+        }
+        await loadAndRenderMyChannels(uid);
+        showToast("تم تحديث سعر القناة");
+      } catch (err) {
+        showToast(getErrorMessage(err));
+      }
+    }
+  });
+
+  // ==================== Classic Panel Bindings ====================
   if (toggleBtn && !toggleBtn.dataset.channelToggleBound) {
     toggleBtn.dataset.channelToggleBound = "true";
     toggleBtn.addEventListener("click", async () => {
@@ -292,7 +519,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (myPanel && !myPanel.classList.contains("hidden")) {
         const selectEl = document.getElementById("channel-select-detected");
         await loadDetectedChannels(selectEl).catch(() => {});
-        renderMyChannelsList();
+        renderClassicMyChannelsList();
       }
     });
   }
@@ -334,7 +561,7 @@ export function initChannelsModule(apiServiceOrCtx) {
             : "تم حفظ القناة وإرسالها للمراجعة"
         );
         await loadDetectedChannels(document.getElementById("channel-select-detected"));
-        renderMyChannelsList();
+        renderClassicMyChannelsList();
       } catch (err) {
         showToast(getErrorMessage(err));
       } finally {
@@ -372,6 +599,6 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   return {
     loadChannels,
-    getActiveChannelsState: () => ({ channels: [...moduleState.channels] }),
+    getActiveChannelsState: () => ({ channels: [...moduleState.channels] })
   };
 }
