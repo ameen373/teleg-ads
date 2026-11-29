@@ -40,13 +40,10 @@ export const ar = {
   btnSaveDraft: "حفظ كمسودة",
   btnNext: "التالي",
   btnPrev: "السابق",
-  btn_get_ref_link: "إظهار رابط الإحالة",
-  btn_copy: "نسخ الرابط",
+  btn_share_ref_link: "مشاركة رابط الإحالة",
   copyAddress: "نسخ العنوان",
-  copyReferralBtn: "نسخ رابط الإحالة",
   saveAddressBtn: "حفظ / تعديل العنوان",
   copied: "تم النسخ",
-  copied_success: "تم نسخ الرابط بنجاح!",
   lang_not_ready: "سيتم تفعيل هذه اللغة قريباً. تم ضبط الإنجليزية افتراضياً.",
 
   // التنقل والقوائم
@@ -221,6 +218,8 @@ export const ar = {
   referralTitle: "قسم الإحالة",
   referral_desc: "ادعُ أصدقاءك واربح عمولة تلقائية من كل حملة إعلانية أو عملية سحب.",
   referralDesc: "احصل تلقائياً على نسبة 10% من إجمالي أرباح الأصدقاء المحالين عبر رابط الإحالة الخاص بك.",
+  referralShareHeadline: "🌟 انضم إلى شبكة Telega.ads وحقق نجاحك الإعلاني!",
+  referralShareSubline: "🚀 سجل الآن وابدأ في الربح أو الإعلان:",
   referredFriendsCount: "عدد الأصدقاء المحالين",
   totalReferralCommission: "إجمالي عمولات الإحالة (10%)",
   referredUsersTitle: "الأصدقاء المحالون",
