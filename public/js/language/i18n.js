@@ -47,7 +47,7 @@ function writeSavedLang(langCode) {
   try {
     localStorage.setItem(STORAGE_KEY, langCode);
   } catch {
-    // Storage restricted fallback (e.g. Telegram WebApp / private mode)
+    // تجاهل أخطاء التخزين في حال عدم توفر localStorage
   }
 }
 
@@ -63,7 +63,9 @@ function lookupKey(dict, key) {
   if (Object.prototype.hasOwnProperty.call(dict, key)) {
     return dict[key];
   }
-  return key.split(".").reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : undefined), dict);
+  return key
+    .split(".")
+    .reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : undefined), dict);
 }
 
 export function detectSmartLanguage(tgUserLangCode) {
@@ -75,7 +77,7 @@ export function detectSmartLanguage(tgUserLangCode) {
 
   try {
     if (tgUserLangCode) {
-      const normalized = tgUserLangCode.toLowerCase().split("-")[0];
+      const normalized = String(tgUserLangCode).toLowerCase().split("-")[0];
       if (dictionaries[normalized]) {
         currentLang = normalized;
         return normalized;
@@ -88,7 +90,7 @@ export function detectSmartLanguage(tgUserLangCode) {
       return browserLang;
     }
   } catch {
-    // Ignore environment access errors
+    // تجاهل أخطاء الوصول إلى البيئة
   }
 
   currentLang = FALLBACK_LANG;
@@ -126,6 +128,8 @@ export function t(key) {
 }
 
 export function applyTranslations() {
+  if (typeof document === "undefined") return;
+
   const dict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
 
   document.documentElement.lang = currentLang;
@@ -151,14 +155,10 @@ export function applyTranslations() {
   });
 
   const toggleLabel = currentLang === "ar" ? "EN" : "AR";
-
-  const langBtn = document.getElementById("langToggleBtn");
-  if (langBtn) {
-    langBtn.textContent = toggleLabel;
-  }
-
-  const altLangBtn = document.getElementById("btn-toggle-lang");
-  if (altLangBtn) {
-    altLangBtn.textContent = toggleLabel;
-  }
+  ["langToggleBtn", "btn-toggle-lang"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.textContent = toggleLabel;
+    }
+  });
 }
