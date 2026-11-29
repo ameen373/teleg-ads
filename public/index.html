@@ -13,16 +13,22 @@
     <span class="loader-text">Telega.ads</span>
   </div>
 
-  <div id="app-container" class="app-wrapper hidden">
-    <!-- Header -->
-    <header class="top-bar glass-panel">
-      <div class="brand">
+  <div id="app-container" class="app-wrapper app-shell hidden">
+    <!-- Top Header (Unified Old & New Controls) -->
+    <header class="top-bar topbar glass-panel">
+      <div class="brand brand-wrap">
         <span class="brand-dot"></span>
-        <h1 data-i18n="appName">Telega.ads</h1>
+        <h1 class="brand-title" data-i18n="appName">Telega.ads</h1>
+        <span id="user-badge" class="user-badge"></span>
       </div>
-      <div class="header-actions">
+      <div class="header-actions topbar-actions">
         <input type="text" id="activeUserIdInput" class="modern-input input-sm hidden" placeholder="UID" />
-        <button id="switchUserBtn" class="secondary-btn btn-sm hidden" data-i18n="switchUser">Switch</button>
+        <button id="switchUserBtn" class="secondary-btn btn-sm hidden" type="button" data-i18n="switchUser">Switch</button>
+        <button id="btn-toggle-lang" class="btn btn-ghost btn-sm" type="button">EN</button>
+        <button id="btn-toggle-notifications" class="btn btn-ghost btn-sm" type="button">
+          <span data-i18n="navNotifications">Notifications</span>
+          <span id="notif-count" class="pill hidden">0</span>
+        </button>
         <button id="btn-notifications" class="icon-btn" type="button" aria-label="Notifications">
           🔔 <span id="notif-badge" class="badge hidden">0</span>
         </button>
@@ -33,7 +39,24 @@
       </div>
     </header>
 
-    <!-- التنبيهات العامة -->
+    <!-- Progressive Collapsible Notifications Drawer -->
+    <section id="notifications-drawer" class="drawer-panel hidden">
+      <div class="panel-header">
+        <h3 data-i18n="notificationsTitle">Notifications</h3>
+        <button id="btn-close-notifications-drawer" class="btn btn-icon" type="button">✕</button>
+      </div>
+      <div id="notifications-drawer-list" class="stack-list"></div>
+    </section>
+
+    <!-- Main Navigation Tabs (New Tab Bar) -->
+    <nav id="main-nav-tabs" class="main-nav">
+      <button class="nav-tab active" data-tab="channels" type="button" data-i18n="tabChannels">My Channels</button>
+      <button class="nav-tab" data-tab="campaigns" type="button" data-i18n="tabCampaigns">Promote</button>
+      <button class="nav-tab" data-tab="wallet" type="button" data-i18n="tabWallet">Wallet</button>
+      <button id="nav-tab-admin" class="nav-tab hidden" data-tab="admin" type="button" data-i18n="tabAdmin">Admin</button>
+    </nav>
+
+    <!-- Global Alert -->
     <div id="globalAlert" class="alert hidden" role="alert"></div>
 
     <!-- Main Dynamic Content -->
@@ -77,18 +100,76 @@
         </div>
       </section>
 
-      <!-- Section 2: My Channels (قنواتي) -->
+      <!-- Section 2: My Channels (قنواتي - Old & New Merged) -->
       <section id="section-channels" class="view-section">
         <div class="section-header">
           <h2 data-i18n="nav_channels">My Channels</h2>
-          <div class="action-grid">
+          <div class="action-grid action-bar">
             <button id="btn-open-add-channel" class="primary-btn pulse-btn" type="button" data-action="toggle-add-channel" data-i18n="btn_add_channel">
               + Add Channel
+            </button>
+            <button id="btn-open-add-channel-wizard" class="btn btn-primary" type="button" data-i18n="btnAddChannel">
+              Add New Channel
+            </button>
+            <button id="btn-open-bot-permissions" class="btn btn-secondary" type="button" data-i18n="btnBotPermissions">
+              Add Bot as Admin & Permissions
             </button>
             <button id="btn-toggle-my-channels" class="secondary-btn" type="button" data-i18n="myChannelsListBtn">
               📺 My Registered Channels
             </button>
           </div>
+        </div>
+
+        <!-- Progressive Bot Permissions Guide -->
+        <div id="bot-permissions-panel" class="card progressive-box hidden">
+          <div class="panel-header">
+            <h3 data-i18n="botPermissionsTitle">@adTelega_bot Required Permissions</h3>
+            <button id="btn-close-bot-permissions" class="btn btn-icon" type="button">✕</button>
+          </div>
+          <ul id="bot-permissions-list" class="clean-list"></ul>
+          <a id="link-add-bot-admin" href="https://t.me/adTelega_bot" class="btn btn-primary full-width" target="_blank" rel="noopener noreferrer" data-i18n="btnGoAddBot">
+            Open @adTelega_bot to Add as Admin
+          </a>
+        </div>
+
+        <!-- Progressive Add Channel Wizard -->
+        <div id="add-channel-wizard" class="card progressive-box hidden">
+          <div class="panel-header">
+            <h3 data-i18n="addChannelTitle">Channel Setup</h3>
+            <button id="btn-close-add-channel" class="btn btn-icon" type="button">✕</button>
+          </div>
+
+          <form id="form-add-channel" class="form-stack">
+            <label class="field">
+              <span data-i18n="labelChannelIdentifier">Public Channel (@username or chat_id)</span>
+              <input id="channel-chat-id" type="text" required placeholder="@my_public_channel" />
+            </label>
+
+            <label class="field">
+              <span data-i18n="labelChannelPrice">Channel Price per 1000 Views ($1 - $3)</span>
+              <select id="channel-price">
+                <option value="1">$1</option>
+                <option value="1.5">$1.5</option>
+                <option value="2">$2</option>
+                <option value="2.5">$2.5</option>
+                <option value="3">$3</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span data-i18n="labelChannelLanguage">Channel Language</span>
+              <select id="channel-wizard-language"></select>
+            </label>
+
+            <label class="field">
+              <span data-i18n="labelChannelCategory">Channel Category</span>
+              <select id="channel-wizard-category"></select>
+            </label>
+
+            <button type="submit" class="btn btn-primary full-width" data-i18n="btnSaveChannel">
+              Save & Link Channel
+            </button>
+          </form>
         </div>
 
         <!-- لوحة إضافة وإعداد القناة -->
@@ -145,17 +226,23 @@
         <!-- قائمة قنواتي المسجلة -->
         <div id="my-channels-panel" class="collapsible-panel">
           <div id="channels-list" class="cards-container"></div>
-          <div id="my-channels-list" class="cards-stack"></div>
+          <div id="my-channels-list" class="cards-stack stack-list"></div>
         </div>
       </section>
 
-      <!-- Section 3: Promotion (الترويج) -->
+      <!-- Section 3: Promotion / Campaigns (الترويج - Old & New Merged) -->
       <section id="section-campaigns" class="view-section">
         <div class="section-header">
           <h2 data-i18n="nav_promotion">Promotion</h2>
-          <div class="action-grid">
+          <div class="action-grid action-bar">
             <button id="btn-open-create-campaign" class="primary-btn pulse-btn" type="button" data-action="toggle-create-campaign" data-i18n="btn_new_ad">
               + New Ad
+            </button>
+            <button id="btn-open-campaign-wizard" class="btn btn-primary" type="button" data-i18n="btnCreateCampaign">
+              Create Campaign
+            </button>
+            <button id="btn-toggle-campaigns-list" class="btn btn-secondary" type="button" data-i18n="btnViewCampaigns">
+              View Campaigns
             </button>
             <button id="btn-open-my-campaigns" class="secondary-btn" type="button" data-i18n="myCampaignsBtn">
               📊 My Campaigns
@@ -163,10 +250,186 @@
             <button id="btn-open-verified-channels" class="secondary-btn" type="button" data-i18n="verifiedChannelsBtn">
               ✅ Verified Channels
             </button>
+            <button id="btn-toggle-marketplace" class="btn btn-ghost" type="button" data-i18n="btnVerifiedChannels">
+              Verified Channels
+            </button>
             <button id="btn-open-publish-logs" class="secondary-btn" type="button" data-i18n="publishLogsBtn">
               📜 Publish Logs
             </button>
           </div>
+        </div>
+
+        <!-- Progressive Campaigns List & Stats -->
+        <div id="campaigns-list-panel" class="progressive-box hidden">
+          <div id="campaigns-list" class="stack-list"></div>
+        </div>
+
+        <!-- Progressive Verified Channels Marketplace -->
+        <div id="marketplace-panel" class="progressive-box hidden">
+          <div class="filter-row">
+            <input id="marketplace-search" type="search" data-i18n-placeholder="searchChannelPlaceholder" placeholder="Search channel by name..." />
+            <button id="btn-filter-favorites" class="btn btn-ghost btn-sm" type="button" data-i18n="btnFavoritesOnly">
+              Favorites
+            </button>
+          </div>
+          <div id="marketplace-channels-list" class="stack-list"></div>
+        </div>
+
+        <!-- Progressive Step-by-Step Campaign Builder Wizard -->
+        <div id="campaign-wizard" class="card progressive-box hidden">
+          <div class="panel-header">
+            <h3 data-i18n="campaignWizardTitle">Campaign Creation Wizard</h3>
+            <button id="btn-close-campaign-wizard" class="btn btn-icon" type="button">✕</button>
+          </div>
+
+          <div class="wizard-steps">
+            <button type="button" class="step-chip active" data-step="1" data-i18n="stepContent">1. Content</button>
+            <button type="button" class="step-chip" data-step="2" data-i18n="stepTargeting">2. Targeting</button>
+            <button type="button" class="step-chip" data-step="3" data-i18n="stepButtons">3. Buttons</button>
+            <button type="button" class="step-chip" data-step="4" data-i18n="stepPreviewSchedule">4. Preview & Launch</button>
+          </div>
+
+          <form id="form-campaign" class="form-stack">
+            <input type="hidden" id="campaign-editing-id" value="" />
+
+            <!-- Step 1: Content -->
+            <div id="wizard-step-1" class="wizard-step-panel">
+              <label class="field">
+                <span data-i18n="labelCampaignTitle">Campaign Title</span>
+                <input id="wizard-campaign-title" type="text" required />
+              </label>
+
+              <label class="field">
+                <span data-i18n="labelCampaignText">Ad Post Text</span>
+                <textarea id="wizard-campaign-text" rows="4" required></textarea>
+              </label>
+
+              <label class="field">
+                <span data-i18n="labelCampaignMedia">Attach Photo or Video from Gallery</span>
+                <input id="wizard-campaign-media-file" type="file" accept="image/*,video/*" />
+              </label>
+
+              <label class="field">
+                <span data-i18n="labelCampaignBudget">Campaign Budget ($ USD)</span>
+                <input id="wizard-campaign-budget" type="number" min="1" step="0.01" value="50" required />
+              </label>
+
+              <div id="open-targeting-banner" class="info-banner hidden" data-i18n="openTargetingNotice">
+                🌍 Open Targeting is active automatically because budget is greater than $1000.
+              </div>
+
+              <button type="button" class="btn btn-primary full-width next-step-btn" data-next="2" data-i18n="btnNext">
+                Next
+              </button>
+            </div>
+
+            <!-- Step 2: Targeting -->
+            <div id="wizard-step-2" class="wizard-step-panel hidden">
+              <div id="standard-targeting-fields" class="form-stack">
+                <label class="field">
+                  <span data-i18n="labelTargetPrice">Price Range per 1000 Views ($1 - $3)</span>
+                  <div class="inline-two">
+                    <select id="campaign-price-min">
+                      <option value="">Min</option>
+                      <option value="1">$1</option>
+                      <option value="1.5">$1.5</option>
+                      <option value="2">$2</option>
+                      <option value="2.5">$2.5</option>
+                      <option value="3">$3</option>
+                    </select>
+                    <select id="campaign-price-max">
+                      <option value="">Max</option>
+                      <option value="1">$1</option>
+                      <option value="1.5">$1.5</option>
+                      <option value="2">$2</option>
+                      <option value="2.5">$2.5</option>
+                      <option value="3">$3</option>
+                    </select>
+                  </div>
+                </label>
+
+                <label class="field">
+                  <span data-i18n="labelTargetLanguage">Target Language</span>
+                  <select id="wizard-campaign-target-language"></select>
+                </label>
+
+                <label class="field">
+                  <span data-i18n="labelTargetCategory">Target Category</span>
+                  <select id="wizard-campaign-target-category"></select>
+                </label>
+              </div>
+
+              <div class="inline-two">
+                <button type="button" class="btn btn-secondary prev-step-btn" data-prev="1" data-i18n="btnPrev">Previous</button>
+                <button type="button" class="btn btn-primary next-step-btn" data-next="3" data-i18n="btnNext">Next</button>
+              </div>
+            </div>
+
+            <!-- Step 3: Interactive Buttons -->
+            <div id="wizard-step-3" class="wizard-step-panel hidden">
+              <label class="field">
+                <span data-i18n="labelPresetButton">Choose Preset Button</span>
+                <select id="campaign-preset-button">
+                  <option value="Open">Open</option>
+                  <option value="View Offer">View Offer</option>
+                  <option value="Join Channel">Join Channel</option>
+                  <option value="custom" data-i18n="customButtonOption">Custom Button</option>
+                </select>
+              </label>
+
+              <label id="custom-button-text-wrap" class="field hidden">
+                <span data-i18n="labelCustomButtonText">Custom Interactive Button Text</span>
+                <input id="campaign-custom-button-text" type="text" />
+              </label>
+
+              <label class="field">
+                <span data-i18n="labelButtonUrl">Button URL (https://...)</span>
+                <input id="campaign-button-url" type="url" placeholder="https://t.me/..." />
+              </label>
+
+              <div class="inline-two">
+                <button type="button" class="btn btn-secondary prev-step-btn" data-prev="2" data-i18n="btnPrev">Previous</button>
+                <button type="button" class="btn btn-primary next-step-btn" data-next="4" data-i18n="btnNext">Next</button>
+              </div>
+            </div>
+
+            <!-- Step 4: Live Preview, Schedule & Publish / Draft -->
+            <div id="wizard-step-4" class="wizard-step-panel hidden">
+              <div class="preview-box">
+                <div class="preview-label" data-i18n="livePreviewTitle">Live Ad Preview</div>
+                <div id="preview-media-wrap" class="preview-media"></div>
+                <div id="preview-text" class="preview-text"></div>
+                <div id="preview-footer" class="preview-footer">Powered by Telega.ads</div>
+                <div id="preview-button-wrap" class="preview-btn-wrap"></div>
+              </div>
+
+              <label class="field">
+                <span data-i18n="labelScheduleMode">Publishing Mode</span>
+                <select id="campaign-schedule-mode">
+                  <option value="now" data-i18n="publishNow">Publish Now</option>
+                  <option value="scheduled" data-i18n="publishScheduled">Schedule for Peak Time</option>
+                </select>
+              </label>
+
+              <label id="schedule-datetime-wrap" class="field hidden">
+                <span data-i18n="labelScheduleDate">Schedule Date & Time</span>
+                <input id="campaign-schedule-at" type="datetime-local" />
+              </label>
+
+              <div class="action-bar">
+                <button type="button" id="btn-wizard-save-draft" class="btn btn-secondary" data-i18n="btnSaveDraft">
+                  Save as Draft
+                </button>
+                <button type="submit" id="btn-submit-campaign" class="btn btn-primary" data-i18n="btnLaunchCampaign">
+                  Launch Campaign
+                </button>
+              </div>
+
+              <button type="button" class="btn btn-ghost full-width prev-step-btn" data-prev="3" data-i18n="btnPrev">
+                Previous
+              </button>
+            </div>
+          </form>
         </div>
 
         <!-- لوحة إنشاء حملة إعلانية جديدة -->
@@ -331,11 +594,22 @@
         </div>
       </section>
 
-      <!-- Section 5: Wallet (المحفظة + السجل الكامل) -->
+      <!-- Section 5: Wallet (المحفظة - Old & New Merged) -->
       <section id="section-wallet" class="view-section">
         <div class="section-header">
           <h2 data-i18n="walletTitle">Wallet</h2>
           <button id="refreshWalletBtn" class="secondary-btn btn-sm" type="button" data-i18n="refreshNow">Refresh</button>
+        </div>
+
+        <div class="wallet-grid mb-12">
+          <div class="card wallet-card">
+            <span class="muted-label" data-i18n="advertiserWallet">Advertiser Wallet</span>
+            <strong id="advertiser-balance" class="balance-value">$0.00</strong>
+          </div>
+          <div class="card wallet-card">
+            <span class="muted-label" data-i18n="publisherWallet">Publisher Wallet</span>
+            <strong id="publisher-balance" class="balance-value">$0.00</strong>
+          </div>
         </div>
 
         <!-- عرض لحظي للأرصدة -->
@@ -393,6 +667,12 @@
               </div>
               <button type="submit" class="primary-btn full-width" data-i18n="submitDeposit">Submit Deposit for Review</button>
             </form>
+
+            <form id="form-deposit" class="form-stack mt-8">
+              <input id="deposit-amount" type="number" min="1" step="0.01" required placeholder="Amount (USDT)" />
+              <input id="deposit-txhash" type="text" placeholder="BEP20 TxHash (optional)" />
+              <button type="submit" class="btn btn-primary" data-i18n="btnDeposit">Confirm Deposit</button>
+            </form>
           </div>
 
           <!-- السحب -->
@@ -425,6 +705,12 @@
               </div>
               <button type="submit" class="primary-btn full-width" data-i18n="submitWithdraw">Confirm Withdrawal</button>
             </form>
+
+            <form id="form-withdraw" class="form-stack mt-8">
+              <input id="withdraw-amount" type="number" min="1" step="0.01" required placeholder="Amount (USDT)" />
+              <input id="withdraw-address" type="text" required placeholder="TRC20 Wallet Address" />
+              <button type="submit" class="btn btn-secondary" data-i18n="btnWithdraw">Request Withdrawal</button>
+            </form>
           </div>
         </div>
 
@@ -434,10 +720,12 @@
           <div id="withdrawalTrackerContainer" class="tracker-list"></div>
         </div>
 
-        <!-- سجل آخر 10 معاملات مالية -->
+        <!-- سجل آخر 10 معاملات مالية + سجل الحركات المالية -->
         <div class="card glass-panel">
           <h3 data-i18n="recentTxTitle">Recent Transactions (Last 10)</h3>
           <div id="recentTransactionsList" class="tx-list"></div>
+          <h3 class="mt-8" data-i18n="transactionsTitle">Transaction History</h3>
+          <div id="transactions-list" class="stack-list"></div>
         </div>
 
         <!-- سجل الإيداعات والسحوبات الكامل -->
@@ -478,7 +766,7 @@
         </div>
       </section>
 
-      <!-- Section 6: Admin Only (قسم الإدارة - مخفي تماماً عن الجميع إلا المالك) -->
+      <!-- Section 6: Admin Only (قسم الإدارة - Old & New Merged) -->
       <section id="section-admin" class="view-section hidden-admin">
         <div class="section-header">
           <h2 data-i18n="nav_admin">Admin Control</h2>
@@ -516,6 +804,11 @@
             <span class="btn-label" data-i18n="admin_backup">Database Backup</span>
             <span class="btn-arrow">›</span>
           </button>
+        </div>
+
+        <div class="card glass-panel">
+          <h3 data-i18n="adminPendingTitle">Channels Pending Approval or Rejection (Under 1000 Subscribers)</h3>
+          <div id="admin-pending-list" class="stack-list"></div>
         </div>
 
         <div id="admin-dynamic-workspace" class="collapsible-panel hidden glass-panel"></div>
@@ -656,7 +949,7 @@
     <div class="modal-sheet glass-panel">
       <div class="modal-header">
         <h3 data-i18n="notificationsTitle">Notifications</h3>
-        <button id="btn-close-notifications" class="close-btn" type="button">✕</button>
+        <button id="btn-close-notifications-modal" class="close-btn" type="button">✕</button>
       </div>
       <div id="notifications-list" class="modal-body cards-stack"></div>
     </div>
@@ -664,6 +957,7 @@
 
   <!-- Toast Notification -->
   <div id="toast-container" class="toast-container"></div>
+  <div id="toast-box" class="toast hidden"></div>
 
   <script type="module" src="/js/app.js"></script>
 </body>
