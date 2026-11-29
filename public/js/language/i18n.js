@@ -58,6 +58,14 @@ function resolveDir(langCode, dict) {
   return langCode === "ar" ? "rtl" : "ltr";
 }
 
+function lookupKey(dict, key) {
+  if (!dict || !key) return undefined;
+  if (Object.prototype.hasOwnProperty.call(dict, key)) {
+    return dict[key];
+  }
+  return key.split(".").reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : undefined), dict);
+}
+
 export function detectSmartLanguage(tgUserLangCode) {
   const saved = readSavedLang();
   if (saved) {
@@ -114,7 +122,7 @@ export function getLang() {
 export function t(key) {
   const activeDict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
   const fallbackDict = dictionaries[FALLBACK_LANG];
-  return activeDict[key] ?? fallbackDict[key] ?? key;
+  return lookupKey(activeDict, key) ?? lookupKey(fallbackDict, key) ?? key;
 }
 
 export function applyTranslations() {
@@ -142,8 +150,15 @@ export function applyTranslations() {
     }
   });
 
+  const toggleLabel = currentLang === "ar" ? "EN" : "AR";
+
   const langBtn = document.getElementById("langToggleBtn");
   if (langBtn) {
-    langBtn.textContent = currentLang === "ar" ? "EN" : "AR";
+    langBtn.textContent = toggleLabel;
+  }
+
+  const altLangBtn = document.getElementById("btn-toggle-lang");
+  if (altLangBtn) {
+    altLangBtn.textContent = toggleLabel;
   }
 }
