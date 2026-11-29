@@ -1,42 +1,16 @@
-import {
-  detectSmartLanguage,
-  setLanguage,
-  setLang,
-  getLang,
-  applyTranslations,
-  ALL_19_LANGUAGES
-} from "./language/i18n.js";
-import { ApiService, fetchMeta, syncUser, fetchNotifications } from "./modules/api.js";
+import { detectSmartLanguage, setLanguage, ALL_19_LANGUAGES, getLang } from "./language/i18n.js";
+import { ApiService } from "./modules/api.js";
 import {
   initNavigation,
   openFaqModal,
   openLanguageModal,
   openSupportModal,
-  updateActiveNavPill,
-  switchMainTab,
-  togglePanelVisibility,
-  renderNotifications
+  updateActiveNavPill
 } from "./modules/ui.js";
-import {
-  populateChannelSelects,
-  renderBotPermissionsGuide,
-  loadAndRenderMyChannels,
-  initChannelsModule
-} from "./modules/channels.js";
-import {
-  populateCampaignTargetSelects,
-  setFavoriteChannelsList,
-  loadAndRenderCampaigns,
-  initCampaignsModule
-} from "./modules/campaigns.js";
-import {
-  loadAndRenderWallet,
-  initWalletAndReferralModule
-} from "./modules/wallet.js";
-import {
-  loadAndRenderAdminPending,
-  initAdminModule
-} from "./modules/admin.js";
+import { initChannelsModule } from "./modules/channels.js";
+import { initCampaignsModule } from "./modules/campaigns.js";
+import { initWalletAndReferralModule } from "./modules/wallet.js";
+import { initAdminModule } from "./modules/admin.js";
 
 async function safeImport(path) {
   try {
@@ -100,19 +74,19 @@ function populateSelectOptions() {
 
   const activeLang = typeof getLang === "function" ? getLang() : "en";
 
-  if (langSwitcher) {
+  if (langSwitcher && Array.isArray(ALL_19_LANGUAGES)) {
     langSwitcher.innerHTML = ALL_19_LANGUAGES.map(
       (l) => `<option value="${l.code}" ${l.code === activeLang ? "selected" : ""}>${l.label}</option>`
     ).join("");
   }
 
-  if (chLang) {
+  if (chLang && Array.isArray(ALL_19_LANGUAGES)) {
     chLang.innerHTML = ALL_19_LANGUAGES.map(
       (l) => `<option value="${l.code}">${l.label}</option>`
     ).join("");
   }
 
-  if (targetLang) {
+  if (targetLang && Array.isArray(ALL_19_LANGUAGES)) {
     targetLang.innerHTML =
       `<option value="all">الكل / All</option>` +
       ALL_19_LANGUAGES.map((l) => `<option value="${l.code}">${l.label}</option>`).join("");
@@ -127,17 +101,23 @@ function populateSelectOptions() {
   }
 
   if (Array.isArray(meta?.languages) && Array.isArray(meta?.categories)) {
-    populateChannelSelects(meta.languages, meta.categories);
-    populateCampaignTargetSelects(meta.languages, meta.categories);
+    if (chLang && meta.languages.length) {
+      chLang.innerHTML = meta.languages.map((l) => `<option value="${l}">${l}</option>`).join("");
+    }
+    if (targetLang && meta.languages.length) {
+      targetLang.innerHTML =
+        `<option value="all">الكل / All</option>` +
+        meta.languages.map((l) => `<option value="${l}">${l}</option>`).join("");
+    }
   }
 }
 
 async function renderReferralSection(userId, optionalHelpers) {
   if (!userId) return;
 
-  const { fetchReferrals } = optionalHelpers.apiMod;
-  const { formatUsd, formatDate } = optionalHelpers.uiMod;
-  const { t } = optionalHelpers.i18nMod;
+  const { fetchReferrals } = optionalHelpers.apiMod || {};
+  const { formatUsd, formatDate } = optionalHelpers.uiMod || {};
+  const { t } = optionalHelpers.i18nMod || {};
 
   if (typeof fetchReferrals !== "function") return;
 
@@ -189,12 +169,20 @@ async function renderReferralSection(userId, optionalHelpers) {
   }
 }
 
-async function refreshNotificationsSafe(telegramId, uiMod) {
-  if (!telegramId) return;
+async function refreshNotificationsSafe(userId, apiMod, uiMod) {
+  if (!userId) return;
   try {
-    const data = await fetchNotifications(telegramId);
-    const items = data?.notifications || [];
-    renderNotifications(items);
+    let items = [];
+    if (typeof apiMod?.fetchNotifications === "function") {
+      const data = await apiMod.fetchNotifications(userId);
+      items = Array.isArray(data?.notifications) ? data.notifications : [];
+    } else if (typeof apiMod?.api?.getNotifications === "function") {
+      const data = await apiMod.api.getNotifications(userId);
+      items = Array.isArray(data?.notifications) ? data.notifications : [];
+    }
+    if (typeof uiMod?.renderNotifications === "function") {
+      uiMod.renderNotifications(items);
+    }
     if (typeof uiMod?.renderNotificationsModal === "function") {
       uiMod.renderNotificationsModal(items);
     }
@@ -240,9 +228,9 @@ export async function bootstrapApp() {
   // 2. Smart Language Detection & Translations
   const detectedLang = detectSmartLanguage(tgUser.language_code);
   setLanguage(detectedLang);
-  if (typeof applyTranslations === "function") {
+  if (typeof i18nMod.applyTranslations === "function") {
     try {
-      applyTranslations();
+      i18nMod.applyTranslations();
     } catch {
       // تجاهل أخطاء الترجمة الأولية
     }
@@ -275,25 +263,30 @@ export async function bootstrapApp() {
   if (uidInput) uidInput.value = currentUserId;
 
   // 4. Sync with Backend & Verify Owner Privilege
-  const apiClient = new ApiService(tg?.initData || "", { userId: currentUserId });
+  const apiClient = new ApiService(tg?.initData || "");
+  if (typeof apiClient.setUserId === "function") {
+    apiClient.setUserId(currentUserId);
+  }
   let isOwner = false;
   let officialChannelUrl = "https://t.me/TelegaAdsOfficial";
-  let botUsername = "adTelega_bot";
+  let botUsername = "TelegaAdsBot";
 
-  try {
-    const meta = await fetchMeta();
-    window.__TELEGA_META__ = meta;
-    if (meta?.botUsername) botUsername = meta.botUsername;
-    populateSelectOptions();
-    renderBotPermissionsGuide(botUsername);
-  } catch {
-    if (typeof apiMod.api?.getMeta === "function") {
-      try {
-        window.__TELEGA_META__ = await apiMod.api.getMeta();
-        populateSelectOptions();
-      } catch {
-        // عدم إيقاف التطبيق إذا لم يكن getMeta متاحاً
+  if (typeof apiMod.fetchMeta === "function") {
+    try {
+      window.__TELEGA_META__ = await apiMod.fetchMeta();
+      if (window.__TELEGA_META__?.botUsername) {
+        botUsername = window.__TELEGA_META__.botUsername;
       }
+      populateSelectOptions();
+    } catch {
+      // عدم إيقاف التطبيق عند فشل جلب الميتا
+    }
+  } else if (typeof apiMod.api?.getMeta === "function") {
+    try {
+      window.__TELEGA_META__ = await apiMod.api.getMeta();
+      populateSelectOptions();
+    } catch {
+      // عدم إيقاف التطبيق إذا لم يكن getMeta متاحاً
     }
   }
 
@@ -311,22 +304,19 @@ export async function bootstrapApp() {
     isOwner = false;
   }
 
-  try {
-    const userSyncRes = await syncUser({
-      telegramId: currentUserId,
-      username: secretUsername,
-      firstName: tgUser.first_name || fullName
-    });
-    const userDoc = userSyncRes?.user || {};
-    if (Array.isArray(userDoc.favoriteChannels)) {
-      setFavoriteChannelsList(userDoc.favoriteChannels);
+  if (typeof apiMod.syncUser === "function") {
+    try {
+      const userSyncRes = await apiMod.syncUser({
+        telegramId: currentUserId,
+        username: secretUsername,
+        firstName: tgUser.first_name || fullName
+      });
+      if (userSyncRes?.user?.role === "admin") {
+        isOwner = true;
+      }
+    } catch {
+      // تجاهل أخطاء المزامنة الإضافية
     }
-    if (userDoc.role === "admin") {
-      isOwner = true;
-      document.getElementById("nav-tab-admin")?.classList.remove("hidden");
-    }
-  } catch {
-    // عدم إيقاف التطبيق عند عدم توفر syncUser الجديد
   }
 
   if (!isOwner && typeof apiMod.api?.getAdminHealth === "function") {
@@ -350,7 +340,6 @@ export async function bootstrapApp() {
     if (typeof walletMod.refreshWallet === "function") {
       await walletMod.refreshWallet(currentUserId, incomingRef);
     }
-    await loadAndRenderWallet(currentUserId).catch(() => {});
     await renderReferralSection(currentUserId, optionalHelpers);
   };
 
@@ -359,32 +348,21 @@ export async function bootstrapApp() {
     api: apiClient,
     userId: currentUserId,
     isOwner,
+    botUsername,
     user: { favoriteChannels: [] }
   };
 
-  initAdminModule(modCtx, isOwner, { onWalletRefresh: refreshWalletAndReferrals });
+  initAdminModule(modCtx, isOwner);
   const channelsCtrl = initChannelsModule(modCtx);
   const campaignsCtrl = initCampaignsModule(modCtx);
   initWalletAndReferralModule(
     secretTelegramId || secretUsername || currentUserId,
-    botUsername,
-    incomingRef
+    botUsername
   );
-
-  await Promise.all([
-    loadAndRenderMyChannels(currentUserId).catch(() => {}),
-    loadAndRenderCampaigns(currentUserId).catch(() => {}),
-    loadAndRenderWallet(currentUserId).catch(() => {}),
-    refreshNotificationsSafe(currentUserId, uiMod)
-  ]);
-
-  if (isOwner) {
-    await loadAndRenderAdminPending(currentUserId).catch(() => {});
-  }
 
   if (typeof walletMod.bindWalletEvents === "function") {
     try {
-      walletMod.bindWalletEvents(getUserId, refreshWalletAndReferrals, botUsername);
+      walletMod.bindWalletEvents(getUserId, refreshWalletAndReferrals);
     } catch {
       // تجاهل أخطاء الربط الاختيارية
     }
@@ -404,25 +382,17 @@ export async function bootstrapApp() {
   }
 
   initNavigation((sectionId) => {
-    if (sectionId === "section-channels") {
-      channelsCtrl?.loadChannels?.();
-      loadAndRenderMyChannels(currentUserId).catch(() => {});
-    }
-    if (sectionId === "section-campaigns") {
-      campaignsCtrl?.loadCampaigns?.();
-      loadAndRenderCampaigns(currentUserId).catch(() => {});
-    }
+    if (sectionId === "section-channels") channelsCtrl?.loadChannels?.();
+    if (sectionId === "section-campaigns") campaignsCtrl?.loadCampaigns?.();
     if (sectionId === "section-wallet" || sectionId === "section-referral" || sectionId === "section-referrals") {
-      loadAndRenderWallet(currentUserId).catch(() => {});
       renderReferralSection(currentUserId, optionalHelpers).catch(() => {});
-    }
-    if (sectionId === "section-admin" && isOwner) {
-      loadAndRenderAdminPending(currentUserId).catch(() => {});
     }
   });
 
   if (typeof uiMod.activateSection === "function") {
     document.querySelectorAll(".nav-btn").forEach((btn) => {
+      if (btn.dataset.sectionBound) return;
+      btn.dataset.sectionBound = "true";
       btn.addEventListener("click", () => {
         const target = btn.getAttribute("data-section") || btn.getAttribute("data-target");
         if (target) {
@@ -431,18 +401,6 @@ export async function bootstrapApp() {
       });
     });
   }
-
-  document.querySelectorAll(".main-nav .nav-tab").forEach((tabBtn) => {
-    tabBtn.addEventListener("click", async () => {
-      const tab = tabBtn.dataset.tab;
-      if (!tab) return;
-      switchMainTab(tab);
-      if (tab === "channels") await loadAndRenderMyChannels(currentUserId).catch(() => {});
-      if (tab === "campaigns") await loadAndRenderCampaigns(currentUserId).catch(() => {});
-      if (tab === "wallet") await loadAndRenderWallet(currentUserId).catch(() => {});
-      if (tab === "admin") await loadAndRenderAdminPending(currentUserId).catch(() => {});
-    });
-  });
 
   // 6. Account, Notifications & Referral Interactive Controls
   const triggerLanguageModal = () =>
@@ -457,16 +415,6 @@ export async function bootstrapApp() {
   document
     .querySelector('[data-action="open-language"]')
     ?.addEventListener("click", triggerLanguageModal);
-
-  document.getElementById("btn-toggle-lang")?.addEventListener("click", () => {
-    const nextLang = (typeof getLang === "function" ? getLang() : "en") === "ar" ? "en" : "ar";
-    if (typeof setLang === "function") {
-      setLang(nextLang);
-    } else {
-      setLanguage(nextLang);
-    }
-    populateSelectOptions();
-  });
 
   document.getElementById("lang-switcher")?.addEventListener("change", (e) => {
     setLanguage(e.target.value);
@@ -499,7 +447,9 @@ export async function bootstrapApp() {
       if (!nextUid) return;
       currentUserId = nextUid;
       modCtx.userId = currentUserId;
-      apiClient.setUserId(currentUserId);
+      if (typeof apiClient.setUserId === "function") {
+        apiClient.setUserId(currentUserId);
+      }
       try {
         localStorage.setItem("telega_ads_uid", currentUserId);
       } catch {
@@ -510,6 +460,7 @@ export async function bootstrapApp() {
           await apiMod.initUser(currentUserId, { referredBy: incomingRef });
         }
         await refreshWalletAndReferrals();
+        await refreshNotificationsSafe(currentUserId, apiMod, uiMod);
         if (showAlert) {
           showAlert(`تم التبديل إلى الحساب: ${currentUserId}`, "success");
         }
@@ -558,26 +509,23 @@ export async function bootstrapApp() {
     }
   });
 
-  if (typeof apiMod.api?.getNotifications === "function" && typeof uiMod.renderNotificationsModal === "function") {
-    try {
-      const { notifications } = await apiMod.api.getNotifications(currentUserId);
-      uiMod.renderNotificationsModal(notifications || []);
-    } catch {
-      // عدم إيقاف التطبيق عند فشل جلب الإشعارات
-    }
-  }
+  await refreshNotificationsSafe(currentUserId, apiMod, uiMod);
 
   document.getElementById("btn-toggle-notifications")?.addEventListener("click", async () => {
-    togglePanelVisibility("notifications-drawer");
-    await refreshNotificationsSafe(currentUserId, uiMod);
+    if (typeof uiMod.togglePanelVisibility === "function") {
+      uiMod.togglePanelVisibility("notifications-drawer");
+    }
+    await refreshNotificationsSafe(currentUserId, apiMod, uiMod);
   });
 
   document.getElementById("btn-close-notifications-drawer")?.addEventListener("click", () => {
-    togglePanelVisibility("notifications-drawer", false);
+    if (typeof uiMod.togglePanelVisibility === "function") {
+      uiMod.togglePanelVisibility("notifications-drawer", false);
+    }
   });
 
   document.getElementById("btn-notifications")?.addEventListener("click", async () => {
-    await refreshNotificationsSafe(currentUserId, uiMod);
+    await refreshNotificationsSafe(currentUserId, apiMod, uiMod);
     document.getElementById("notifications-modal")?.classList.remove("hidden");
   });
 
@@ -587,7 +535,9 @@ export async function bootstrapApp() {
 
   document.getElementById("btn-close-notifications")?.addEventListener("click", () => {
     document.getElementById("notifications-modal")?.classList.add("hidden");
-    togglePanelVisibility("notifications-drawer", false);
+    if (typeof uiMod.togglePanelVisibility === "function") {
+      uiMod.togglePanelVisibility("notifications-drawer", false);
+    }
   });
 
   // تحميل بيانات الإحالة الأولية بأمان دون تعطيل الواجهة
