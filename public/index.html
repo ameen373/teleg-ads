@@ -149,7 +149,7 @@
 
             <div class="form-group">
               <label for="channel-cpm-price" data-i18n="channelPriceLabel">CPM Price per 1000 views ($1 - $3)</label>
-              <input id="channel-cpm-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="1" />
+              <input type="number" id="channel-cpm-price" class="modern-input" min="1" max="3" step="0.5" value="1" />
             </div>
 
             <div class="form-group">
@@ -190,7 +190,7 @@
         </div>
       </section>
 
-      <!-- Section 3: Promotion (الترويج) -->
+      <!-- Section 3: Promotion (الترويج - قسم المعلن) -->
       <section id="section-campaigns" class="view-section">
         <div class="section-header">
           <h2 data-i18n="nav_promotion">Promotion</h2>
@@ -198,7 +198,7 @@
             <button id="btn-open-create-campaign" class="primary-btn pulse-btn" type="button" data-action="toggle-create-campaign" data-i18n="btn_new_ad">
               + New Ad
             </button>
-            <button id="btn-open-my-campaigns" class="secondary-btn" type="button" data-i18n="myCampaignsBtn">
+            <button id="btn-open-my-campaigns" class="secondary-btn active" type="button" data-i18n="myCampaignsBtn">
               📊 My Campaigns
             </button>
             <button id="btn-open-verified-channels" class="secondary-btn" type="button" data-i18n="verifiedChannelsBtn">
@@ -210,7 +210,7 @@
           </div>
         </div>
 
-        <!-- لوحة إنشاء حملة إعلانية جديدة (مدمجة بخطوات منظمة) -->
+        <!-- معالج إنشاء حملة إعلانية جديدة من 3 خطوات -->
         <div id="create-campaign-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
             <h3 class="card-title" data-i18n="createCampaignTitle">Create New Ad Campaign</h3>
@@ -219,120 +219,179 @@
 
           <input type="hidden" id="campaign-editing-id" value="" />
 
+          <!-- شريط التنقل بين الخطوات الثلاث -->
           <div class="wizard-steps row-gap mb-12">
-            <button type="button" class="step-chip chip-btn active" data-step="1" data-i18n="stepContent">1. Content</button>
-            <button type="button" class="step-chip chip-btn" data-step="2" data-i18n="stepTargeting">2. Targeting</button>
-            <button type="button" class="step-chip chip-btn" data-step="3" data-i18n="stepButtons">3. Buttons</button>
-            <button type="button" class="step-chip chip-btn" data-step="4" data-i18n="stepPreviewSchedule">4. Preview & Launch</button>
-          </div>
-
-          <div class="form-group">
-            <label for="ad-title-input" data-i18n="campaignTitleLabel">Campaign Title</label>
-            <input type="text" id="ad-title-input" class="modern-input" data-i18n-placeholder="placeholder_ad_title" placeholder="Campaign Title" />
-          </div>
-
-          <div class="form-group">
-            <label for="ad-content-input" data-i18n="campaignTextLabel">Ad Message Text</label>
-            <textarea id="ad-content-input" class="modern-input" rows="4" data-i18n-placeholder="placeholder_ad_text" placeholder="Ad message text..."></textarea>
-          </div>
-
-          <div class="form-group">
-            <label for="campaign-media-file" data-i18n="campaignMediaLabel">Upload Image or Video</label>
-            <input id="campaign-media-file" type="file" accept="image/*,video/*" class="modern-input" />
-            <div id="campaign-media-status" class="hint-text"></div>
-          </div>
-
-          <div class="form-group">
-            <label for="ad-budget-input" data-i18n="campaignBudgetLabel">Campaign Budget (USDT)</label>
-            <input type="number" id="ad-budget-input" class="modern-input" min="1" step="0.01" data-i18n-placeholder="placeholder_budget" placeholder="Budget (USDT)" />
-          </div>
-
-          <div id="open-targeting-banner" class="info-banner hidden" data-i18n="openTargetingNotice">
-            🌍 Open Targeting is active automatically because budget is greater than $1000.
-          </div>
-
-          <div class="form-group">
-            <label class="checkbox-row">
-              <input id="campaign-open-targeting" type="checkbox" />
-              <span data-i18n="openTargetingLabel">🌍 Open Targeting (Broadcast to all channels if budget &gt; $1000)</span>
-            </label>
-          </div>
-
-          <div id="standard-targeting-box">
-            <div class="two-col-grid">
-              <div class="form-group">
-                <label for="target-min-price" data-i18n="minPriceLabel">Min CPM ($)</label>
-                <input id="target-min-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="1" />
-              </div>
-              <div class="form-group">
-                <label for="target-max-price" data-i18n="maxPriceLabel">Max CPM ($)</label>
-                <input id="target-max-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="3" />
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label for="target-language" data-i18n="targetLanguageLabel">Target Language</label>
-              <select id="target-language" class="modern-input"></select>
-            </div>
-
-            <div class="form-group">
-              <label for="target-category" data-i18n="targetCategoryLabel">Target Category</label>
-              <select id="target-category" class="modern-input"></select>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label for="campaign-btn-preset" data-i18n="interactiveButtonLabel">Interactive Button</label>
-            <select id="campaign-btn-preset" class="modern-input">
-              <option value="Open">Open</option>
-              <option value="View Offer">View Offer</option>
-              <option value="Join Channel">Join Channel</option>
-              <option value="custom" data-i18n="customButtonOption">Custom Button Text</option>
-            </select>
-            <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" placeholder="Custom button label" />
-            <input id="campaign-btn-url" type="url" class="modern-input mt-8" placeholder="https://..." />
-          </div>
-
-          <div class="form-group">
-            <label for="campaign-schedule" data-i18n="scheduleLabel">Schedule</label>
-            <select id="campaign-schedule" class="modern-input">
-              <option value="immediate" data-i18n="publishImmediate">Publish Immediately</option>
-              <option value="peak_hours" data-i18n="publishPeakHours">Schedule for Peak Hours</option>
-              <option value="custom_date" data-i18n="publishCustomDate">Custom Date & Time</option>
-            </select>
-            <input id="campaign-schedule-at" type="datetime-local" class="modern-input mt-8 hidden" />
-          </div>
-
-          <!-- معاينة حية للإعلان -->
-          <div class="form-group">
-            <label data-i18n="livePreviewLabel">Live Ad Preview</label>
-            <div id="campaign-live-preview" class="ad-preview-box"></div>
-          </div>
-
-          <div class="action-grid">
-            <button id="submit-campaign-btn" class="primary-btn full-width" type="button" data-i18n="btn_launch_ad">
-              Launch Campaign
+            <button type="button" class="step-chip chip-btn campaign-step-tab active" data-campaign-step="1">
+              1. محتوى الإعلان
             </button>
-            <button id="btn-save-draft" class="secondary-btn full-width" type="button" data-i18n="saveDraftBtn">
-              Save as Draft
+            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="2">
+              2. الميزانية والاستهداف
+            </button>
+            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="3">
+              3. الجدولة والإطلاق
+            </button>
+          </div>
+
+          <!-- ==================== الخطوة 1: محتوى الإعلان والزر التفاعلي ==================== -->
+          <div id="campaign-step-1" class="campaign-step-box">
+            <div class="form-group">
+              <label for="ad-title-input" data-i18n="campaignTitleLabel">Campaign Title</label>
+              <input type="text" id="ad-title-input" class="modern-input" maxlength="100" data-i18n-placeholder="placeholder_ad_title" placeholder="مثال: عرض إطلاق المتجر الجديد" />
+            </div>
+
+            <div class="form-group">
+              <label for="ad-content-input" data-i18n="campaignTextLabel">Ad Message Text</label>
+              <textarea id="ad-content-input" class="modern-input" rows="4" maxlength="1000" data-i18n-placeholder="placeholder_ad_text" placeholder="اكتب نص الرسالة الإعلانية التي ستظهر في القنوات..."></textarea>
+            </div>
+
+            <div class="form-group">
+              <label for="campaign-media-file" data-i18n="campaignMediaLabel">Upload Image or Video (Optional)</label>
+              <input id="campaign-media-file" type="file" accept="image/*,video/*" class="modern-input" />
+              <div id="campaign-media-status" class="hint-text mt-8"></div>
+            </div>
+
+            <div class="form-group">
+              <label for="campaign-btn-preset" data-i18n="interactiveButtonLabel">Interactive Button</label>
+              <select id="campaign-btn-preset" class="modern-input">
+                <option value="Open">Open</option>
+                <option value="View Offer">View Offer</option>
+                <option value="Join Channel">Join Channel</option>
+                <option value="custom" data-i18n="customButtonOption">Custom Button Text</option>
+              </select>
+              <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" placeholder="نص الزر المخصص..." />
+              <input id="campaign-btn-url" type="url" class="modern-input mt-8" placeholder="رابط الزر https://t.me/... أو https://..." />
+            </div>
+
+            <button id="btn-camp-step1-next" class="primary-btn full-width" type="button">
+              التالي: الميزانية والاستهداف ←
+            </button>
+          </div>
+
+          <!-- ==================== الخطوة 2: الميزانية والاستهداف ==================== -->
+          <div id="campaign-step-2" class="campaign-step-box hidden">
+            <div class="item-card mb-12" style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="hint-text">رصيد المعلن المتاح في المحفظة:</span>
+              <strong id="campaign-wallet-balance-display" class="highlight-success">$0.00 USDT</strong>
+            </div>
+
+            <div class="form-group">
+              <label for="ad-budget-input" data-i18n="campaignBudgetLabel">Campaign Budget (USDT)</label>
+              <input type="number" id="ad-budget-input" class="modern-input" min="1" step="0.01" data-i18n-placeholder="placeholder_budget" placeholder="10.00" />
+              <p id="campaign-budget-warning" class="hint-text hidden" style="color:#ef4444;margin-top:6px;">
+                ⚠️ الميزانية المدخلة أكبر من رصيدك المتاح حالياً. يمكنك الحفظ كمسودة أو شحن المحفظة.
+              </p>
+            </div>
+
+            <div id="open-targeting-banner" class="info-banner hidden" data-i18n="openTargetingNotice">
+              🌍 الاستهداف المفتوح مفعّل تلقائياً لأن الميزانية أكبر من $1000.
+            </div>
+
+            <div class="form-group">
+              <label class="checkbox-row">
+                <input id="campaign-open-targeting" type="checkbox" />
+                <span data-i18n="openTargetingLabel">🌍 استهداف مفتوح (النشر في جميع القنوات عند ميزانية أكبر من $1000)</span>
+              </label>
+            </div>
+
+            <div id="standard-targeting-box">
+              <div class="two-col-grid">
+                <div class="form-group">
+                  <label for="target-min-price" data-i18n="minPriceLabel">Min CPM ($)</label>
+                  <input id="target-min-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="1" />
+                </div>
+                <div class="form-group">
+                  <label for="target-max-price" data-i18n="maxPriceLabel">Max CPM ($)</label>
+                  <input id="target-max-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="3" />
+                </div>
+              </div>
+
+              <div class="two-col-grid">
+                <div class="form-group">
+                  <label for="target-language" data-i18n="targetLanguageLabel">Target Language</label>
+                  <select id="target-language" class="modern-input"></select>
+                </div>
+                <div class="form-group">
+                  <label for="target-category" data-i18n="targetCategoryLabel">Target Category</label>
+                  <select id="target-category" class="modern-input"></select>
+                </div>
+              </div>
+
+              <!-- اختيار قنوات محددة اختيارياً -->
+              <div class="form-group">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <label style="margin:0;">تحديد قنوات معينة (اختياري)</label>
+                  <span id="selected-channels-count-badge" class="pill">الكل حسب الفلتر</span>
+                </div>
+                <div id="wizard-selectable-channels" class="cards-stack" style="max-height:170px;overflow-y:auto;"></div>
+              </div>
+            </div>
+
+            <div class="row-gap">
+              <button id="btn-camp-step2-back" class="secondary-btn" type="button">→ السابق</button>
+              <button id="btn-camp-step2-next" class="primary-btn full-width" type="button">
+                التالي: الجدولة والمعاينة ←
+              </button>
+            </div>
+          </div>
+
+          <!-- ==================== الخطوة 3: الجدولة والمعاينة والإطلاق ==================== -->
+          <div id="campaign-step-3" class="campaign-step-box hidden">
+            <div class="form-group">
+              <label for="campaign-schedule" data-i18n="scheduleLabel">Schedule</label>
+              <select id="campaign-schedule" class="modern-input">
+                <option value="immediate" data-i18n="publishImmediate">نشر فوري</option>
+                <option value="peak_hours" data-i18n="publishPeakHours">جدولة في أوقات الذروة</option>
+                <option value="custom_date" data-i18n="publishCustomDate">تحديد تاريخ ووقت مخصص</option>
+              </select>
+              <input id="campaign-schedule-at" type="datetime-local" class="modern-input mt-8 hidden" />
+            </div>
+
+            <!-- ملخص الحملة قبل الإطلاق -->
+            <div id="campaign-step3-summary" class="item-card mb-12"></div>
+
+            <!-- معاينة حية للإعلان -->
+            <div class="form-group">
+              <label data-i18n="livePreviewLabel">Live Ad Preview</label>
+              <div id="campaign-live-preview" class="ad-preview-box"></div>
+            </div>
+
+            <div class="action-grid">
+              <button id="submit-campaign-btn" class="primary-btn full-width" type="button" data-i18n="btn_launch_ad">
+                🚀 إطلاق الحملة الآن
+              </button>
+              <button id="btn-save-draft" class="secondary-btn full-width" type="button" data-i18n="saveDraftBtn">
+                حفظ كمسودة
+              </button>
+            </div>
+
+            <button id="btn-camp-step3-back" class="secondary-btn full-width mt-8" type="button">
+              → العودة لتعديل الميزانية والاستهداف
             </button>
           </div>
         </div>
 
-        <!-- قائمة الحملات الإعلانية -->
+        <!-- لوحة حملاتي الإعلانية (منظمة وموحدة) -->
         <div id="my-campaigns-panel" class="collapsible-panel">
-          <div id="campaigns-list" class="cards-container"></div>
+          <div class="row-gap mb-12" style="overflow-x:auto;">
+            <button type="button" class="chip-btn campaign-status-filter active" data-camp-filter="all">الكل</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="active">نشطة</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="scheduled">مجدولة</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="paused">متوقفة</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="draft">مسودات</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="ended">منتهية</button>
+          </div>
           <div id="my-campaigns-list" class="cards-stack stack-list"></div>
+          <div id="campaigns-list" class="cards-container hidden"></div>
         </div>
 
         <!-- القنوات المعتمدة للمعلنين -->
         <div id="verified-channels-panel" class="collapsible-panel hidden glass-panel">
           <div class="form-group">
-            <input id="search-verified-channels" type="search" class="modern-input" data-i18n-placeholder="searchChannelPlaceholder" placeholder="Search channel by name..." />
+            <input id="search-verified-channels" type="search" class="modern-input" data-i18n-placeholder="searchChannelPlaceholder" placeholder="ابحث عن قناة بالاسم أو المعرف..." />
           </div>
           <div class="row-gap mb-12">
-            <button id="btn-filter-all-channels" class="chip-btn active" type="button">All</button>
-            <button id="btn-filter-fav-channels" class="chip-btn" type="button">⭐ Favorites</button>
+            <button id="btn-filter-all-channels" class="chip-btn active" type="button">الكل</button>
+            <button id="btn-filter-fav-channels" class="chip-btn" type="button">⭐ المفضلة</button>
           </div>
           <div id="verified-channels-list" class="cards-stack stack-list"></div>
         </div>
@@ -672,7 +731,7 @@
           <div class="nav-icon-wrap">
             <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l-.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
             <span id="badge-admin" class="nav-badge hidden">0</span>
           </div>
