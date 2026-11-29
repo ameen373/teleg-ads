@@ -269,7 +269,9 @@ async function ensureUserDoc(uid, extra = {}) {
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(userRef);
     if (!snap.exists) {
-      let referredBy = extra.referredBy ? String(extra.referredBy).trim() : null;
+      let referredBy = extra.referredBy
+        ? String(extra.referredBy).trim().replace(/^ref_/i, "")
+        : null;
       if (referredBy === safeUid) {
         referredBy = null;
       }
@@ -296,12 +298,12 @@ async function ensureUserDoc(uid, extra = {}) {
     if (extra.username && !existing.username) updates.username = extra.username;
     if (extra.firstName && !existing.firstName) updates.firstName = extra.firstName;
     if (isUserAdmin(safeUid) && existing.role !== "admin") updates.role = "admin";
-    if (
-      extra.referredBy &&
-      !existing.referredBy &&
-      String(extra.referredBy).trim() !== safeUid
-    ) {
-      const candidateRefId = String(extra.referredBy).trim();
+    if (!existing.referralCode) updates.referralCode = safeUid;
+
+    const candidateRefId = extra.referredBy
+      ? String(extra.referredBy).trim().replace(/^ref_/i, "")
+      : "";
+    if (candidateRefId && !existing.referredBy && candidateRefId !== safeUid) {
       const refSnap = await tx.get(collections.users.doc(candidateRefId));
       if (refSnap.exists) {
         updates.referredBy = candidateRefId;
@@ -422,33 +424,77 @@ async function notifyAdmins(title, message) {
   }
 }
 
-function normalizeReferralCode(publisherId, customRefCode = "") {
-  const rawCode = String(customRefCode || publisherId || "").trim();
-  if (!rawCode) return "";
-  const stripped = rawCode.replace(/^ref_/i, "").trim();
-  return stripped ? `ref_${encodeURIComponent(stripped)}` : "";
+// ==================== دوال الإحالة والرسائل المنسقة ====================
+
+function normalizeReferralCode(publisherId) {
+  return String(publisherId || "")
+    .trim()
+    .replace(/^ref_/i, "");
 }
 
-function buildReferralLink(publisherId, customRefCode = "") {
-  const refParam = normalizeReferralCode(publisherId, customRefCode);
-  if (!refParam) {
+function buildReferralLink(publisherId) {
+  const refCode = normalizeReferralCode(publisherId);
+  if (!refCode) {
     return `https://t.me/${BOT_USERNAME}`;
   }
-  return `https://t.me/${BOT_USERNAME}?start=${refParam}`;
+  return `https://t.me/${BOT_USERNAME}?start=ref_${encodeURIComponent(refCode)}`;
 }
 
-function buildPlatformPromoText(publisherId = "", customRefCode = "") {
-  const refLink = escapeHtmlAttr(buildReferralLink(publisherId, customRefCode));
+function buildPlatformPromoText(publisherId = "", lang = "ar") {
+  const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
+  if (String(lang || "").toLowerCase().startsWith("en")) {
+    return (
+      `🌟 Join the <a href="${refLink}">Telega.ads</a> network and maximize your Telegram growth!\n` +
+      `🚀 Monetize your channels or launch targeted ad campaigns with ease.`
+    );
+  }
   return (
     `🌟 انضم إلى شبكة <a href="${refLink}">Telega.ads</a> وحقق نجاحك الإعلاني!\n` +
-    `🚀 سجل الآن وابدأ في الربح أو الإعلان:`
+    `🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة.`
   );
 }
 
-function buildOpenButtonMarkup(publisherId = "", customRefCode = "") {
-  const refLink = buildReferralLink(publisherId, customRefCode);
+function buildPlainInviteText(lang = "ar") {
+  if (String(lang || "").toLowerCase().startsWith("en")) {
+    return (
+      `🌟 Join the Telega.ads network and maximize your Telegram growth!\n` +
+      `🚀 Monetize your channels or launch targeted ad campaigns with ease.`
+    );
+  }
+  return (
+    `🌟 انضم إلى شبكة Telega.ads وحقق نجاحك الإعلاني!\n` +
+    `🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة.`
+  );
+}
+
+function buildOpenButtonMarkup(publisherId = "") {
+  const refLink = buildReferralLink(publisherId);
   return {
     inline_keyboard: [[{ text: "Open", url: refLink }]]
+  };
+}
+
+function buildReferralInvitePayload(publisherId, lang = "ar") {
+  const refCode = normalizeReferralCode(publisherId);
+  const refLink = buildReferralLink(refCode);
+  const inviteHtml = buildPlatformPromoText(refCode, lang);
+  const invitePlainText = buildPlainInviteText(lang);
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent(invitePlainText)}`;
+
+  return {
+    referralCode: refCode,
+    referralLink: refLink,
+    botUsername: BOT_USERNAME,
+    parseMode: "HTML",
+    inviteHtml,
+    shareText: inviteHtml,
+    invitePlainText,
+    shareUrl,
+    button: {
+      text: "Open",
+      url: refLink
+    },
+    replyMarkup: buildOpenButtonMarkup(refCode)
   };
 }
 
@@ -467,9 +513,10 @@ async function publishPlatformFreePromo(channelRef, channelData) {
 
   try {
     const ownerId = channelData.ownerId || channelData.ownerTelegramId || "";
+    const channelLang = channelData.language || "ar";
     const sentMsg = await telegramApi("sendMessage", {
       chat_id: channelData.chatId,
-      text: buildPlatformPromoText(ownerId),
+      text: buildPlatformPromoText(ownerId, channelLang),
       parse_mode: "HTML",
       disable_web_page_preview: false,
       reply_markup: buildOpenButtonMarkup(ownerId)
@@ -1228,7 +1275,7 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
       const parts = text.split(/\s+/);
       let referrerId = null;
       if (parts[1] && parts[1].startsWith("ref_")) {
-        referrerId = parts[1].replace(/^ref_/i, "").trim();
+        referrerId = normalizeReferralCode(parts[1]);
       }
 
       const userId = String(msg.from.id);
@@ -1267,9 +1314,10 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
         }
       }
 
+      const userLang = msg.from.language_code || "ar";
       await telegramApi("sendMessage", {
         chat_id: chatId,
-        text: buildPlatformPromoText(userId),
+        text: buildPlatformPromoText(userId, userLang),
         parse_mode: "HTML",
         disable_web_page_preview: false,
         reply_markup: buildOpenButtonMarkup(userId)
@@ -1339,11 +1387,15 @@ app.post(
     });
     await releaseMatureEarningsForUser(req.uid);
 
+    const lang = req.body?.lang || req.tgUser.language_code || "ar";
+    const invite = buildReferralInvitePayload(req.uid, lang);
+
     res.json({
       success: true,
       isOwner: req.isOwner,
       officialChannel: process.env.OFFICIAL_CHANNEL_URL || "https://t.me/TelegaAdsOfficial",
-      botUsername: BOT_USERNAME
+      botUsername: BOT_USERNAME,
+      referral: invite
     });
   })
 );
@@ -1363,11 +1415,19 @@ app.post(
       name: fullName,
       username: req.tgUser.username || "",
       firstName: req.tgUser.first_name || "",
-      referredBy: req.body?.referredBy || req.body?.startParam?.replace(/^ref_/, "")
+      referredBy: req.body?.referredBy || req.body?.startParam
     });
     await releaseMatureEarningsForUser(req.uid);
     const freshSnap = await collections.users.doc(req.uid).get();
-    return res.json({ user: freshSnap.data() || user, isOwner: req.isOwner });
+    const userData = freshSnap.data() || user;
+    const lang = req.body?.lang || req.tgUser.language_code || "ar";
+    const invite = buildReferralInvitePayload(userData.referralCode || req.uid, lang);
+
+    return res.json({
+      user: userData,
+      isOwner: req.isOwner,
+      referral: invite
+    });
   })
 );
 
@@ -1430,6 +1490,9 @@ app.get(
       .filter((h) => h && h.released === false)
       .sort((a, b) => toTimeMs(a?.releaseAt) - toTimeMs(b?.releaseAt));
 
+    const lang = req.query?.lang || req.tgUser?.language_code || "ar";
+    const referralInvite = buildReferralInvitePayload(user.referralCode || req.uid, lang);
+
     return res.json({
       wallet: {
         balanceUsd: roundMoney(user.balanceUsd ?? user.advertiserBalance ?? 0),
@@ -1452,6 +1515,7 @@ app.get(
         earningsHoldHours: config.earningsHoldHours,
         referralCommissionRate: config.referralCommissionRate
       },
+      referral: referralInvite,
       recentTransactions,
       deposits,
       withdrawals,
@@ -2581,26 +2645,6 @@ app.post(
 
 // ==================== الإحالات والسجلات والإشعارات والدعم ====================
 
-function buildReferralInvitePayload(uid, userData = {}) {
-  const refCode = String(userData.referralCode || uid).trim();
-  const referralLink = buildReferralLink(uid, refCode);
-  const shareText = buildPlatformPromoText(uid, refCode);
-  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(
-    referralLink
-  )}&text=${encodeURIComponent(shareText)}`;
-
-  return {
-    botUsername: BOT_USERNAME,
-    referralCode: refCode,
-    referralLink,
-    shareText,
-    shareUrl,
-    buttonText: "Open",
-    replyMarkup: buildOpenButtonMarkup(uid, refCode),
-    parseMode: "HTML"
-  };
-}
-
 app.get(
   "/api/referrals/invite",
   telegramAuthMiddleware,
@@ -2608,10 +2652,12 @@ app.get(
     await ensureUserDoc(req.uid);
     const userSnap = await collections.users.doc(req.uid).get();
     const userData = userSnap.data() || createUserRecord(req.uid);
+    const refCode = userData.referralCode || req.uid;
+    const lang = req.query?.lang || req.tgUser?.language_code || "ar";
 
     return res.json({
       success: true,
-      ...buildReferralInvitePayload(req.uid, userData)
+      ...buildReferralInvitePayload(refCode, lang)
     });
   })
 );
@@ -2645,10 +2691,13 @@ app.get(
         .filter((tx) => tx && tx.type === TRANSACTION_TYPES.REFERRAL_COMMISSION)
     ).slice(0, 25);
 
-    const invite = buildReferralInvitePayload(req.uid, userData);
+    const refCode = userData.referralCode || req.uid;
+    const lang = req.query?.lang || req.tgUser?.language_code || "ar";
+    const invitePayload = buildReferralInvitePayload(refCode, lang);
 
     return res.json({
-      ...invite,
+      ...invitePayload,
+      buttonText: "Open",
       commissionRate: config.referralCommissionRate,
       referralEarningsUsd: roundMoney(userData.referralEarningsUsd || 0),
       referredCount: referredUsers.length,
