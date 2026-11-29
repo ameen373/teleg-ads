@@ -11,7 +11,11 @@ if (!admin.apps.length) {
 
   const appOptions = {};
 
-  if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_CLIENT_EMAIL && privateKey) {
+  if (
+    process.env.FIREBASE_PROJECT_ID &&
+    process.env.FIREBASE_CLIENT_EMAIL &&
+    privateKey
+  ) {
     appOptions.credential = admin.credential.cert({
       projectId: process.env.FIREBASE_PROJECT_ID.trim(),
       clientEmail: process.env.FIREBASE_CLIENT_EMAIL.trim(),
@@ -44,7 +48,7 @@ export const bucket = process.env.FIREBASE_STORAGE_BUCKET
 
 export const FieldValue = admin.firestore.FieldValue;
 
-// أسماء مجموعات قاعدة البيانات الموحدة
+// أسماء مجموعات قاعدة البيانات الموحدة (متوافقة مع كلا التسميتين)
 export const Collections = {
   USERS: "users",
   CHANNELS: "channels",
@@ -59,6 +63,22 @@ export const Collections = {
   BACKUPS: "database_backups",
   TICKETS: "support_tickets",
   AUDIT_LOGS: "security_audit_logs"
+};
+
+export const COLLECTIONS = {
+  USERS: Collections.USERS,
+  CHANNELS: Collections.CHANNELS,
+  CAMPAIGNS: Collections.CAMPAIGNS,
+  DRAFTS: Collections.DRAFTS,
+  POST_LOGS: Collections.POST_LOGS,
+  TRANSACTIONS: Collections.TRANSACTIONS,
+  WITHDRAWALS: Collections.WITHDRAWALS,
+  EARNING_HOLDS: Collections.EARNING_HOLDS,
+  NOTIFICATIONS: Collections.NOTIFICATIONS,
+  SYSTEM_HEALTH: Collections.SYSTEM_HEALTH,
+  BACKUPS: Collections.BACKUPS,
+  TICKETS: Collections.TICKETS,
+  AUDIT_LOGS: Collections.AUDIT_LOGS
 };
 
 // مراجع مجموعات Firestore الجاهزة للاستخدام المباشر
@@ -121,45 +141,85 @@ export const WITHDRAWAL_STEPS = [
   "completed"
 ];
 
+export const CHANNEL_STATUS = {
+  PENDING_REVIEW: "pending_review",
+  PENDING_ADMIN: "pending_admin",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+  BOT_REMOVED: "bot_removed"
+};
+
+export const CAMPAIGN_STATUS = {
+  DRAFT: "draft",
+  SCHEDULED: "scheduled",
+  ACTIVE: "active",
+  PAUSED: "paused",
+  COMPLETED: "completed"
+};
+
 // اللغات الـ 19 المعتمدة
+export const SUPPORTED_LANGUAGES_LIST = [
+  "English",
+  "Chinese",
+  "Hindi",
+  "Spanish",
+  "Arabic",
+  "French",
+  "Bengali",
+  "Portuguese",
+  "Indonesian",
+  "Urdu",
+  "Russian",
+  "German",
+  "Japanese",
+  "Nigerian Pidgin",
+  "Marathi",
+  "Vietnamese",
+  "Telugu",
+  "Swahili",
+  "Turkish"
+];
+
 export const SUPPORTED_LANGUAGES = [
-  { code: "en", label: "🇬🇧 English" },
-  { code: "zh", label: "🇨🇳 Chinese" },
-  { code: "hi", label: "🇮🇳 Hindi" },
-  { code: "es", label: "🇪🇸 Spanish" },
-  { code: "ar", label: "🇸🇦 Arabic" },
-  { code: "fr", label: "🇫🇷 French" },
-  { code: "bn", label: "🇧🇩 Bengali" },
-  { code: "pt", label: "🇵🇹 Portuguese" },
-  { code: "id", label: "🇮🇩 Indonesian" },
-  { code: "ur", label: "🇵🇰 Urdu" },
-  { code: "ru", label: "🇷🇺 Russian" },
-  { code: "de", label: "🇩🇪 German" },
-  { code: "ja", label: "🇯🇵 Japanese" },
-  { code: "pcm", label: "🇳🇬 Nigerian Pidgin" },
-  { code: "mr", label: "🇮🇳 Marathi" },
-  { code: "vi", label: "🇻🇳 Vietnamese" },
-  { code: "te", label: "🇮🇳 Telugu" },
-  { code: "sw", label: "🇰🇪 Swahili" },
-  { code: "tr", label: "🇹🇷 Turkish" }
+  { code: "en", name: "English", label: "🇬🇧 English" },
+  { code: "zh", name: "Chinese", label: "🇨🇳 Chinese" },
+  { code: "hi", name: "Hindi", label: "🇮🇳 Hindi" },
+  { code: "es", name: "Spanish", label: "🇪🇸 Spanish" },
+  { code: "ar", name: "Arabic", label: "🇸🇦 Arabic" },
+  { code: "fr", name: "French", label: "🇫🇷 French" },
+  { code: "bn", name: "Bengali", label: "🇧🇩 Bengali" },
+  { code: "pt", name: "Portuguese", label: "🇵🇹 Portuguese" },
+  { code: "id", name: "Indonesian", label: "🇮🇩 Indonesian" },
+  { code: "ur", name: "Urdu", label: "🇵🇰 Urdu" },
+  { code: "ru", name: "Russian", label: "🇷🇺 Russian" },
+  { code: "de", name: "German", label: "🇩🇪 German" },
+  { code: "ja", name: "Japanese", label: "🇯🇵 Japanese" },
+  { code: "pcm", name: "Nigerian Pidgin", label: "🇳🇬 Nigerian Pidgin" },
+  { code: "mr", name: "Marathi", label: "🇮🇳 Marathi" },
+  { code: "vi", name: "Vietnamese", label: "🇻🇳 Vietnamese" },
+  { code: "te", name: "Telugu", label: "🇮🇳 Telugu" },
+  { code: "sw", name: "Swahili", label: "🇰🇪 Swahili" },
+  { code: "tr", name: "Turkish", label: "🇹🇷 Turkish" }
 ];
 
 // التصنيفات الـ 13 المعتمدة
 export const CHANNEL_CATEGORIES = [
-  { id: "entertainment", ar: "🎬 الترفيه", en: "🎬 Entertainment" },
-  { id: "news", ar: "📰 الأخبار ووسائل الإعلام", en: "📰 News & Media" },
-  { id: "movies", ar: "🍿 الأفلام والمسلسلات", en: "🍿 Movies & Series" },
-  { id: "fashion", ar: "💄 الموضة والجمال", en: "💄 Fashion & Beauty" },
-  { id: "gaming", ar: "🎮 الألعاب", en: "🎮 Gaming" },
-  { id: "art", ar: "🎨 الفن والتصوير", en: "🎨 Art & Photography" },
-  { id: "crypto", ar: "🪙 العملات المشفرة", en: "🪙 Cryptocurrency" },
-  { id: "tech", ar: "💻 التقنيات", en: "💻 Technology" },
-  { id: "education", ar: "📚 التعليم", en: "📚 Education" },
-  { id: "cooking", ar: "🍳 الطبخ", en: "🍳 Cooking" },
-  { id: "health", ar: "🩺 الصحة", en: "🩺 Health" },
-  { id: "sports", ar: "⚽ الرياضة", en: "⚽ Sports" },
-  { id: "other", ar: "🌐 أخرى", en: "🌐 Other" }
+  { id: "entertainment", name: "الترفيه", ar: "🎬 الترفيه", en: "🎬 Entertainment" },
+  { id: "news", name: "الأخبار ووسائل الإعلام", ar: "📰 الأخبار ووسائل الإعلام", en: "📰 News & Media" },
+  { id: "movies", name: "الأفلام والمسلسلات", ar: "🍿 الأفلام والمسلسلات", en: "🍿 Movies & Series" },
+  { id: "fashion", name: "الموضة والجمال", ar: "💄 الموضة والجمال", en: "💄 Fashion & Beauty" },
+  { id: "gaming", name: "الألعاب", ar: "🎮 الألعاب", en: "🎮 Gaming" },
+  { id: "art", name: "الفن والتصوير", ar: "🎨 الفن والتصوير", en: "🎨 Art & Photography" },
+  { id: "crypto", name: "العملات المشفرة", ar: "🪙 العملات المشفرة", en: "🪙 Cryptocurrency" },
+  { id: "tech", name: "التقنيات", ar: "💻 التقنيات", en: "💻 Technology" },
+  { id: "education", name: "التعليم", ar: "📚 التعليم", en: "📚 Education" },
+  { id: "cooking", name: "الطبخ", ar: "🍳 الطبخ", en: "🍳 Cooking" },
+  { id: "health", name: "الصحة", ar: "🩺 الصحة", en: "🩺 Health" },
+  { id: "sports", name: "الرياضة", ar: "⚽ الرياضة", en: "⚽ Sports" },
+  { id: "other", name: "أخرى", ar: "🌐 أخرى", en: "🌐 Other" }
 ];
+
+export const SUPPORTED_CATEGORIES = CHANNEL_CATEGORIES.map((cat) => cat.name);
 
 // دوال التحقق وتقريب المبالغ
 export function roundMoney(amount) {
@@ -177,7 +237,10 @@ export function isValidTrc20Address(address) {
 export function isValidTxid(txid) {
   if (typeof txid !== "string") return false;
   const trimmed = txid.trim();
-  return /^(0x)?[0-9a-fA-F]{64}$/.test(trimmed) || /^[a-zA-Z0-9_-]{16,128}$/.test(trimmed);
+  return (
+    /^(0x)?[0-9a-fA-F]{64}$/.test(trimmed) ||
+    /^[a-zA-Z0-9_-]{16,128}$/.test(trimmed)
+  );
 }
 
 // نموذج بيانات المستخدم الموحّد (الحساب + المحفظة + الإحالات + المفضلة)
@@ -207,12 +270,19 @@ export function createUserRecord(uid, data = {}) {
     email: data.email || "",
     name: data.name || fullName || data.firstName || "مستخدم",
     role: data.role === "admin" ? "admin" : "user",
+    advertiserBalance: balanceUsd,
+    publisherBalance: availableEarningsUsd,
     balanceUsd,
     pendingEarningsUsd,
     availableEarningsUsd,
     totalSpentUsd: roundMoney(data.totalSpentUsd ?? 0),
     totalEarnedUsd: roundMoney(data.totalEarnedUsd ?? 0),
     referralEarningsUsd,
+    referredByPublisherId:
+      data.referredByPublisherId ??
+      (typeof data.referredBy === "string" && data.referredBy.trim()
+        ? data.referredBy.trim()
+        : null),
     trc20WalletAddress:
       typeof data.trc20WalletAddress === "string" ? data.trc20WalletAddress.trim() : "",
     referralCode: data.referralCode || safeUid,
@@ -221,12 +291,21 @@ export function createUserRecord(uid, data = {}) {
         ? data.referredBy.trim()
         : null,
     favoriteChannels: Array.isArray(data.favoriteChannels) ? data.favoriteChannels : [],
-    createdAt: data.createdAt || nowIso,
-    updatedAt: data.updatedAt || nowIso
+    createdAt: data.createdAt || FieldValue.serverTimestamp(),
+    updatedAt: data.updatedAt || FieldValue.serverTimestamp(),
+    createdAtIso: nowIso,
+    updatedAtIso: nowIso
   };
 }
 
-// دالة متوافقة مع الاستدعاء القديم createUserSchema(telegramUser, referrerId)
+export function createUserDoc(telegramId, payload = {}) {
+  const safeId = String(telegramId ?? "").trim();
+  return createUserRecord(safeId, {
+    ...payload,
+    telegramId: safeId
+  });
+}
+
 export function createUserSchema(telegramUser, referrerId = null) {
   const uid = String(telegramUser?.id ?? "").trim();
   return createUserRecord(uid, {
@@ -235,94 +314,140 @@ export function createUserSchema(telegramUser, referrerId = null) {
     firstName: telegramUser?.first_name || "User",
     lastName: telegramUser?.last_name || "",
     languageCode: telegramUser?.language_code || "en",
-    referredBy: referrerId ? String(referrerId) : null
+    referredBy: referrerId ? String(referrerId) : null,
+    referredByPublisherId: referrerId ? String(referrerId) : null
   });
 }
 
-// نموذج بيانات القناة
-export function createChannelSchema({
-  chatId,
-  username,
-  title,
-  photoUrl,
-  subscribers,
-  ownerId,
-  cpmPrice,
-  language,
-  category
-}) {
-  const isAutoApproved = Number(subscribers) > CONFIG.AUTO_APPROVE_SUBSCRIBERS;
+// نموذج بيانات القناة (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
+export function createChannelSchema(input = {}) {
+  const subscribers = Number(input.subscribers || 0);
+  const rawCpm = Number(input.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
+  const cpmPrice = roundMoney(
+    Math.min(CONFIG.MAX_CPM_PRICE, Math.max(CONFIG.MIN_CPM_PRICE, Number.isFinite(rawCpm) ? rawCpm : CONFIG.MIN_CPM_PRICE))
+  );
+  const isAutoApproved = subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS;
+  const ownerId = String(input.ownerId ?? input.ownerTelegramId ?? "");
+
+  const matchedLanguage = SUPPORTED_LANGUAGES_LIST.includes(input.language)
+    ? input.language
+    : SUPPORTED_LANGUAGES.find((l) => l.code === input.language)?.name || "Arabic";
+
+  const matchedCategory = SUPPORTED_CATEGORIES.includes(input.category)
+    ? input.category
+    : CHANNEL_CATEGORIES.find((c) => c.id === input.category)?.name || "أخرى";
+
+  const botHasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
+  const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
+
   return {
-    chatId: String(chatId),
-    username: String(username || ""),
-    title: String(title || ""),
-    photoUrl: photoUrl || "",
-    subscribers: Number(subscribers) || 0,
-    ownerId: String(ownerId),
-    cpmPrice: Number(cpmPrice),
-    language: String(language),
-    category: String(category),
-    status: isAutoApproved ? "approved" : "pending_admin",
-    botHasAdmin: true,
-    promoPostSent: false,
-    promoMessageId: null,
-    totalViewsDelivered: 0,
-    totalEarned: 0.0,
-    createdAt: Date.now(),
-    updatedAt: Date.now()
+    chatId: String(input.chatId ?? ""),
+    username: String(input.username || ""),
+    title: String(input.title || ""),
+    photoUrl: input.photoUrl || "",
+    subscribers,
+    ownerId,
+    ownerTelegramId: ownerId,
+    cpmPrice,
+    language: matchedLanguage,
+    category: matchedCategory,
+    status:
+      input.status ||
+      (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN),
+    botHasAdmin,
+    botIsAdmin: botHasAdmin,
+    promoPostSent,
+    welcomePostSent: promoPostSent,
+    promoMessageId: input.promoMessageId ?? null,
+    totalViewsDelivered: Number(input.totalViewsDelivered || 0),
+    totalEarned: roundMoney(input.totalEarned ?? 0),
+    createdAt: input.createdAt ?? Date.now(),
+    updatedAt: input.updatedAt ?? Date.now()
   };
 }
 
-// نموذج بيانات الحملة الإعلانية
-export function createCampaignSchema({
-  advertiserId,
-  title,
-  adText,
-  mediaUrl,
-  mediaType,
-  buttonText,
-  buttonUrl,
-  budget,
-  targeting,
-  scheduleType,
-  scheduledAt,
-  status
-}) {
-  const cleanBudget = roundMoney(budget);
+export function createChannelDoc(ownerTelegramId, payload = {}) {
+  return createChannelSchema({
+    ...payload,
+    ownerId: String(ownerTelegramId),
+    ownerTelegramId: String(ownerTelegramId)
+  });
+}
+
+// نموذج بيانات الحملة الإعلانية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
+export function createCampaignSchema(input = {}) {
+  const budget = roundMoney(input.budget ?? input.totalBudget ?? 0);
+  const openTargeting = Boolean(
+    (input.targeting?.openTargeting ?? input.openTargeting) &&
+      budget > CONFIG.OPEN_TARGETING_MIN_BUDGET
+  );
+  const advertiserId = String(input.advertiserId ?? input.advertiserTelegramId ?? "");
+  const adText = String(input.adText ?? input.postText ?? "");
+
   return {
-    advertiserId: String(advertiserId),
-    title: String(title || ""),
-    adText: String(adText || ""),
-    mediaUrl: mediaUrl || "",
-    mediaType: mediaType || "none",
-    buttonText: String(buttonText || "Open"),
-    buttonUrl: String(buttonUrl || ""),
-    totalBudget: cleanBudget,
-    remainingBudget: cleanBudget,
-    spentBudget: 0.0,
+    advertiserId,
+    advertiserTelegramId: advertiserId,
+    title: String(input.title || ""),
+    adText,
+    postText: adText,
+    mediaUrl: input.mediaUrl || "",
+    mediaType: input.mediaType || "none",
+    buttonText: String(input.buttonText || "Open"),
+    buttonUrl: String(input.buttonUrl || ""),
+    totalBudget: budget,
+    remainingBudget: roundMoney(input.remainingBudget ?? budget),
+    spentBudget: roundMoney(input.spentBudget ?? input.spentAmount ?? 0),
+    budget,
+    spentAmount: roundMoney(input.spentAmount ?? input.spentBudget ?? 0),
+    totalViews: Number(input.totalViews ?? input.stats?.totalViews ?? 0),
+    targetPriceMin:
+      input.targetPriceMin !== undefined && input.targetPriceMin !== null
+        ? Number(input.targetPriceMin)
+        : input.targeting?.minPrice ?? null,
+    targetPriceMax:
+      input.targetPriceMax !== undefined && input.targetPriceMax !== null
+        ? Number(input.targetPriceMax)
+        : input.targeting?.maxPrice ?? null,
+    targetLanguage: input.targetLanguage || "ALL",
+    targetCategory: input.targetCategory || "ALL",
+    openTargeting,
+    scheduleAt: input.scheduleAt ?? input.scheduledAt ?? null,
+    selectedChannelIds: Array.isArray(input.selectedChannelIds)
+      ? input.selectedChannelIds
+      : input.targeting?.specificChannelIds || [],
     targeting: {
-      minPrice: Number(targeting?.minPrice ?? CONFIG.MIN_CPM_PRICE),
-      maxPrice: Number(targeting?.maxPrice ?? CONFIG.MAX_CPM_PRICE),
-      languages: Array.isArray(targeting?.languages) ? targeting.languages : [],
-      categories: Array.isArray(targeting?.categories) ? targeting.categories : [],
-      openTargeting: Boolean(
-        targeting?.openTargeting && Number(budget) > CONFIG.OPEN_TARGETING_MIN_BUDGET
-      ),
-      specificChannelIds: Array.isArray(targeting?.specificChannelIds)
-        ? targeting.specificChannelIds
+      minPrice: Number(input.targeting?.minPrice ?? input.targetPriceMin ?? CONFIG.MIN_CPM_PRICE),
+      maxPrice: Number(input.targeting?.maxPrice ?? input.targetPriceMax ?? CONFIG.MAX_CPM_PRICE),
+      languages: Array.isArray(input.targeting?.languages) ? input.targeting.languages : [],
+      categories: Array.isArray(input.targeting?.categories) ? input.targeting.categories : [],
+      openTargeting,
+      specificChannelIds: Array.isArray(input.targeting?.specificChannelIds)
+        ? input.targeting.specificChannelIds
+        : Array.isArray(input.selectedChannelIds)
+        ? input.selectedChannelIds
         : []
     },
-    scheduleType: scheduleType || "immediate",
-    scheduledAt: scheduledAt || null,
-    status: status || "active",
+    scheduleType: input.scheduleType || "immediate",
+    scheduledAt: input.scheduledAt ?? input.scheduleAt ?? null,
+    status: input.status || CAMPAIGN_STATUS.ACTIVE,
     stats: {
-      totalViews: 0,
-      channelsPublished: 0,
-      lastSyncAt: Date.now()
+      totalViews: Number(input.stats?.totalViews ?? input.totalViews ?? 0),
+      channelsPublished: Number(input.stats?.channelsPublished ?? 0),
+      lastSyncAt: Number(input.stats?.lastSyncAt ?? Date.now())
     },
-    createdAt: Date.now(),
-    updatedAt: Date.now()
+    createdAt: input.createdAt ?? Date.now(),
+    updatedAt: input.updatedAt ?? Date.now()
   };
+}
+
+export function createCampaignDoc(advertiserTelegramId, payload = {}) {
+  return createCampaignSchema({
+    ...payload,
+    advertiserId: String(advertiserTelegramId),
+    advertiserTelegramId: String(advertiserTelegramId),
+    budget: payload.budget ?? 0,
+    status: payload.status || CAMPAIGN_STATUS.DRAFT
+  });
 }
 
 // نموذج حجز الأرباح لدورة 24 ساعة
@@ -348,26 +473,55 @@ export function createEarningHoldRecord(data = {}) {
   };
 }
 
-// نموذج المعاملة المالية
+// نموذج المعاملة المالية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
 export function createTransactionRecord(data = {}) {
   const nowIso = new Date().toISOString();
+  const amountUsd = roundMoney(data.amountUsd ?? data.amount ?? 0);
 
   return {
     id: data.id || "",
-    userId: String(data.userId ?? ""),
+    userId: String(data.userId ?? data.userTelegramId ?? ""),
+    userTelegramId: String(data.userTelegramId ?? data.userId ?? ""),
+    walletType: data.walletType || null,
     type: data.type || TRANSACTION_TYPES.EARNING,
     status: data.status || TRANSACTION_STATUS.PENDING,
-    amountUsd: roundMoney(data.amountUsd),
+    amountUsd,
+    amount: amountUsd,
     feeUsd: roundMoney(data.feeUsd ?? 0),
-    netAmountUsd: roundMoney(data.netAmountUsd ?? data.amountUsd),
+    netAmountUsd: roundMoney(data.netAmountUsd ?? amountUsd),
     network: data.network || null,
     address: data.address || null,
     txid: data.txid || null,
+    referenceId: data.referenceId || data.txid || null,
     campaignId: data.campaignId || null,
     fromUserId: data.fromUserId || null,
     notes: data.notes || "",
     createdAt: data.createdAt || nowIso,
     updatedAt: data.updatedAt || nowIso
+  };
+}
+
+export function createTransactionDoc(payload = {}) {
+  return createTransactionRecord({
+    ...payload,
+    userId: payload.userTelegramId ?? payload.userId,
+    amountUsd: payload.amount ?? payload.amountUsd,
+    txid: payload.referenceId ?? payload.txid,
+    status: payload.status || TRANSACTION_STATUS.COMPLETED,
+    createdAt: payload.createdAt || FieldValue.serverTimestamp()
+  });
+}
+
+// نموذج الإشعارات
+export function createNotificationDoc(targetTelegramId, title, message, type = "info") {
+  return {
+    targetTelegramId: String(targetTelegramId),
+    userId: String(targetTelegramId),
+    title: String(title || ""),
+    message: String(message || ""),
+    type: type || "info",
+    read: false,
+    createdAt: FieldValue.serverTimestamp()
   };
 }
 
@@ -410,7 +564,12 @@ export function createWithdrawalRequestRecord(data = {}) {
 // إنشاء أو تحديث مستخدم تيليجرام في Firestore
 export async function upsertTelegramUser(tgUser, extraData = {}) {
   try {
-    if (!tgUser || tgUser.id === undefined || tgUser.id === null || String(tgUser.id).trim() === "") {
+    if (
+      !tgUser ||
+      tgUser.id === undefined ||
+      tgUser.id === null ||
+      String(tgUser.id).trim() === ""
+    ) {
       throw new Error("Invalid Telegram user payload: missing id");
     }
 
