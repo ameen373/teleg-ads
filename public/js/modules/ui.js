@@ -32,10 +32,6 @@ function formatNotificationItemHtml(item) {
   `;
 }
 
-/* =========================================================
- * التنسيق والأدوات العامة (Formatting & Utilities)
- * ========================================================= */
-
 export function formatUsd(amount) {
   const num = Number(amount);
   return `$${(Number.isFinite(num) ? num : 0).toFixed(2)}`;
@@ -135,10 +131,6 @@ export function togglePanelVisibility(elementId, forceState) {
   el.classList.toggle("hidden", !shouldShow);
 }
 
-/* =========================================================
- * التنبيهات والرسائل والإشعارات (Alerts, Toasts & Notifications)
- * ========================================================= */
-
 export function showAlert(message, type = "success") {
   const alertEl = document.getElementById("globalAlert");
   if (!alertEl) return;
@@ -221,10 +213,6 @@ export function renderNotificationsModal(notifications = []) {
 export function renderNotifications(notifications = []) {
   renderNotificationsModal(notifications);
 }
-
-/* =========================================================
- * النوافذ المنبثقة (Modals)
- * ========================================================= */
 
 export function openModal(title, contentNodeOrHtml) {
   const backdrop = document.getElementById("modal-backdrop");
@@ -363,10 +351,6 @@ export function openSupportModal(apiService, tgWebApp, botUsername) {
   openModal(safeT("modal_support_title"), container);
 }
 
-/* =========================================================
- * التنقل والأقسام والشارات (Navigation & Sections)
- * ========================================================= */
-
 export function updateActiveNavPill(targetBtn) {
   const nav = document.getElementById("bottom-nav");
   const pill = document.getElementById("nav-active-pill");
@@ -405,6 +389,9 @@ export function activateSection(sectionName) {
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === sectionName);
   });
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-target") === targetSectionId);
+  });
   document.querySelectorAll(".tab-section").forEach((sec) => {
     sec.classList.toggle("active", sec.id === targetSectionId);
   });
@@ -413,6 +400,7 @@ export function activateSection(sectionName) {
     sec.classList.toggle("active-view", isMatch);
     sec.classList.toggle("active", isMatch);
   });
+  requestAnimationFrame(() => updateActiveNavPill());
 }
 
 export function initNavigation(onSectionChange) {
