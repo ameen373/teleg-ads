@@ -151,6 +151,12 @@ section.hidden-admin.owner-unlocked {
   to { transform: translateY(0); }
 }
 
+@keyframes radarPulse {
+  0% { box-shadow: 0 0 0 0 rgba(42, 171, 238, 0.45); }
+  70% { box-shadow: 0 0 0 10px rgba(42, 171, 238, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(42, 171, 238, 0); }
+}
+
 /* =========================================================
    4. GLASSMORPHISM & LAYOUT WRAPPERS
    ========================================================= */
@@ -638,6 +644,127 @@ html[dir="rtl"] .btn-arrow {
 
 .mb-12 {
   margin-bottom: 12px;
+}
+
+/* =========================================================
+   8B. 3-STEP CHANNEL ONBOARDING & AUTO-DISCOVERY
+   ========================================================= */
+.channel-stepper-wrapper {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.stepper-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.stepper-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  transition: all 0.25s var(--transition-smooth);
+}
+
+.stepper-step.active {
+  background: rgba(42, 171, 238, 0.14);
+  border-color: var(--accent-primary);
+  color: var(--text-main);
+}
+
+.stepper-step.completed {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: var(--success);
+  color: var(--text-main);
+}
+
+.stepper-indicator {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.8rem;
+  font-weight: 800;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.stepper-step.active .stepper-indicator {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+.stepper-step.completed .stepper-indicator {
+  background: var(--success);
+  border-color: var(--success);
+  color: #ffffff;
+}
+
+.discovery-status-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(42, 171, 238, 0.1);
+  border: 1px solid rgba(42, 171, 238, 0.35);
+  margin: 12px 0;
+  font-size: 0.85rem;
+}
+
+.discovery-status-box.waiting {
+  animation: radarPulse 2s infinite;
+}
+
+.discovery-status-box.detected {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+}
+
+.detected-channel-card {
+  background: var(--surface-2);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+.detected-channel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.stepper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
 }
 
 /* =========================================================
@@ -1137,7 +1264,8 @@ select {
 .status-pending_review,
 .status-paused,
 .status-scheduled,
-.status-awaiting_setup {
+.status-awaiting_setup,
+.status-discovered {
   background: rgba(245, 158, 11, 0.16);
   color: var(--warning);
 }
