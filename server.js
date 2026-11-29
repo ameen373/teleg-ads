@@ -422,27 +422,31 @@ async function notifyAdmins(title, message) {
   }
 }
 
-function buildReferralLink(publisherId) {
-  const cleanId = String(publisherId || "").trim();
-  if (!cleanId) {
-    return `https://t.me/${BOT_USERNAME}`;
-  }
-  const encodedParam = cleanId.startsWith("ref_")
-    ? encodeURIComponent(cleanId)
-    : `ref_${encodeURIComponent(cleanId)}`;
-  return `https://t.me/${BOT_USERNAME}?start=${encodedParam}`;
+function normalizeReferralCode(publisherId, customRefCode = "") {
+  const rawCode = String(customRefCode || publisherId || "").trim();
+  if (!rawCode) return "";
+  const stripped = rawCode.replace(/^ref_/i, "").trim();
+  return stripped ? `ref_${encodeURIComponent(stripped)}` : "";
 }
 
-function buildPlatformPromoText(publisherId = "") {
-  const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
+function buildReferralLink(publisherId, customRefCode = "") {
+  const refParam = normalizeReferralCode(publisherId, customRefCode);
+  if (!refParam) {
+    return `https://t.me/${BOT_USERNAME}`;
+  }
+  return `https://t.me/${BOT_USERNAME}?start=${refParam}`;
+}
+
+function buildPlatformPromoText(publisherId = "", customRefCode = "") {
+  const refLink = escapeHtmlAttr(buildReferralLink(publisherId, customRefCode));
   return (
     `🌟 انضم إلى شبكة <a href="${refLink}">Telega.ads</a> وحقق نجاحك الإعلاني!\n` +
     `🚀 سجل الآن وابدأ في الربح أو الإعلان:`
   );
 }
 
-function buildOpenButtonMarkup(publisherId = "") {
-  const refLink = buildReferralLink(publisherId);
+function buildOpenButtonMarkup(publisherId = "", customRefCode = "") {
+  const refLink = buildReferralLink(publisherId, customRefCode);
   return {
     inline_keyboard: [[{ text: "Open", url: refLink }]]
   };
@@ -1224,7 +1228,7 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
       const parts = text.split(/\s+/);
       let referrerId = null;
       if (parts[1] && parts[1].startsWith("ref_")) {
-        referrerId = parts[1].replace("ref_", "").trim();
+        referrerId = parts[1].replace(/^ref_/i, "").trim();
       }
 
       const userId = String(msg.from.id);
@@ -2577,6 +2581,41 @@ app.post(
 
 // ==================== الإحالات والسجلات والإشعارات والدعم ====================
 
+function buildReferralInvitePayload(uid, userData = {}) {
+  const refCode = String(userData.referralCode || uid).trim();
+  const referralLink = buildReferralLink(uid, refCode);
+  const shareText = buildPlatformPromoText(uid, refCode);
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(
+    referralLink
+  )}&text=${encodeURIComponent(shareText)}`;
+
+  return {
+    botUsername: BOT_USERNAME,
+    referralCode: refCode,
+    referralLink,
+    shareText,
+    shareUrl,
+    buttonText: "Open",
+    replyMarkup: buildOpenButtonMarkup(uid, refCode),
+    parseMode: "HTML"
+  };
+}
+
+app.get(
+  "/api/referrals/invite",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    await ensureUserDoc(req.uid);
+    const userSnap = await collections.users.doc(req.uid).get();
+    const userData = userSnap.data() || createUserRecord(req.uid);
+
+    return res.json({
+      success: true,
+      ...buildReferralInvitePayload(req.uid, userData)
+    });
+  })
+);
+
 app.get(
   "/api/referrals",
   telegramAuthMiddleware,
@@ -2606,13 +2645,10 @@ app.get(
         .filter((tx) => tx && tx.type === TRANSACTION_TYPES.REFERRAL_COMMISSION)
     ).slice(0, 25);
 
-    const referralLink = buildReferralLink(req.uid);
+    const invite = buildReferralInvitePayload(req.uid, userData);
 
     return res.json({
-      referralCode: userData.referralCode || req.uid,
-      referralLink,
-      shareText: buildPlatformPromoText(req.uid),
-      buttonText: "Open",
+      ...invite,
       commissionRate: config.referralCommissionRate,
       referralEarningsUsd: roundMoney(userData.referralEarningsUsd || 0),
       referredCount: referredUsers.length,
