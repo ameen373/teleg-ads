@@ -1,5 +1,5 @@
 import { t } from "../language/i18n.js";
-import { showToast } from "./ui.js";
+import { showToast, escapeHtml } from "./ui.js";
 
 const STEP_ORDER = [
   { key: "submitted", label: "استلام الطلب" },
@@ -25,6 +25,7 @@ async function safeImport(path) {
 
 let optionalApi = {};
 let optionalUi = {};
+let activeUserId = null;
 
 const helpersReady = Promise.all([
   safeImport("./api.js").then((mod) => {
@@ -34,15 +35,6 @@ const helpersReady = Promise.all([
     optionalUi = mod || {};
   })
 ]);
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 function safeTranslate(key, fallback = "") {
   try {
@@ -147,13 +139,21 @@ function notify(message, type = "info") {
 function renderBalances(wallet) {
   if (!wallet) return;
 
+  const advBalance = wallet.advertiserBalance ?? wallet.balanceUsd ?? 0;
+  const pubBalance = wallet.publisherBalance ?? wallet.availableEarningsUsd ?? 0;
+
+  const advEl = document.getElementById("advertiser-balance");
+  const pubEl = document.getElementById("publisher-balance");
+  if (advEl) advEl.textContent = formatMoney(advBalance);
+  if (pubEl) pubEl.textContent = formatMoney(pubBalance);
+
   const balanceMap = {
-    statBalanceUsd: wallet.balanceUsd ?? wallet.advertiserBalance,
-    statAvailableEarningsUsd: wallet.availableEarningsUsd ?? wallet.publisherBalance,
-    statPendingEarningsUsd: wallet.pendingEarningsUsd,
-    statTotalEarnedUsd: wallet.totalEarnedUsd,
-    statTotalSpentUsd: wallet.totalSpentUsd,
-    statReferralEarningsUsd: wallet.referralEarningsUsd ?? wallet.totalReferralEarnings
+    statBalanceUsd: wallet.balanceUsd ?? advBalance,
+    statAvailableEarningsUsd: wallet.availableEarningsUsd ?? pubBalance,
+    statPendingEarningsUsd: wallet.pendingEarningsUsd ?? 0,
+    statTotalEarnedUsd: wallet.totalEarnedUsd ?? 0,
+    statTotalSpentUsd: wallet.totalSpentUsd ?? 0,
+    statReferralEarningsUsd: wallet.referralEarningsUsd ?? wallet.totalReferralEarnings ?? 0
   };
 
   Object.entries(balanceMap).forEach(([elementId, amount]) => {
@@ -167,6 +167,33 @@ function renderBalances(wallet) {
   if (trcInput && document.activeElement !== trcInput && wallet.trc20WalletAddress) {
     trcInput.value = wallet.trc20WalletAddress;
   }
+}
+
+function renderTransactionsList(transactions) {
+  const txListEl = document.getElementById("transactions-list");
+  if (!txListEl) return;
+
+  const txs = Array.isArray(transactions) ? transactions : [];
+  if (!txs.length) {
+    txListEl.innerHTML = `<div class="muted-label">—</div>`;
+    return;
+  }
+
+  txListEl.innerHTML = txs
+    .map(
+      (tx) => `
+      <div class="list-item">
+        <div class="item-top">
+          <strong>${escapeHtml(tx.type || "")} (${escapeHtml(tx.walletType || "")})</strong>
+          <span class="pill">${escapeHtml(formatMoney(tx.amount ?? tx.amountUsd ?? 0))}</span>
+        </div>
+        <div class="muted-label" style="font-size:0.8rem;margin-top:4px;">
+          ${escapeHtml(tx.network || "")} — ${escapeHtml(tx.status || "")}
+        </div>
+      </div>
+    `
+    )
+    .join("");
 }
 
 function renderRecentTransactions(transactions) {
@@ -189,7 +216,7 @@ function renderRecentTransactions(transactions) {
       const status = escapeHtml(tx?.status || "");
       const notesPart = tx?.notes ? `${escapeHtml(tx.notes)} • ` : "";
       const dateStr = escapeHtml(formatTimestamp(tx?.createdAt));
-      const amountStr = escapeHtml(formatMoney(tx?.amountUsd ?? 0));
+      const amountStr = escapeHtml(formatMoney(tx?.amountUsd ?? tx?.amount ?? 0));
 
       return `
         <div class="tx-item">
@@ -238,9 +265,9 @@ function renderWithdrawalTracker(withdrawals) {
       }).join("");
 
       const status = escapeHtml(wd?.status || "");
-      const amountStr = escapeHtml(formatMoney(wd?.amountUsd ?? 0));
+      const amountStr = escapeHtml(formatMoney(wd?.amountUsd ?? wd?.amount ?? 0));
       const netAmountStr = escapeHtml(formatMoney(wd?.netAmountUsd ?? 0));
-      const addressStr = escapeHtml(wd?.trc20Address || "");
+      const addressStr = escapeHtml(wd?.trc20Address || wd?.trc20WalletAddress || "");
       const dateStr = escapeHtml(formatTimestamp(wd?.createdAt));
 
       return `
@@ -268,8 +295,8 @@ function renderHistoryTables(deposits, withdrawals) {
     } else {
       depBody.innerHTML = deposits
         .map((d) => {
-          const amountStr = escapeHtml(formatMoney(d?.amountUsd ?? 0));
-          const txidStr = escapeHtml(d?.txid || "");
+          const amountStr = escapeHtml(formatMoney(d?.amountUsd ?? d?.amount ?? 0));
+          const txidStr = escapeHtml(d?.txid || d?.txHash || "");
           const statusStr = escapeHtml(d?.status || "");
           const dateStr = escapeHtml(formatTimestamp(d?.createdAt));
           return `
@@ -291,9 +318,9 @@ function renderHistoryTables(deposits, withdrawals) {
     } else {
       wdBody.innerHTML = withdrawals
         .map((w) => {
-          const amountStr = escapeHtml(formatMoney(w?.amountUsd ?? 0));
+          const amountStr = escapeHtml(formatMoney(w?.amountUsd ?? w?.amount ?? 0));
           const netAmountStr = escapeHtml(formatMoney(w?.netAmountUsd ?? 0));
-          const addressStr = escapeHtml(w?.trc20Address || "");
+          const addressStr = escapeHtml(w?.trc20Address || w?.trc20WalletAddress || "");
           const statusStr = escapeHtml(w?.status || "");
           return `
           <tr>
@@ -309,8 +336,23 @@ function renderHistoryTables(deposits, withdrawals) {
   }
 }
 
+export async function loadAndRenderWallet(userId) {
+  activeUserId = userId;
+  if (!userId) return null;
+
+  await helpersReady;
+  if (typeof optionalApi.fetchWallet === "function") {
+    const data = await optionalApi.fetchWallet(userId);
+    renderBalances(data);
+    renderTransactionsList(data?.transactions || []);
+    return data;
+  }
+  return refreshWallet(userId);
+}
+
 export async function refreshWallet(userId, referredBy = "") {
   if (!userId) return null;
+  activeUserId = userId;
 
   await helpersReady;
   if (typeof optionalApi.fetchWalletOverview !== "function") {
@@ -328,6 +370,7 @@ export async function refreshWallet(userId, referredBy = "") {
   }
 
   renderBalances(data.wallet);
+  renderTransactionsList(data.recentTransactions || data.transactions || []);
   renderRecentTransactions(data.recentTransactions || []);
   renderWithdrawalTracker(data.withdrawals || []);
   renderHistoryTables(data.deposits || [], data.withdrawals || []);
@@ -337,15 +380,15 @@ export async function refreshWallet(userId, referredBy = "") {
 export function bindReferralEvents(getUserId, getBotUsername) {
   const revealBtn = document.querySelector('[data-action="reveal-referral"]');
   const linkBox = document.getElementById("referral-link-box");
-  const linkInput = document.getElementById("ref-link-input");
-  const copyRefBtn = document.getElementById("copy-ref-btn");
+  const linkInput = document.getElementById("referralLinkInput") || document.getElementById("ref-link-input");
+  const copyRefBtn = document.getElementById("copyReferralLinkBtn") || document.getElementById("copy-ref-btn");
 
   if (revealBtn && !revealBtn.dataset.bound) {
     revealBtn.dataset.bound = "true";
     revealBtn.addEventListener("click", () => {
       const uid = typeof getUserId === "function" ? getUserId() : getUserId;
       const botName = typeof getBotUsername === "function" ? getBotUsername() : getBotUsername;
-      const cleanBot = String(botName || "TelegaAdsBot").replace(/^@/, "");
+      const cleanBot = String(botName || "adTelega_bot").replace(/^@/, "");
       const refCode = encodeRefCode(uid);
 
       if (linkInput) {
@@ -377,10 +420,12 @@ export function bindReferralEvents(getUserId, getBotUsername) {
 }
 
 export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
-  const resolveUserId = () => (typeof getUserId === "function" ? getUserId() : getUserId);
+  const resolveUserId = () => (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
   const triggerRefresh = async () => {
     if (typeof onRefresh === "function") {
       await onRefresh();
+    } else if (resolveUserId()) {
+      await refreshWallet(resolveUserId());
     }
   };
 
@@ -469,6 +514,30 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     });
   }
 
+  const simpleDepositForm = document.getElementById("form-deposit");
+  if (simpleDepositForm && !simpleDepositForm.dataset.bound) {
+    simpleDepositForm.dataset.bound = "true";
+    simpleDepositForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const uid = resolveUserId();
+      if (!uid) return;
+      const amount = Number(document.getElementById("deposit-amount")?.value || 0);
+      const txHash = document.getElementById("deposit-txhash")?.value?.trim() || "";
+      try {
+        await helpersReady;
+        if (typeof optionalApi.depositFunds !== "function") {
+          throw new Error("خدمة الإيداع غير متوفرة");
+        }
+        await optionalApi.depositFunds({ telegramId: uid, amount, txHash });
+        simpleDepositForm.reset();
+        await loadAndRenderWallet(uid);
+        showToast("تم إيداع الرصيد بنجاح");
+      } catch (err) {
+        showToast(err?.message || "تعذر إيداع الرصيد");
+      }
+    });
+  }
+
   const withdrawForm = document.getElementById("withdrawForm");
   if (withdrawForm && !withdrawForm.dataset.bound) {
     withdrawForm.dataset.bound = "true";
@@ -492,32 +561,65 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
       }
     });
   }
+
+  const simpleWithdrawForm = document.getElementById("form-withdraw");
+  if (simpleWithdrawForm && !simpleWithdrawForm.dataset.bound) {
+    simpleWithdrawForm.dataset.bound = "true";
+    simpleWithdrawForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const uid = resolveUserId();
+      if (!uid) return;
+      const amount = Number(document.getElementById("withdraw-amount")?.value || 0);
+      const trc20Address = document.getElementById("withdraw-address")?.value?.trim() || "";
+      try {
+        await helpersReady;
+        if (typeof optionalApi.withdrawFunds !== "function") {
+          throw new Error("خدمة السحب غير متوفرة");
+        }
+        await optionalApi.withdrawFunds({ telegramId: uid, amount, trc20Address });
+        simpleWithdrawForm.reset();
+        await loadAndRenderWallet(uid);
+        showToast("تم تسجيل طلب السحب");
+      } catch (err) {
+        showToast(err?.message || "تعذر تسجيل طلب السحب");
+      }
+    });
+  }
 }
 
 export function initWalletModule(ctx) {
-  const uid = ctx?.userId ? String(ctx.userId) : "";
-  if (ctx?.user) {
+  const uid = ctx && typeof ctx === "object" && ctx.userId ? String(ctx.userId) : "";
+  if (uid) {
+    activeUserId = uid;
+  }
+  if (ctx && typeof ctx === "object" && ctx.user) {
     renderBalances(ctx.user);
   }
-  bindWalletEvents(() => uid, () => refreshWallet(uid));
+  bindWalletEvents(() => activeUserId || uid, () => (activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)));
+
   const walletNavBtn = document.querySelector('[data-target="section-wallet"]');
   if (walletNavBtn && !walletNavBtn.dataset.walletRefreshBound) {
     walletNavBtn.dataset.walletRefreshBound = "true";
     walletNavBtn.addEventListener("click", () => {
-      if (ctx?.user) {
+      if (ctx && typeof ctx === "object" && ctx.user) {
         renderBalances(ctx.user);
       }
-      if (uid) {
-        refreshWallet(uid).catch(() => {});
+      const targetUid = activeUserId || uid;
+      if (targetUid) {
+        refreshWallet(targetUid).catch(() => {});
       }
     });
   }
-  return { renderWallet: () => (uid ? refreshWallet(uid) : Promise.resolve(null)) };
+
+  return {
+    renderWallet: () => ((activeUserId || uid) ? refreshWallet(activeUserId || uid) : Promise.resolve(null))
+  };
 }
 
 export async function initWalletAndReferralModule(userInternalId, botUsername, referredBy = "") {
-  const getUid = () => userInternalId;
-  const doRefresh = () => refreshWallet(userInternalId, referredBy);
+  activeUserId = userInternalId;
+  const getUid = () => activeUserId || userInternalId;
+  const doRefresh = () => refreshWallet(getUid(), referredBy);
 
   bindWalletEvents(getUid, doRefresh, botUsername);
 
