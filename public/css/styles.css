@@ -479,13 +479,13 @@ html[dir="rtl"] .btn-arrow {
    ========================================================= */
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 14px;
-  margin-bottom: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
 }
 
 .compact-grid {
-  margin-top: 16px;
+  margin-top: 12px;
 }
 
 .two-col-grid {
@@ -497,8 +497,9 @@ html[dir="rtl"] .btn-arrow {
 
 .wallet-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
 }
 
 .wallet-primary-actions {
@@ -622,31 +623,68 @@ html[dir="rtl"] .btn-arrow {
   flex-shrink: 0;
 }
 
+/* Compact Balance Mini-Icon Cards */
 .balance-value {
   display: block;
-  font-size: 1.4rem;
-  margin-top: 4px;
+  font-size: 1.02rem;
+  font-weight: 800;
+  margin-top: 2px;
   color: var(--success);
+  line-height: 1.2;
 }
 
 .stat-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+  min-width: 0;
+  transition: transform 0.2s var(--transition-smooth), border-color 0.2s;
+}
+
+.stat-card:hover {
+  border-color: rgba(42, 171, 238, 0.4);
+  transform: translateY(-2px);
+}
+
+.stat-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 0.92rem;
+  background: rgba(42, 171, 238, 0.14);
+  border: 1px solid rgba(42, 171, 238, 0.28);
+  color: #7dd3fc;
+  margin-bottom: 2px;
 }
 
 .stat-label,
 .muted-label {
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .stat-value {
-  font-size: 1.35rem;
+  font-size: 1rem;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .highlight-success {
