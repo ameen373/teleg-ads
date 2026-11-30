@@ -618,7 +618,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     !("fetchAdminOverview" in apiServiceOrCtx);
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
-  const isOwner = isContextObj ? Boolean(apiServiceOrCtx.isOwner) : Boolean(isOwnerArg);
+  const isOwner = Boolean(isContextObj ? apiServiceOrCtx.isOwner : isOwnerArg);
   currentUserId = isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : "";
 
   currentApiService = apiService || null;
@@ -635,8 +635,6 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     adminNavBtn?.remove();
     return { renderAdminPanel, loadAndRenderAdminPending };
   }
-
-  bindPendingChannelsList();
 
   adminSection?.classList.add("owner-unlocked");
   adminNavBtn?.classList.add("owner-unlocked");
