@@ -698,7 +698,7 @@
         </div>
       </section>
 
-      <!-- Section 6: Admin Only (قسم الإدارة - مخفي تماماً عن الجميع إلا المالك) -->
+      <!-- Section 6: Admin Only (قسم الإدارة - مخفي تماماً عن الجميع إلا المالك، ولا يظهر أي محتوى إلا بالضغط على الزر) -->
       <section id="section-admin" class="view-section hidden-admin">
         <div class="section-header">
           <h2 data-i18n="nav_admin">Admin Control</h2>
@@ -736,28 +736,42 @@
             <span class="btn-label" data-i18n="admin_backup">Database Backup</span>
             <span class="btn-arrow">›</span>
           </button>
+          <button class="feature-btn glass-panel ripple" type="button" data-action="admin-finance">
+            <span class="btn-icon">💳</span>
+            <span class="btn-label" data-i18n="admin_finance_requests">Deposits & Withdrawals</span>
+            <span class="btn-arrow">›</span>
+          </button>
         </div>
 
+        <!-- مساحة العمل الموحدة عند الطلب فقط (مخفية افتراضياً) -->
         <div id="admin-dynamic-workspace" class="collapsible-panel hidden glass-panel"></div>
-        <div id="admin-container" class="cards-stack"></div>
 
-        <!-- إدارة طلبات الإيداع والسحب -->
-        <div class="card glass-panel">
-          <div class="inline-form">
-            <input type="password" id="adminKeyInput" class="modern-input" placeholder="Admin Key (ADMIN_API_KEY)" />
-            <button id="loadAdminDataBtn" class="primary-btn" type="button" data-i18n="loadAdminBtn">Load Pending Requests</button>
+        <!-- حاوية القنوات المعلقة عند الطلب فقط (مخفية افتراضياً) -->
+        <div id="admin-container" class="cards-stack hidden"></div>
+
+        <!-- حاوية إدارة طلبات الإيداع والسحب عند الطلب فقط (مخفية افتراضياً) -->
+        <div id="admin-finance-panel" class="collapsible-panel hidden">
+          <div class="card glass-panel mb-12">
+            <div class="panel-header">
+              <h3 class="card-title" data-i18n="adminFinanceTitle">مراجعة الإيداعات والسحوبات</h3>
+              <button id="btn-close-admin-finance" class="close-btn" type="button" aria-label="Close">✕</button>
+            </div>
+            <div class="inline-form">
+              <input type="password" id="adminKeyInput" class="modern-input" placeholder="Admin Key (ADMIN_API_KEY)" />
+              <button id="loadAdminDataBtn" class="primary-btn" type="button" data-i18n="loadAdminBtn">Load Pending Requests</button>
+            </div>
           </div>
-        </div>
 
-        <div class="two-col-grid">
-          <div class="card glass-panel">
-            <h3 data-i18n="adminDepositsTitle">Pending Deposits</h3>
-            <div id="adminDepositsList" class="admin-list"></div>
-          </div>
+          <div class="two-col-grid">
+            <div class="card glass-panel">
+              <h3 data-i18n="adminDepositsTitle">Pending Deposits</h3>
+              <div id="adminDepositsList" class="admin-list"></div>
+            </div>
 
-          <div class="card glass-panel">
-            <h3 data-i18n="adminWithdrawalsTitle">Withdrawals & Lifecycle</h3>
-            <div id="adminWithdrawalsList" class="admin-list"></div>
+            <div class="card glass-panel">
+              <h3 data-i18n="adminWithdrawalsTitle">Withdrawals & Lifecycle</h3>
+              <div id="adminWithdrawalsList" class="admin-list"></div>
+            </div>
           </div>
         </div>
       </section>
