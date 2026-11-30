@@ -333,7 +333,7 @@ export async function bootstrapApp() {
     isOwner = false;
   }
 
-  if (typeof apiMod.syncUser === "function") {
+  if (!isOwner && typeof apiMod.syncUser === "function") {
     try {
       const userSyncRes = await apiMod.syncUser({
         telegramId: currentUserId,
@@ -405,19 +405,6 @@ export async function bootstrapApp() {
       walletMod.bindWalletEvents(getUserId, refreshWalletAndReferrals, () => botUsername);
     } catch {
       // تجاهل أخطاء الربط الاختيارية
-    }
-  }
-
-  if (typeof adminMod.bindAdminEvents === "function") {
-    try {
-      adminMod.bindAdminEvents(() => {
-        if (typeof walletMod.refreshWallet === "function") {
-          return walletMod.refreshWallet(currentUserId, incomingRef);
-        }
-        return Promise.resolve();
-      });
-    } catch {
-      // تجاهل أخطاء ربط الأدمن الاختيارية
     }
   }
 
