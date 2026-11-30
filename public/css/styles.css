@@ -39,6 +39,13 @@
   --radius: 12px;
   --transition-smooth: cubic-bezier(0.22, 1, 0.36, 1);
   --spring-bounce: cubic-bezier(0.34, 1.4, 0.64, 1);
+
+  /* Z-Index Layers */
+  --z-topbar: 50;
+  --z-toast: 150;
+  --z-bottom-nav: 300;
+  --z-modal: 1000;
+  --z-loader: 9999;
 }
 
 *,
@@ -81,15 +88,18 @@ pre {
 }
 
 /* =========================================================
-   2. VISIBILITY & ADMIN HELPERS
+   2. VISIBILITY & ADMIN HELPERS (STRICT ISOLATION)
    ========================================================= */
 .hidden,
 .collapsible-panel.hidden,
-.wallet-history-panel.hidden {
+.wallet-history-panel.hidden,
+.wallet-operation-panel.hidden {
   display: none !important;
 }
 
-.hidden-admin {
+/* Admin elements stay hidden by default unless explicitly unlocked */
+.hidden-admin,
+#section-admin:not(.owner-unlocked) {
   display: none !important;
 }
 
@@ -97,7 +107,8 @@ pre {
   display: flex !important;
 }
 
-section.hidden-admin.owner-unlocked {
+section.hidden-admin.owner-unlocked,
+#section-admin.owner-unlocked {
   display: block !important;
 }
 
@@ -112,7 +123,7 @@ section.hidden-admin.owner-unlocked {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  z-index: 9999;
+  z-index: var(--z-loader);
   gap: 16px;
 }
 
@@ -175,6 +186,17 @@ section.hidden-admin.owner-unlocked {
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
   }
 }
 
@@ -269,7 +291,7 @@ section.hidden-admin.owner-unlocked {
 .top-bar {
   position: sticky;
   top: 0;
-  z-index: 100;
+  z-index: var(--z-topbar);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -282,7 +304,7 @@ section.hidden-admin.owner-unlocked {
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--z-topbar);
 }
 
 .topbar-inner {
@@ -379,7 +401,7 @@ section.hidden-admin.owner-unlocked {
    ========================================================= */
 .view-section {
   display: none;
-  opacity: 1;
+  opacity: 0;
   transform: none;
 }
 
@@ -392,6 +414,7 @@ section.hidden-admin.owner-unlocked {
 
 .tab-section {
   display: none;
+  opacity: 0;
 }
 
 .tab-section.active {
@@ -416,6 +439,7 @@ section.hidden-admin.owner-unlocked {
   font-weight: 700;
 }
 
+/* Scoped exclusively to #section-admin */
 #section-admin .section-header {
   flex-direction: row;
   align-items: center;
@@ -864,6 +888,7 @@ html[dir="rtl"] .btn-arrow {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
 }
 
 .item-top {
@@ -1669,7 +1694,7 @@ select {
   display: flex;
   justify-content: center;
   padding: 0 14px;
-  z-index: 300;
+  z-index: var(--z-bottom-nav);
   pointer-events: none;
 }
 
@@ -1829,7 +1854,7 @@ select {
   display: grid;
   place-items: center;
   padding: 16px;
-  z-index: 1000;
+  z-index: var(--z-modal);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1855,7 +1880,7 @@ select {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  z-index: 1000;
+  z-index: var(--z-modal);
   overscroll-behavior: contain;
   animation: fadeIn 0.22s ease;
 }
@@ -1945,7 +1970,7 @@ select {
   top: 72px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2000;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 8px;
