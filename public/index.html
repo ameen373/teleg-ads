@@ -297,11 +297,11 @@
               <div class="two-col-grid">
                 <div class="form-group">
                   <label for="target-min-price" data-i18n="minPriceLabel">Min CPM ($)</label>
-                  <input id="target-min-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="1" />
+                  <input type="number" id="target-min-price" class="modern-input" min="1" max="3" step="0.5" value="1" />
                 </div>
                 <div class="form-group">
                   <label for="target-max-price" data-i18n="maxPriceLabel">Max CPM ($)</label>
-                  <input id="target-max-price" type="number" class="modern-input" min="1" max="3" step="0.5" value="3" />
+                  <input type="number" id="target-max-price" class="modern-input" min="1" max="3" step="0.5" value="3" />
                 </div>
               </div>
 
@@ -457,7 +457,7 @@
           <button id="refreshWalletBtn" class="secondary-btn btn-sm" type="button" data-i18n="refreshNow">Refresh</button>
         </div>
 
-        <!-- عرض لحظي للأرصدة -->
+        <!-- 1. بطاقات الأرصدة اللحظية -->
         <div class="stats-grid">
           <div class="stat-card glass-panel">
             <span class="stat-label" data-i18n="currentBalance">Current Balance (Ads)</span>
@@ -485,23 +485,76 @@
           </div>
         </div>
 
-        <!-- الإيداع والسحب -->
-        <div class="two-col-grid">
-          <!-- الإيداع -->
-          <div class="card glass-panel">
-            <div class="card-header-row">
-              <h3 data-i18n="depositTitle">Deposit via USDT - BEP20</h3>
-              <button id="openDepositInstructionsBtn" class="secondary-btn btn-sm" type="button" data-i18n="depositInstructionsBtn">Instructions</button>
+        <!-- 2. شريط الأزرار الرئيسي (شحن ➕ / سحب ➖) -->
+        <div class="wallet-primary-actions" role="group" aria-label="Wallet Actions">
+          <button
+            id="btn-toggle-deposit-panel"
+            class="wallet-action-btn wallet-deposit-btn ripple"
+            type="button"
+            data-wallet-panel-trigger="deposit"
+            aria-expanded="false"
+            aria-controls="wallet-deposit-panel"
+          >
+            <span class="wallet-action-icon">➕</span>
+            <div class="wallet-action-text">
+              <strong data-i18n="btnOpenDeposit">Deposit Funds</strong>
+              <small>USDT • BEP20</small>
             </div>
+          </button>
 
-            <p class="muted-note" data-i18n="minDepositNote">Minimum deposit: $10.00 via USDT - BEP20 only.</p>
+          <button
+            id="btn-toggle-withdraw-panel"
+            class="wallet-action-btn wallet-withdraw-btn ripple"
+            type="button"
+            data-wallet-panel-trigger="withdraw"
+            aria-expanded="false"
+            aria-controls="wallet-withdraw-panel"
+          >
+            <span class="wallet-action-icon">➖</span>
+            <div class="wallet-action-text">
+              <strong data-i18n="btnOpenWithdraw">Withdraw Earnings</strong>
+              <small>USDT • TRC20</small>
+            </div>
+          </button>
+        </div>
 
+        <!-- 3A. لوحة الشحن المنظمة (تظهر عند الضغط على زر الشحن ➕) -->
+        <div id="wallet-deposit-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
+          <div class="panel-header">
+            <div class="row-gap">
+              <h3 data-i18n="depositTitle">Deposit via USDT - BEP20</h3>
+              <span class="status-pill status-approved">BEP20</span>
+            </div>
+            <div class="row-gap">
+              <button id="openDepositInstructionsBtn" class="secondary-btn btn-sm" type="button" data-i18n="depositInstructionsBtn">
+                Guide
+              </button>
+              <button id="btn-close-deposit-panel" class="close-btn" type="button" data-wallet-panel-close="deposit" aria-label="Close">✕</button>
+            </div>
+          </div>
+
+          <div class="wallet-steps-guide">
+            <div class="wallet-step-badge">
+              <span class="step-num">1</span>
+              <span data-i18n="depositStep1Short">Copy BEP20 deposit address & send min $10.00 USDT</span>
+            </div>
+            <div class="wallet-step-badge">
+              <span class="step-num">2</span>
+              <span data-i18n="depositStep2Short">Enter exact USD amount & TXID hash below for verification</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="depositAddressInput" data-i18n="depositWalletAddressLabel">Official Deposit Address (USDT - BEP20)</label>
             <div class="copy-box">
               <input type="text" id="depositAddressInput" class="modern-input" readonly value="0xf9278f55585a0e6e35f12299493134056f2f19b0" />
               <button id="copyDepositAddressBtn" class="primary-btn btn-sm" type="button" data-i18n="copyAddress">Copy Address</button>
             </div>
+            <p class="muted-note" data-i18n="minDepositNote">Minimum deposit: $10.00 via USDT - BEP20 only.</p>
+          </div>
 
-            <form id="depositForm" class="form-stack">
+          <form id="depositForm" class="form-stack">
+            <div class="two-col-grid" style="margin-bottom:0;">
               <div class="form-group">
                 <label for="depositAmountInput" data-i18n="depositAmountLabel">Amount (USD) - Min $10.00</label>
                 <input type="number" id="depositAmountInput" class="modern-input" step="0.01" min="10" required placeholder="10.00" />
@@ -510,56 +563,74 @@
                 <label for="depositTxidInput" data-i18n="txidLabel">Transaction ID (TXID)</label>
                 <input type="text" id="depositTxidInput" class="modern-input" required placeholder="0x..." />
               </div>
-              <button type="submit" class="primary-btn full-width" data-i18n="submitDeposit">Submit Deposit for Review</button>
-            </form>
-          </div>
-
-          <!-- السحب -->
-          <div class="card glass-panel">
-            <h3 data-i18n="withdrawTitle">Withdraw via USDT - TRC20</h3>
-            <p class="muted-note" data-i18n="withdrawRulesNote">
-              Min withdrawal $30.00 • Fee $3.00 • 24h holding period applies.
-            </p>
-
-            <form id="saveTrc20Form" class="form-stack inline-form">
-              <div class="form-group flex-1">
-                <label for="trc20AddressInput" data-i18n="trc20AddressLabel">USDT - TRC20 Wallet Address</label>
-                <input type="text" id="trc20AddressInput" class="modern-input" placeholder="T..." />
-              </div>
-              <button type="submit" class="secondary-btn" data-i18n="saveAddressBtn">Save / Update</button>
-            </form>
-
-            <hr class="divider" />
-
-            <form id="withdrawForm" class="form-stack">
-              <div class="form-group">
-                <label for="withdrawAmountInput" data-i18n="withdrawAmountLabel">Withdraw Amount (USD) - Min $30.00</label>
-                <input type="number" id="withdrawAmountInput" class="modern-input" step="0.01" min="30" required placeholder="30.00" />
-              </div>
-              <div class="fee-preview">
-                <span data-i18n="withdrawalFeeLabel">Fee:</span>
-                <strong>$3.00</strong>
-                <span data-i18n="netReceiveLabel">Net Receive:</span>
-                <strong id="withdrawNetPreview">$0.00</strong>
-              </div>
-              <button type="submit" class="primary-btn full-width" data-i18n="submitWithdraw">Confirm Withdrawal</button>
-            </form>
-          </div>
+            </div>
+            <button type="submit" class="primary-btn full-width" data-i18n="submitDeposit">Submit Deposit for Review</button>
+          </form>
         </div>
 
-        <!-- تتبع دورة طلب السحب خطوة بخطوة -->
+        <!-- 3B. لوحة السحب المنظمة (تظهر عند الضغط على زر السحب ➖) -->
+        <div id="wallet-withdraw-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
+          <div class="panel-header">
+            <div class="row-gap">
+              <h3 data-i18n="withdrawTitle">Withdraw via USDT - TRC20</h3>
+              <span class="status-pill status-paused">TRC20</span>
+            </div>
+            <button id="btn-close-withdraw-panel" class="close-btn" type="button" data-wallet-panel-close="withdraw" aria-label="Close">✕</button>
+          </div>
+
+          <div class="wallet-steps-guide">
+            <div class="wallet-step-badge">
+              <span class="step-num">1</span>
+              <span data-i18n="withdrawStep1Short">Save your personal USDT - TRC20 receiving wallet address</span>
+            </div>
+            <div class="wallet-step-badge">
+              <span class="step-num">2</span>
+              <span data-i18n="withdrawStep2Short">Request withdrawal (Min $30.00 • $3.00 network fee • 24h release rule)</span>
+            </div>
+          </div>
+
+          <form id="saveTrc20Form" class="form-stack inline-form">
+            <div class="form-group flex-1" style="margin-bottom:0;">
+              <label for="trc20AddressInput" data-i18n="trc20AddressLabel">USDT - TRC20 Wallet Address</label>
+              <input type="text" id="trc20AddressInput" class="modern-input" placeholder="T..." />
+            </div>
+            <button type="submit" class="secondary-btn" style="align-self:flex-end;" data-i18n="saveAddressBtn">Save / Update</button>
+          </form>
+
+          <hr class="divider" />
+
+          <form id="withdrawForm" class="form-stack">
+            <div class="form-group">
+              <label for="withdrawAmountInput" data-i18n="withdrawAmountLabel">Withdraw Amount (USD) - Min $30.00</label>
+              <input type="number" id="withdrawAmountInput" class="modern-input" step="0.01" min="30" required placeholder="30.00" />
+            </div>
+            <div class="fee-preview">
+              <span>
+                <span data-i18n="withdrawalFeeLabel">Fee:</span>
+                <strong>$3.00</strong>
+              </span>
+              <span>
+                <span data-i18n="netReceiveLabel">Net Receive:</span>
+                <strong id="withdrawNetPreview" class="highlight-success">$0.00</strong>
+              </span>
+            </div>
+            <button type="submit" class="primary-btn full-width" data-i18n="submitWithdraw">Confirm Withdrawal</button>
+          </form>
+        </div>
+
+        <!-- 4. تتبع دورة طلب السحب خطوة بخطوة -->
         <div class="card glass-panel">
           <h3 data-i18n="withdrawalTrackerTitle">Withdrawal Lifecycle Tracker</h3>
           <div id="withdrawalTrackerContainer" class="tracker-list"></div>
         </div>
 
-        <!-- سجل آخر 10 معاملات مالية -->
+        <!-- 5. سجل آخر 10 معاملات مالية -->
         <div class="card glass-panel">
           <h3 data-i18n="recentTxTitle">Recent Transactions (Last 10)</h3>
           <div id="recentTransactionsList" class="tx-list"></div>
         </div>
 
-        <!-- سجل الإيداعات والسحوبات الكامل -->
+        <!-- 6. سجل الإيداعات والسحوبات الكامل -->
         <div class="two-col-grid">
           <div class="card glass-panel">
             <h3 data-i18n="depositsHistoryTitle">Deposits History (USDT - BEP20)</h3>
