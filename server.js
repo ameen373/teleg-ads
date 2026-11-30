@@ -35,30 +35,17 @@ dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PUBLIC_DIR = path.join(__dirname, "public");
 
 const app = express();
 
-// 1. ترتيب Middlewares الأساسي المتوافق مع Vercel Rewrites
-app.set("trust proxy", 1);
 app.use(
   helmet({
-    contentSecurityPolicy: false,
-    crossOriginResourcePolicy: { policy: "cross-origin" }
+    contentSecurityPolicy: false
   })
 );
 app.use(cors());
 app.use(express.json({ limit: "25mb" }));
-app.use(express.urlencoded({ extended: true, limit: "25mb" }));
-
-// خدمة الملفات الثابتة من public/ قبل مسارات الـ SPA Fallback
-app.use(
-  express.static(PUBLIC_DIR, {
-    index: false,
-    etag: true,
-    maxAge: "1h"
-  })
-);
+app.use(express.static(path.join(__dirname, "public")));
 
 let TelegramBot = null;
 try {
@@ -115,7 +102,7 @@ const BOT_USERNAME = (process.env.BOT_USERNAME || CONFIG.BOT_USERNAME || "adTele
   .trim()
   .replace(/^@/, "");
 
-// عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام رقمي صريح
+// عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام
 const OWNER_ID = String(
   process.env.OWNER_TELEGRAM_ID || process.env.ADMIN_TELEGRAM_ID || ""
 ).trim();
@@ -123,9 +110,9 @@ const OWNER_ID = String(
 const EXTRA_ADMIN_IDS = (process.env.ADMIN_TELEGRAM_IDS || "")
   .split(",")
   .map((id) => id.trim())
-  .filter((id) => /^\d+$/.test(id));
+  .filter(Boolean);
 
-const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter((id) => /^\d+$/.test(id)));
+const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
 
 const bot = BOT_TOKEN && TelegramBot ? new TelegramBot(BOT_TOKEN, { polling: false }) : null;
 
@@ -173,16 +160,9 @@ function sortByCreatedAtDesc(items) {
   return [...items].sort((a, b) => toTimeMs(b?.createdAt) - toTimeMs(a?.createdAt));
 }
 
-function safeEqualString(a, b) {
-  const strA = String(a || "");
-  const strB = String(b || "");
-  if (!strA || !strB || strA.length !== strB.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(strA, "utf8"), Buffer.from(strB, "utf8"));
-}
-
 function isUserAdmin(uid) {
   const cleanId = String(uid || "").trim();
-  if (!cleanId || !/^\d+$/.test(cleanId)) return false;
+  if (!cleanId) return false;
   if (ADMIN_IDS.size === 0) return false;
   return ADMIN_IDS.has(cleanId);
 }
@@ -220,21 +200,14 @@ async function telegramApi(method, body = {}) {
   return data.result;
 }
 
-// ==================== التحقق الأمني الصارم من جلسة تيليجرام وصلاحيات المالك ====================
+// ==================== التحقق الأمني من جلسة تيليجرام وصلاحيات المالك ====================
 
 function verifyTelegramWebAppData(initData) {
-  if (!initData || typeof initData !== "string" || !BOT_TOKEN) return null;
+  if (!initData || !BOT_TOKEN) return null;
   try {
     const urlParams = new URLSearchParams(initData);
     const hash = urlParams.get("hash");
     if (!hash) return null;
-
-    const authDate = Number(urlParams.get("auth_date") || 0);
-    if (!Number.isFinite(authDate) || authDate <= 0) return null;
-
-    // رفض الجلسات المنتهية (أكثر من 24 ساعة)
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (nowSec - authDate > 86400) return null;
 
     urlParams.delete("hash");
     const dataCheckString = Array.from(urlParams.entries())
@@ -252,26 +225,17 @@ function verifyTelegramWebAppData(initData) {
       .update(dataCheckString)
       .digest("hex");
 
-    if (!safeEqualString(calculatedHash, hash)) return null;
+    if (calculatedHash !== hash) return null;
 
     const userRaw = urlParams.get("user");
-    if (!userRaw) return null;
-    const parsedUser = JSON.parse(userRaw);
-    if (!parsedUser || !parsedUser.id) return null;
-    return parsedUser;
+    return userRaw ? JSON.parse(userRaw) : null;
   } catch {
     return null;
   }
 }
 
 const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
-  // تصفير أي قيم سابقة لمنع التلوث عبر الطلبات
-  req.tgUser = null;
-  req.uid = "";
-  req.isOwner = false;
-  req.isAdmin = false;
-
-  const initData = String(req.headers["x-telegram-init-data"] || "").trim();
+  const initData = req.headers["x-telegram-init-data"];
   const verifiedUser = verifyTelegramWebAppData(initData);
 
   if (!verifiedUser || !verifiedUser.id) {
@@ -279,37 +243,24 @@ const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
     return res.status(401).json({ error: "Unauthorized Telegram session" });
   }
 
-  const verifiedUid = String(verifiedUser.id).trim();
-  const adminStatus = isUserAdmin(verifiedUid);
-
   req.tgUser = verifiedUser;
-  req.uid = verifiedUid;
-  req.isOwner = adminStatus;
-  req.isAdmin = adminStatus;
+  req.uid = String(verifiedUser.id);
+  req.isOwner = isUserAdmin(req.uid);
   next();
 });
 
 const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
-  // يجب أن يكون المستخدم موثقاً عبر جلسة تيليجرام ومسجلاً ضمن ADMIN_IDS
-  if (!req.tgUser || !req.uid || req.isOwner !== true || req.isAdmin !== true || !isUserAdmin(req.uid)) {
+  const providedKey = String(req.header("x-admin-key") || "").trim();
+  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
+
+  if (!req.isOwner && !hasValidApiKey) {
     await logSecurityEvent("ADMIN_BREACH_ATTEMPT", {
-      userId: req.tgUser?.id || null,
-      username: req.tgUser?.username || null,
+      userId: req.tgUser?.id,
+      username: req.tgUser?.username,
       path: req.path
     });
     return res.status(403).json({ error: "Forbidden: Owner access only" });
   }
-
-  // إذا تم ضبط ADMIN_API_KEY على الخادم، يتم التحقق الإضافي منه عند طلبه
-  const providedKey = String(req.header("x-admin-key") || "").trim();
-  if (providedKey && config.adminApiKey && !safeEqualString(providedKey, config.adminApiKey)) {
-    await logSecurityEvent("ADMIN_INVALID_KEY_ATTEMPT", {
-      userId: req.tgUser.id,
-      path: req.path
-    });
-    return res.status(403).json({ error: "Forbidden: Invalid admin key" });
-  }
-
   next();
 });
 
@@ -354,7 +305,7 @@ async function ensureUserDoc(uid, extra = {}) {
     if (extra.username && !existing.username) updates.username = extra.username;
     if (extra.firstName && !existing.firstName) updates.firstName = extra.firstName;
 
-    // فرض تطابق الدور في قاعدة البيانات مع قائمة ADMIN_IDS الفعلية
+    // ضمان عدم بقاء أي مستخدم عادي بدور admin إذا لم يكن في ADMIN_IDS
     const targetRole = shouldBeAdmin ? "admin" : "user";
     if (existing.role !== targetRole) {
       updates.role = targetRole;
@@ -380,18 +331,6 @@ async function ensureUserDoc(uid, extra = {}) {
     }
     return existing;
   });
-}
-
-function sanitizeUserForClient(userData, isVerifiedAdmin) {
-  const base = { ...(userData || {}) };
-  delete base.role;
-  delete base.isAdmin;
-  delete base.isOwner;
-  delete base.ownerOnly;
-  if (isVerifiedAdmin === true) {
-    base.role = "admin";
-  }
-  return base;
 }
 
 async function releaseMatureEarningsForUser(uid) {
@@ -1342,7 +1281,7 @@ async function runFullMonitoringCycle() {
 
 // ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
 
-const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
+const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000; // كل دقيقتين كحد أقصى
 let inMemoryLastSyncAt = 0;
 
 async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false } = {}) {
@@ -1573,23 +1512,16 @@ app.post(
 
     const lang = req.body?.lang || req.tgUser.language_code || "ar";
     const invite = buildReferralInvitePayload(req.uid, lang);
-    const verifiedAdmin = req.isOwner === true && req.isAdmin === true;
 
-    const payload = {
+    res.json({
       success: true,
-      uid: req.uid,
+      isOwner: Boolean(req.isOwner),
+      isAdmin: Boolean(req.isOwner),
+      ownerOnly: Boolean(req.isOwner),
       officialChannel: process.env.OFFICIAL_CHANNEL_URL || "https://t.me/TelegaAdsOfficial",
       botUsername: BOT_USERNAME,
       referral: invite
-    };
-
-    if (verifiedAdmin) {
-      payload.isOwner = true;
-      payload.isAdmin = true;
-      payload.ownerOnly = true;
-    }
-
-    res.json(payload);
+    });
   })
 );
 
@@ -1612,26 +1544,22 @@ app.post(
       referredBy: req.body?.referredBy || req.body?.startParam
     });
     await releaseMatureEarningsForUser(req.uid);
-
     const freshSnap = await collections.users.doc(req.uid).get();
     const userData = freshSnap.data() || user;
-    const verifiedAdmin = req.isOwner === true && req.isAdmin === true;
-    const safeUser = sanitizeUserForClient(userData, verifiedAdmin);
+    const safeUser = {
+      ...userData,
+      role: req.isOwner ? "admin" : "user"
+    };
     const lang = req.body?.lang || req.tgUser.language_code || "ar";
     const invite = buildReferralInvitePayload(safeUser.referralCode || req.uid, lang);
 
-    const payload = {
+    return res.json({
       user: safeUser,
+      isOwner: Boolean(req.isOwner),
+      isAdmin: Boolean(req.isOwner),
+      ownerOnly: Boolean(req.isOwner),
       referral: invite
-    };
-
-    if (verifiedAdmin) {
-      payload.isOwner = true;
-      payload.isAdmin = true;
-      payload.ownerOnly = true;
-    }
-
-    return res.json(payload);
+    });
   })
 );
 
@@ -3072,7 +3000,7 @@ app.get(
     const snap = await collections.notifications.where("userId", "==", req.uid).get();
     let notifications = snap.docs.map((d) => d.data());
 
-    if (req.isOwner === true && req.isAdmin === true) {
+    if (req.isOwner) {
       const adminSnap = await collections.notifications
         .where("targetTelegramId", "==", "ADMIN")
         .get();
@@ -3583,7 +3511,7 @@ app.post(
 const cronSyncHandler = asyncHandler(async (req, res) => {
   const bearerSecret = req.headers.authorization?.replace(/^Bearer\s+/i, "");
   const secret = req.headers["x-cron-secret"] || req.query.secret || bearerSecret;
-  if (process.env.CRON_SECRET && !safeEqualString(secret, process.env.CRON_SECRET)) {
+  if (process.env.CRON_SECRET && secret !== process.env.CRON_SECRET) {
     return res.status(401).json({ error: "Unauthorized cron" });
   }
 
@@ -3599,19 +3527,13 @@ const cronSyncHandler = asyncHandler(async (req, res) => {
 app.get("/api/cron/sync", cronSyncHandler);
 app.post("/api/cron/run", cronSyncHandler);
 
-// ==================== حماية مسارات API غير المعرّفة وتقديم الواجهة ====================
+// ==================== تقديم الواجهة ومعالجة الأخطاء ====================
 
-app.all("/api/*", (_req, res) => {
-  return res.status(404).json({ error: "API route not found" });
-});
-
-app.get("*", (req, res, next) => {
-  // إذا كان الطلب لملف ثابت بامتداد (مثل .js / .css / .png) ولم يُعثر عليه في public/
-  if (path.extname(req.path)) {
-    return res.status(404).end();
+app.use((req, res, next) => {
+  if (req.method !== "GET" || req.path.startsWith("/api/")) {
+    return next();
   }
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-  return res.sendFile(path.join(PUBLIC_DIR, "index.html"));
+  res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
 app.use((err, _req, res, _next) => {
