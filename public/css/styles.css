@@ -345,6 +345,30 @@ section.hidden-admin.owner-unlocked {
   font-weight: 700;
 }
 
+#section-admin .section-header {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+#section-admin .action-grid {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+#section-admin .feature-btn {
+  padding: 13px 14px;
+  font-size: 0.9rem;
+  min-height: 54px;
+}
+
+#section-admin .feature-btn.active {
+  border-color: var(--accent-primary);
+  background: linear-gradient(135deg, rgba(42, 171, 238, 0.2), rgba(23, 32, 54, 0.88));
+  box-shadow: 0 8px 22px rgba(42, 171, 238, 0.22);
+}
+
 .collapsible-panel {
   border-radius: var(--radius-md);
   padding: 16px;
@@ -361,7 +385,8 @@ section.hidden-admin.owner-unlocked {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 .panel-header h3 {
@@ -448,7 +473,7 @@ section.hidden-admin.owner-unlocked {
   font-size: 0.98rem;
   font-weight: 600;
   cursor: pointer;
-  transition: transform 0.22s var(--transition-smooth), border-color 0.22s;
+  transition: transform 0.22s var(--transition-smooth), border-color 0.22s, background 0.22s;
   text-align: start;
 }
 
@@ -463,16 +488,19 @@ section.hidden-admin.owner-unlocked {
 .feature-btn .btn-icon {
   font-size: 1.3rem;
   margin-inline-end: 14px;
+  flex-shrink: 0;
 }
 
 .btn-label {
   flex: 1;
+  min-width: 0;
 }
 
 .btn-arrow {
   font-size: 1.3rem;
   color: var(--text-muted);
   transition: transform 0.2s;
+  flex-shrink: 0;
 }
 
 html[dir="rtl"] .btn-arrow {
@@ -495,9 +523,9 @@ html[dir="rtl"] .btn-arrow {
 
 .two-col-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 18px;
-  margin-bottom: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
 }
 
 .wallet-grid {
@@ -725,8 +753,8 @@ html[dir="rtl"] .btn-arrow {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 18px;
-  margin-bottom: 18px;
+  padding: 16px;
+  margin-bottom: 14px;
 }
 
 .card h2,
@@ -772,6 +800,7 @@ html[dir="rtl"] .btn-arrow {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .item-header,
@@ -1388,6 +1417,7 @@ select {
 .tx-sub {
   font-size: 0.82rem;
   color: var(--muted);
+  word-break: break-all;
 }
 
 .tx-right {
@@ -1484,6 +1514,7 @@ select {
 .admin-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-top: 10px;
 }
@@ -1779,6 +1810,10 @@ html[dir="rtl"] .nav-badge {
   height: 32px;
   border-radius: 50%;
   cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .modal-body {
