@@ -450,7 +450,7 @@
         </div>
       </section>
 
-      <!-- Section 5: Wallet (المحفظة + السجل الكامل) -->
+      <!-- Section 5: Wallet (المحفظة) -->
       <section id="section-wallet" class="view-section">
         <div class="section-header">
           <h2 data-i18n="walletTitle">Wallet</h2>
@@ -618,52 +618,82 @@
           </form>
         </div>
 
-        <!-- 4. تتبع دورة طلب السحب خطوة بخطوة -->
-        <div class="card glass-panel">
-          <h3 data-i18n="withdrawalTrackerTitle">Withdrawal Lifecycle Tracker</h3>
-          <div id="withdrawalTrackerContainer" class="tracker-list"></div>
+        <!-- 4. أزرار عرض سجلات الإيداعات والسحوبات عند الطلب فقط -->
+        <div class="wallet-history-actions row-gap" role="group" aria-label="Wallet History Controls">
+          <button
+            id="btn-show-deposits-history"
+            class="secondary-btn full-width"
+            type="button"
+            data-wallet-history-trigger="deposits"
+            aria-expanded="false"
+            aria-controls="wallet-deposits-history-panel"
+          >
+            <span data-i18n="btnShowDepositsHistory">📥 سجلات الإيداعات</span>
+          </button>
+
+          <button
+            id="btn-show-withdrawals-history"
+            class="secondary-btn full-width"
+            type="button"
+            data-wallet-history-trigger="withdrawals"
+            aria-expanded="false"
+            aria-controls="wallet-withdrawals-history-panel"
+          >
+            <span data-i18n="btnShowWithdrawalsHistory">📤 سجلات السحوبات</span>
+          </button>
         </div>
 
-        <!-- 5. سجل آخر 10 معاملات مالية -->
-        <div class="card glass-panel">
-          <h3 data-i18n="recentTxTitle">Recent Transactions (Last 10)</h3>
-          <div id="recentTransactionsList" class="tx-list"></div>
-        </div>
-
-        <!-- 6. سجل الإيداعات والسحوبات الكامل -->
-        <div class="two-col-grid">
-          <div class="card glass-panel">
+        <!-- 5A. حاوية سجلات الإيداعات (مخفية افتراضياً ولا تظهر إلا عند الضغط على الزر) -->
+        <div id="wallet-deposits-history-panel" class="collapsible-panel card glass-panel hidden">
+          <div class="panel-header">
             <h3 data-i18n="depositsHistoryTitle">Deposits History (USDT - BEP20)</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th data-i18n="colAmount">Amount</th>
-                    <th data-i18n="colTxid">TXID</th>
-                    <th data-i18n="colStatus">Status</th>
-                    <th data-i18n="colDate">Date</th>
-                  </tr>
-                </thead>
-                <tbody id="depositsHistoryBody"></tbody>
-              </table>
-            </div>
+            <button
+              id="btn-close-deposits-history"
+              class="close-btn"
+              type="button"
+              data-wallet-history-close="deposits"
+              aria-label="Close"
+            >✕</button>
           </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-i18n="colAmount">Amount</th>
+                  <th data-i18n="colTxid">TXID</th>
+                  <th data-i18n="colStatus">Status</th>
+                  <th data-i18n="colDate">Date</th>
+                </tr>
+              </thead>
+              <tbody id="depositsHistoryBody"></tbody>
+            </table>
+          </div>
+        </div>
 
-          <div class="card glass-panel">
+        <!-- 5B. حاوية سجلات السحوبات (مخفية افتراضياً ولا تظهر إلا عند الضغط على الزر) -->
+        <div id="wallet-withdrawals-history-panel" class="collapsible-panel card glass-panel hidden">
+          <div class="panel-header">
             <h3 data-i18n="withdrawalsHistoryTitle">Withdrawals History (USDT - TRC20)</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th data-i18n="colAmount">Amount</th>
-                    <th data-i18n="colNet">Net</th>
-                    <th data-i18n="colAddress">Address</th>
-                    <th data-i18n="colStatus">Status</th>
-                  </tr>
-                </thead>
-                <tbody id="withdrawalsHistoryBody"></tbody>
-              </table>
-            </div>
+            <button
+              id="btn-close-withdrawals-history"
+              class="close-btn"
+              type="button"
+              data-wallet-history-close="withdrawals"
+              aria-label="Close"
+            >✕</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-i18n="colAmount">Amount</th>
+                  <th data-i18n="colNet">Net</th>
+                  <th data-i18n="colAddress">Address</th>
+                  <th data-i18n="colStatus">Status</th>
+                </tr>
+              </thead>
+              <tbody id="withdrawalsHistoryBody"></tbody>
+            </table>
           </div>
         </div>
       </section>
