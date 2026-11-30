@@ -282,9 +282,12 @@ export const ar = {
   colFriendUid: "معرف الصديق",
   colFriendEarned: "إجمالي أرباح الصديق",
 
-  // لوحة الإدارة
+  // لوحة الإدارة (العرض عند الطلب فقط)
   adminTitle: "لوحة الإدارة",
+  adminFinanceTitle: "مراجعة الإيداعات والسحوبات",
   adminPendingTitle: "قنوات بانتظار الموافقة أو الرفض (أقل من 1000 مشترك)",
+  adminNoPendingChannels: "لا توجد قنوات بانتظار الموافقة حالياً.",
+  adminLoadingSection: "جاري تحميل بيانات القسم المطلوب...",
   loadAdminBtn: "تحميل طلبات المراجعة",
   adminDepositsTitle: "طلبات الإيداع بانتظار المراجعة",
   adminWithdrawalsTitle: "طلبات السحب ومتابعة مراحلها",
@@ -293,5 +296,9 @@ export const ar = {
   admin_shield: "درع الحماية وسجلات الأمان",
   admin_pending_channels: "القنوات بانتظار المراجعة",
   admin_health: "حالة الخادم والبوت",
-  admin_backup: "نسخ احتياطي لقاعدة البيانات"
+  admin_backup: "نسخ احتياطي لقاعدة البيانات",
+  admin_finance_requests: "الإيداعات والسحوبات",
+  admin_run_backup_btn: "💾 إنشاء نسخة احتياطية الآن",
+  admin_send_broadcast_btn: "إرسال الإشعار الجماعي الآن",
+  admin_broadcast_placeholder: "اكتب الرسالة الجماعية لجميع المستخدمين..."
 };
