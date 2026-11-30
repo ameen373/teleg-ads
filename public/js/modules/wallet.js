@@ -30,6 +30,13 @@ let activeBotUsername = "adTelega_bot";
 let latestInvitePayload = null;
 let latestAdvertiserBalance = 0;
 
+// حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
+let activeHistoryTab = null; // null | "deposits" | "withdrawals"
+let cachedDeposits = [];
+let cachedWithdrawals = [];
+let hasLoadedDeposits = false;
+let hasLoadedWithdrawals = false;
+
 const helpersReady = Promise.all([
   safeImport("./api.js").then((mod) => {
     optionalApi = mod || {};
@@ -308,6 +315,267 @@ export function openWalletActionPanel(targetPanel = null) {
   }
 }
 
+function clearHistoryDomBodies() {
+  const depBody = document.getElementById("depositsHistoryBody");
+  const wdBody = document.getElementById("withdrawalsHistoryBody");
+  if (depBody) depBody.innerHTML = "";
+  if (wdBody) wdBody.innerHTML = "";
+}
+
+/**
+ * إخفاء السجلات تماماً وإعادة ضبط الحالة حتى يضغط المستخدم على الزر المطلوب
+ * @param {{ clearCache?: boolean }} options
+ */
+export function hideWalletHistoryPanels(options = {}) {
+  const { clearCache = false } = options;
+  activeHistoryTab = null;
+
+  if (clearCache) {
+    cachedDeposits = [];
+    cachedWithdrawals = [];
+    hasLoadedDeposits = false;
+    hasLoadedWithdrawals = false;
+  }
+
+  const depPanel = document.getElementById("wallet-deposits-history-panel");
+  const wdPanel = document.getElementById("wallet-withdrawals-history-panel");
+  const depBtn = document.getElementById("btn-show-deposits-history");
+  const wdBtn = document.getElementById("btn-show-withdrawals-history");
+
+  if (depPanel) depPanel.classList.add("hidden");
+  if (wdPanel) wdPanel.classList.add("hidden");
+
+  if (depBtn) {
+    depBtn.classList.remove("active");
+    depBtn.setAttribute("aria-expanded", "false");
+  }
+  if (wdBtn) {
+    wdBtn.classList.remove("active");
+    wdBtn.setAttribute("aria-expanded", "false");
+  }
+
+  clearHistoryDomBodies();
+}
+
+function renderDepositsTableRows(deposits) {
+  const depBody = document.getElementById("depositsHistoryBody");
+  if (!depBody) return;
+
+  const noDataLabel = escapeHtml(safeTranslate("noData", "لا توجد سجلات إيداع"));
+  if (!Array.isArray(deposits) || deposits.length === 0) {
+    depBody.innerHTML = `<tr><td colspan="4">${noDataLabel}</td></tr>`;
+    return;
+  }
+
+  depBody.innerHTML = deposits
+    .map((d) => {
+      const amountStr = escapeHtml(formatMoney(d?.amountUsd ?? d?.amount ?? 0));
+      const txidStr = escapeHtml(d?.txid || d?.txHash || "");
+      const statusStr = escapeHtml(d?.status || "");
+      const dateStr = escapeHtml(formatTimestamp(d?.createdAt));
+      return `
+        <tr>
+          <td>${amountStr}</td>
+          <td><code>${txidStr}</code></td>
+          <td><span class="badge ${statusStr}">${statusStr}</span></td>
+          <td>${dateStr}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function renderWithdrawalsTableRows(withdrawals) {
+  const wdBody = document.getElementById("withdrawalsHistoryBody");
+  if (!wdBody) return;
+
+  const noDataLabel = escapeHtml(safeTranslate("noData", "لا توجد سجلات سحب"));
+  if (!Array.isArray(withdrawals) || withdrawals.length === 0) {
+    wdBody.innerHTML = `<tr><td colspan="4">${noDataLabel}</td></tr>`;
+    return;
+  }
+
+  wdBody.innerHTML = withdrawals
+    .map((w) => {
+      const amountStr = escapeHtml(formatMoney(w?.amountUsd ?? w?.amount ?? 0));
+      const netAmountStr = escapeHtml(formatMoney(w?.netAmountUsd ?? 0));
+      const addressStr = escapeHtml(w?.trc20Address || w?.trc20WalletAddress || "");
+      const statusStr = escapeHtml(w?.status || "");
+      return `
+        <tr>
+          <td>${amountStr}</td>
+          <td>${netAmountStr}</td>
+          <td><code>${addressStr}</code></td>
+          <td><span class="badge ${statusStr}">${statusStr}</span></td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function renderHistoryLoading(type) {
+  const loadingText = escapeHtml(safeTranslate("loading", "جاري التحميل..."));
+  if (type === "deposits") {
+    const depBody = document.getElementById("depositsHistoryBody");
+    if (depBody) {
+      depBody.innerHTML = `<tr><td colspan="4">${loadingText}</td></tr>`;
+    }
+  } else if (type === "withdrawals") {
+    const wdBody = document.getElementById("withdrawalsHistoryBody");
+    if (wdBody) {
+      wdBody.innerHTML = `<tr><td colspan="4">${loadingText}</td></tr>`;
+    }
+  }
+}
+
+async function fetchUserDepositsOnDemand(userId, force = false) {
+  if (!force && hasLoadedDeposits) {
+    return cachedDeposits;
+  }
+  await helpersReady;
+
+  if (typeof optionalApi.getDepositHistory === "function") {
+    const res = await optionalApi.getDepositHistory(userId);
+    const list = Array.isArray(res) ? res : res?.deposits || [];
+    cachedDeposits = list;
+    hasLoadedDeposits = true;
+    return list;
+  }
+
+  if (typeof optionalApi.fetchWalletOverview === "function") {
+    const data = await optionalApi.fetchWalletOverview(userId);
+    const list = Array.isArray(data?.deposits) ? data.deposits : [];
+    cachedDeposits = list;
+    if (Array.isArray(data?.withdrawals)) {
+      cachedWithdrawals = data.withdrawals;
+      hasLoadedWithdrawals = true;
+    }
+    hasLoadedDeposits = true;
+    return list;
+  }
+
+  return [];
+}
+
+async function fetchUserWithdrawalsOnDemand(userId, force = false) {
+  if (!force && hasLoadedWithdrawals) {
+    return cachedWithdrawals;
+  }
+  await helpersReady;
+
+  if (typeof optionalApi.getWithdrawalHistory === "function") {
+    const res = await optionalApi.getWithdrawalHistory(userId);
+    const list = Array.isArray(res) ? res : res?.withdrawals || [];
+    cachedWithdrawals = list;
+    hasLoadedWithdrawals = true;
+    return list;
+  }
+
+  if (typeof optionalApi.fetchWalletOverview === "function") {
+    const data = await optionalApi.fetchWalletOverview(userId);
+    const list = Array.isArray(data?.withdrawals) ? data.withdrawals : [];
+    cachedWithdrawals = list;
+    if (Array.isArray(data?.deposits)) {
+      cachedDeposits = data.deposits;
+      hasLoadedDeposits = true;
+    }
+    hasLoadedWithdrawals = true;
+    return list;
+  }
+
+  return [];
+}
+
+/**
+ * فتح أو تبديل أو إغلاق سجل الإيداعات أو سجل السحوبات عند الضغط على الزر فقط
+ * @param {"deposits" | "withdrawals" | null} targetType
+ * @param {{ forceRefresh?: boolean }} options
+ */
+export async function toggleWalletHistory(targetType, options = {}) {
+  const { forceRefresh = false } = options;
+  const depPanel = document.getElementById("wallet-deposits-history-panel");
+  const wdPanel = document.getElementById("wallet-withdrawals-history-panel");
+  const depBtn = document.getElementById("btn-show-deposits-history");
+  const wdBtn = document.getElementById("btn-show-withdrawals-history");
+
+  if (!targetType) {
+    hideWalletHistoryPanels();
+    return;
+  }
+
+  // إذا ضغط المستخدم مرة أخرى على الزر المفتوح حالياً، يتم إخفاؤه
+  if (!forceRefresh && activeHistoryTab === targetType) {
+    hideWalletHistoryPanels();
+    return;
+  }
+
+  activeHistoryTab = targetType;
+  const showDeposits = targetType === "deposits";
+  const showWithdrawals = targetType === "withdrawals";
+
+  if (depPanel) depPanel.classList.toggle("hidden", !showDeposits);
+  if (wdPanel) wdPanel.classList.toggle("hidden", !showWithdrawals);
+
+  if (depBtn) {
+    depBtn.classList.toggle("active", showDeposits);
+    depBtn.setAttribute("aria-expanded", String(showDeposits));
+  }
+  if (wdBtn) {
+    wdBtn.classList.toggle("active", showWithdrawals);
+    wdBtn.setAttribute("aria-expanded", String(showWithdrawals));
+  }
+
+  const uid = activeUserId || "";
+  if (!uid) {
+    if (showDeposits) renderDepositsTableRows([]);
+    if (showWithdrawals) renderWithdrawalsTableRows([]);
+    return;
+  }
+
+  renderHistoryLoading(targetType);
+
+  try {
+    if (showDeposits) {
+      const deposits = await fetchUserDepositsOnDemand(uid, forceRefresh);
+      if (activeHistoryTab === "deposits") {
+        renderDepositsTableRows(deposits);
+        depPanel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } else if (showWithdrawals) {
+      const withdrawals = await fetchUserWithdrawalsOnDemand(uid, forceRefresh);
+      if (activeHistoryTab === "withdrawals") {
+        renderWithdrawalsTableRows(withdrawals);
+        wdPanel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+  } catch (err) {
+    if (showDeposits) renderDepositsTableRows([]);
+    if (showWithdrawals) renderWithdrawalsTableRows([]);
+    notify(err?.message || "تعذر تحميل السجلات", "error");
+  }
+}
+
+function bindWalletHistoryButtons() {
+  const triggers = document.querySelectorAll("[data-wallet-history-trigger]");
+  triggers.forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "true";
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-wallet-history-trigger");
+      toggleWalletHistory(target).catch(() => {});
+    });
+  });
+
+  const closers = document.querySelectorAll("[data-wallet-history-close]");
+  closers.forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "true";
+    btn.addEventListener("click", () => {
+      hideWalletHistoryPanels();
+    });
+  });
+}
+
 function bindWalletActionPanels() {
   const triggers = document.querySelectorAll("[data-wallet-panel-trigger]");
   triggers.forEach((btn) => {
@@ -517,58 +785,6 @@ function renderWithdrawalTracker(withdrawals) {
     .join("");
 }
 
-function renderHistoryTables(deposits, withdrawals) {
-  const depBody = document.getElementById("depositsHistoryBody");
-  const wdBody = document.getElementById("withdrawalsHistoryBody");
-  const noDataLabel = escapeHtml(safeTranslate("noData", "لا توجد بيانات"));
-
-  if (depBody) {
-    if (!Array.isArray(deposits) || deposits.length === 0) {
-      depBody.innerHTML = `<tr><td colspan="4">${noDataLabel}</td></tr>`;
-    } else {
-      depBody.innerHTML = deposits
-        .map((d) => {
-          const amountStr = escapeHtml(formatMoney(d?.amountUsd ?? d?.amount ?? 0));
-          const txidStr = escapeHtml(d?.txid || d?.txHash || "");
-          const statusStr = escapeHtml(d?.status || "");
-          const dateStr = escapeHtml(formatTimestamp(d?.createdAt));
-          return `
-          <tr>
-            <td>${amountStr}</td>
-            <td><code>${txidStr}</code></td>
-            <td><span class="badge ${statusStr}">${statusStr}</span></td>
-            <td>${dateStr}</td>
-          </tr>
-        `;
-        })
-        .join("");
-    }
-  }
-
-  if (wdBody) {
-    if (!Array.isArray(withdrawals) || withdrawals.length === 0) {
-      wdBody.innerHTML = `<tr><td colspan="4">${noDataLabel}</td></tr>`;
-    } else {
-      wdBody.innerHTML = withdrawals
-        .map((w) => {
-          const amountStr = escapeHtml(formatMoney(w?.amountUsd ?? w?.amount ?? 0));
-          const netAmountStr = escapeHtml(formatMoney(w?.netAmountUsd ?? 0));
-          const addressStr = escapeHtml(w?.trc20Address || w?.trc20WalletAddress || "");
-          const statusStr = escapeHtml(w?.status || "");
-          return `
-          <tr>
-            <td>${amountStr}</td>
-            <td>${netAmountStr}</td>
-            <td><code>${addressStr}</code></td>
-            <td><span class="badge ${statusStr}">${statusStr}</span></td>
-          </tr>
-        `;
-        })
-        .join("");
-    }
-  }
-}
-
 export async function refreshWallet(userId, referredBy = "") {
   if (!userId) return null;
   activeUserId = userId;
@@ -595,11 +811,29 @@ export async function refreshWallet(userId, referredBy = "") {
     }
   }
 
+  // تحديث الكاش الداخلي فقط دون عرض السجلات تلقائياً ما لم يكن التبويب مفتوحاً بالفعل
+  if (Array.isArray(data.deposits)) {
+    cachedDeposits = data.deposits;
+    hasLoadedDeposits = true;
+  }
+  if (Array.isArray(data.withdrawals)) {
+    cachedWithdrawals = data.withdrawals;
+    hasLoadedWithdrawals = true;
+  }
+
   renderBalances(data.wallet);
   renderTransactionsList(data.recentTransactions || data.transactions || []);
   renderRecentTransactions(data.recentTransactions || []);
   renderWithdrawalTracker(data.withdrawals || []);
-  renderHistoryTables(data.deposits || [], data.withdrawals || []);
+
+  if (activeHistoryTab === "deposits") {
+    renderDepositsTableRows(cachedDeposits);
+  } else if (activeHistoryTab === "withdrawals") {
+    renderWithdrawalsTableRows(cachedWithdrawals);
+  } else {
+    hideWalletHistoryPanels();
+  }
+
   return data;
 }
 
@@ -640,6 +874,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   };
 
   bindWalletActionPanels();
+  bindWalletHistoryButtons();
   bindReferralEvents(resolveUserId, getBotUsername);
 
   const refreshBtn = document.getElementById("refreshWalletBtn");
@@ -724,6 +959,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
       throw new Error("يرجى إدخال رقم المعاملة (TXID)");
     }
     await optionalApi.createDepositRequest(uid, amountUsd, txid);
+    hasLoadedDeposits = false;
     form.reset();
     openWalletActionPanel(null);
     notify("تم إرسال طلب الإيداع للمراجعة الإدارية بنجاح", "success");
@@ -745,6 +981,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
       throw new Error("الحد الأدنى للسحب هو $30.00 عبر USDT - TRC20");
     }
     await optionalApi.createWithdrawalRequest(uid, amountUsd, trc20Address);
+    hasLoadedWithdrawals = false;
     form.reset();
     if (netPreview) netPreview.textContent = "$0.00";
     openWalletActionPanel(null);
@@ -764,6 +1001,8 @@ export function initWalletModule(ctx) {
   if (ctx && typeof ctx === "object" && ctx.user) {
     renderBalances(ctx.user);
   }
+
+  hideWalletHistoryPanels();
   bindWalletEvents(
     () => activeUserId || uid,
     () => (activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)),
@@ -774,6 +1013,7 @@ export function initWalletModule(ctx) {
   if (walletNavBtn && !walletNavBtn.dataset.walletRefreshBound) {
     walletNavBtn.dataset.walletRefreshBound = "true";
     walletNavBtn.addEventListener("click", () => {
+      hideWalletHistoryPanels();
       if (ctx && typeof ctx === "object" && ctx.user) {
         renderBalances(ctx.user);
       }
@@ -786,6 +1026,8 @@ export function initWalletModule(ctx) {
 
   return {
     openPanel: openWalletActionPanel,
+    openHistory: toggleWalletHistory,
+    hideHistory: hideWalletHistoryPanels,
     renderWallet: () =>
       activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)
   };
@@ -799,6 +1041,7 @@ export async function initWalletAndReferralModule(userInternalId, botUsername, r
   const getUid = () => activeUserId || userInternalId;
   const doRefresh = () => refreshWallet(getUid(), referredBy);
 
+  hideWalletHistoryPanels();
   bindWalletEvents(getUid, doRefresh, () => activeBotUsername);
 
   if (!userInternalId) {
