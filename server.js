@@ -130,7 +130,8 @@ const collections = {
     CollectionRefs?.EARNING_HOLDS || db.collection(Collections.EARNING_HOLDS || "earning_holds"),
   notifications:
     CollectionRefs?.NOTIFICATIONS || db.collection(Collections.NOTIFICATIONS || "notifications"),
-  backups: CollectionRefs?.BACKUPS || db.collection(Collections.BACKUPS || "database_backups")
+  backups: CollectionRefs?.BACKUPS || db.collection(Collections.BACKUPS || "database_backups"),
+  systemState: db.collection("system_state")
 };
 
 const asyncHandler = (fn) => (req, res, next) =>
@@ -1257,6 +1258,49 @@ async function runFullMonitoringCycle() {
   return syncViewsAndSettle();
 }
 
+// ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
+
+const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000; // كل دقيقتين كحد أقصى
+let inMemoryLastSyncAt = 0;
+
+async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false } = {}) {
+  const now = Date.now();
+  if (now - inMemoryLastSyncAt < AUTO_SYNC_INTERVAL_MS) {
+    return;
+  }
+
+  const stateRef = collections.systemState.doc("monitoring_lock");
+  let shouldRun = false;
+
+  try {
+    shouldRun = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(stateRef);
+      const data = snap.exists ? snap.data() || {} : {};
+      const lastRunAt = Number(data.lastRunAt || 0);
+      if (now - lastRunAt < AUTO_SYNC_INTERVAL_MS) {
+        return false;
+      }
+      tx.set(stateRef, { lastRunAt: now }, { merge: true });
+      return true;
+    });
+  } catch {
+    shouldRun = true;
+  }
+
+  inMemoryLastSyncAt = now;
+  if (!shouldRun) return;
+
+  try {
+    await activateDueScheduledCampaigns();
+    await syncViewsAndSettle();
+    if (includeChannelPermissions) {
+      await monitorAllChannelsPermissions();
+    }
+  } catch (err) {
+    console.error("[Passive Monitoring Error]:", err.message);
+  }
+}
+
 // ==================== معالج Webhook المشترك لبوت تيليجرام ====================
 
 const telegramWebhookHandler = asyncHandler(async (req, res) => {
@@ -1358,6 +1402,7 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
     }
   }
 
+  await triggerPassiveMonitoringIfDue();
   res.status(200).json({ ok: true });
 });
 
@@ -1406,6 +1451,7 @@ app.post(
   "/api/auth/sync",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue();
     await upsertTelegramUser(req.tgUser);
     const fullName =
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
@@ -1437,6 +1483,7 @@ app.post(
   "/api/users/init",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue();
     const fullName =
       req.body?.name ||
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
@@ -1494,6 +1541,7 @@ app.get(
   "/api/wallet/overview",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue();
     await ensureUserDoc(req.uid, {
       referredBy: req.query?.ref || req.query?.referredBy
     });
@@ -2413,6 +2461,7 @@ app.get(
   "/api/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue();
     const snap = await collections.campaigns.where("advertiserId", "==", req.uid).get();
     const campaigns = [];
 
@@ -2879,6 +2928,7 @@ app.get(
   "/api/logs/publications",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue();
     const snap = await collections.postLogs.orderBy("publishedAt", "desc").limit(50).get();
     const logs = snap.docs
       .map((d) => d.data())
@@ -2934,6 +2984,7 @@ app.get(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
+    await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
     const [usersSnap, channelsSnap, campaignsSnap] = await Promise.all([
       collections.users.count().get(),
       collections.channels.count().get(),
@@ -2945,6 +2996,24 @@ app.get(
       totalChannels: channelsSnap.data().count,
       activeCampaigns: campaignsSnap.data().count,
       totalVolume: 0
+    });
+  })
+);
+
+app.post(
+  "/api/admin/sync",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (_req, res) => {
+    inMemoryLastSyncAt = Date.now();
+    await collections.systemState
+      .doc("monitoring_lock")
+      .set({ lastRunAt: inMemoryLastSyncAt }, { merge: true });
+    const result = await runFullMonitoringCycle();
+    res.json({
+      success: true,
+      syncedLogs: result.syncedLogs,
+      timestamp: Date.now()
     });
   })
 );
@@ -3381,7 +3450,7 @@ app.post(
   })
 );
 
-// ==================== المزامنة الدورية (Cron) ====================
+// ==================== المزامنة الدورية (اختياري عبر Cron خارجي) ====================
 
 const cronSyncHandler = asyncHandler(async (req, res) => {
   const bearerSecret = req.headers.authorization?.replace(/^Bearer\s+/i, "");
@@ -3390,6 +3459,7 @@ const cronSyncHandler = asyncHandler(async (req, res) => {
     return res.status(401).json({ error: "Unauthorized cron" });
   }
 
+  inMemoryLastSyncAt = Date.now();
   const viewSync = await runFullMonitoringCycle();
   res.json({
     ok: true,
