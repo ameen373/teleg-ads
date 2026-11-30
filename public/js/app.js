@@ -24,6 +24,35 @@ async function safeImport(path) {
   }
 }
 
+function concealAdminUiBeforeAuth() {
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  const navTriggers = document.querySelectorAll('[data-target="section-admin"], [data-section="section-admin"]');
+
+  if (adminSection) {
+    adminSection.classList.remove("owner-unlocked", "active");
+    adminSection.classList.add("hidden");
+    adminSection.setAttribute("hidden", "");
+    adminSection.setAttribute("aria-hidden", "true");
+  }
+  if (adminNavBtn) {
+    adminNavBtn.classList.remove("owner-unlocked", "active");
+    adminNavBtn.classList.add("hidden");
+    adminNavBtn.setAttribute("hidden", "");
+    adminNavBtn.setAttribute("aria-hidden", "true");
+    adminNavBtn.disabled = true;
+  }
+  navTriggers.forEach((el) => {
+    el.classList.remove("owner-unlocked", "active");
+    el.classList.add("hidden");
+    el.setAttribute("hidden", "");
+    el.setAttribute("aria-hidden", "true");
+    if ("disabled" in el) {
+      el.disabled = true;
+    }
+  });
+}
+
 function generateFallbackAvatar(name) {
   const initial = encodeURIComponent((name || "U").charAt(0).toUpperCase());
   return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="%232aabee"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="white" font-size="52" font-family="sans-serif" font-weight="bold">${initial}</text></svg>`;
@@ -41,6 +70,11 @@ function getReferralCodeFromUrl(tg) {
 }
 
 function resolveUserId(tgUser) {
+  const tgId = tgUser?.id ? String(tgUser.id).trim() : "";
+  if (tgId) {
+    return tgId;
+  }
+
   try {
     const params = new URLSearchParams(window.location.search);
     const fromQuery = params.get("uid")?.trim() || params.get("tg_id")?.trim();
@@ -52,10 +86,9 @@ function resolveUserId(tgUser) {
     // تجاهل أخطاء الوصول إلى URL أو localStorage
   }
 
-  const tgId = tgUser?.id ? String(tgUser.id).trim() : "";
   const tgUsername = tgUser?.username ? String(tgUser.username).trim() : "";
-  if (tgId || tgUsername) {
-    return tgId || tgUsername;
+  if (tgUsername) {
+    return tgUsername;
   }
 
   try {
@@ -213,6 +246,9 @@ async function refreshNotificationsSafe(userId, apiMod, uiMod) {
 }
 
 export async function bootstrapApp() {
+  // إخفاء قسم الإدارة وأزراره فوراً قبل أي تحقق أو عرض
+  concealAdminUiBeforeAuth();
+
   const tg = window.Telegram?.WebApp;
   if (tg) {
     tg.ready();
@@ -221,15 +257,14 @@ export async function bootstrapApp() {
     tg.setBackgroundColor("#0b0f19");
   }
 
-  const [i18nMod, apiMod, uiMod, walletMod, adminMod] = await Promise.all([
+  const [i18nMod, apiMod, uiMod, walletMod] = await Promise.all([
     safeImport("./language/i18n.js"),
     safeImport("./modules/api.js"),
     safeImport("./modules/ui.js"),
-    safeImport("./modules/wallet.js"),
-    safeImport("./modules/admin.js")
+    safeImport("./modules/wallet.js")
   ]);
 
-  const optionalHelpers = { i18nMod, apiMod, uiMod, walletMod, adminMod };
+  const optionalHelpers = { i18nMod, apiMod, uiMod, walletMod };
   const showAlert = typeof uiMod.showAlert === "function" ? uiMod.showAlert : null;
   const showToast = typeof uiMod.showToast === "function" ? uiMod.showToast : null;
 
@@ -265,7 +300,7 @@ export async function bootstrapApp() {
 
   if (nameEl) nameEl.textContent = fullName;
   if (badgeEl) {
-    badgeEl.textContent = secretUsername ? `@${secretUsername}` : `#${currentUserId}`;
+    badgeEl.textContent = tgUser.is_premium ? "PRO" : "MEMBER";
   }
   if (avatarEl) {
     avatarEl.src = photoUrl;
@@ -283,12 +318,14 @@ export async function bootstrapApp() {
   const uidInput = document.getElementById("activeUserIdInput");
   if (uidInput) uidInput.value = currentUserId;
 
-  // 4. Sync with Backend & Verify Owner Privilege
-  const apiClient = new ApiService(tg?.initData || "");
+  // 4. Sync with Backend & Strictly Verify Admin Privilege
+  const initData = String(tg?.initData || "").trim();
+  const apiClient = new ApiService(initData);
   if (typeof apiClient.setUserId === "function") {
     apiClient.setUserId(currentUserId);
   }
-  let isOwner = false;
+
+  let isAdminVerified = false;
   let officialChannelUrl = "https://t.me/TelegaAdsOfficial";
   let botUsername = "adTelega_bot";
 
@@ -314,54 +351,50 @@ export async function bootstrapApp() {
     }
   }
 
-  try {
-    const syncResponse = await apiClient.syncUser({
-      firstName: tgUser.first_name || "",
-      lastName: tgUser.last_name || "",
-      languageCode: detectedLang,
-      referredBy: incomingRef || undefined
-    });
-    isOwner = Boolean(syncResponse?.isOwner);
-    if (syncResponse?.officialChannel) officialChannelUrl = syncResponse.officialChannel;
-    if (syncResponse?.botUsername) {
-      botUsername = String(syncResponse.botUsername).replace(/^@/, "");
-    }
-    if (syncResponse?.referral) {
-      setInvitePayloadCache(syncResponse.referral);
-    }
-  } catch {
-    isOwner = false;
-  }
-
-  if (typeof apiMod.syncUser === "function") {
+  if (initData) {
     try {
-      const userSyncRes = await apiMod.syncUser({
-        telegramId: currentUserId,
-        username: secretUsername,
-        firstName: tgUser.first_name || fullName
+      const syncResponse = await apiClient.syncUser({
+        firstName: tgUser.first_name || "",
+        lastName: tgUser.last_name || "",
+        languageCode: detectedLang,
+        referredBy: incomingRef || undefined
       });
-      if (userSyncRes?.user?.role === "admin") {
-        isOwner = true;
+
+      if (syncResponse?.uid) {
+        currentUserId = String(syncResponse.uid).trim();
+        if (typeof apiClient.setUserId === "function") {
+          apiClient.setUserId(currentUserId);
+        }
+        if (uidInput) uidInput.value = currentUserId;
+      }
+
+      isAdminVerified =
+        syncResponse?.success === true &&
+        syncResponse?.isAdmin === true &&
+        syncResponse?.isOwner === true;
+
+      if (syncResponse?.officialChannel) officialChannelUrl = syncResponse.officialChannel;
+      if (syncResponse?.botUsername) {
+        botUsername = String(syncResponse.botUsername).replace(/^@/, "");
+      }
+      if (syncResponse?.referral) {
+        setInvitePayloadCache(syncResponse.referral);
       }
     } catch {
-      // تجاهل أخطاء المزامنة الإضافية
+      isAdminVerified = false;
     }
+  } else {
+    isAdminVerified = false;
   }
 
-  if (!isOwner && typeof apiMod.api?.getAdminHealth === "function") {
-    try {
-      await apiMod.api.getAdminHealth(currentUserId);
-      isOwner = true;
-    } catch {
-      // تبقى صلاحية المالك مطابقة للخادم
-    }
-  }
-
-  if (typeof apiMod.initUser === "function") {
+  if (typeof apiMod.initUser === "function" && initData) {
     try {
       const initRes = await apiMod.initUser(currentUserId, { referredBy: incomingRef });
       if (initRes?.referral) {
         setInvitePayloadCache(initRes.referral);
+      }
+      if (initRes?.isAdmin !== true || initRes?.isOwner !== true) {
+        isAdminVerified = false;
       }
     } catch {
       // عدم إيقاف تشغيل التطبيق إذا لم يكن endpoint التهيئة متاحاً
@@ -382,16 +415,25 @@ export async function bootstrapApp() {
     await renderReferralSection(currentUserId, optionalHelpers, botUsername);
   };
 
-  // 5. Initialize Modules
+  // 5. Initialize Modules with Strict Admin Isolation
   const modCtx = {
     api: apiClient,
     userId: currentUserId,
-    isOwner,
+    isOwner: isAdminVerified,
+    isAdmin: isAdminVerified,
     botUsername,
     user: { favoriteChannels: [] }
   };
 
-  initAdminModule(modCtx, isOwner);
+  initAdminModule(modCtx, isAdminVerified, {
+    onWalletRefresh: () => {
+      if (typeof walletMod.refreshWallet === "function") {
+        return walletMod.refreshWallet(currentUserId, incomingRef);
+      }
+      return Promise.resolve();
+    }
+  });
+
   const channelsCtrl = initChannelsModule(modCtx);
   const campaignsCtrl = initCampaignsModule(modCtx);
   initWalletAndReferralModule(
@@ -408,20 +450,11 @@ export async function bootstrapApp() {
     }
   }
 
-  if (typeof adminMod.bindAdminEvents === "function") {
-    try {
-      adminMod.bindAdminEvents(() => {
-        if (typeof walletMod.refreshWallet === "function") {
-          return walletMod.refreshWallet(currentUserId, incomingRef);
-        }
-        return Promise.resolve();
-      });
-    } catch {
-      // تجاهل أخطاء ربط الأدمن الاختيارية
-    }
-  }
-
   initNavigation((sectionId) => {
+    if (sectionId === "section-admin" && !isAdminVerified) {
+      concealAdminUiBeforeAuth();
+      return;
+    }
     if (sectionId === "section-channels") channelsCtrl?.loadChannels?.();
     if (sectionId === "section-campaigns") campaignsCtrl?.loadCampaigns?.();
     if (sectionId === "section-wallet" || sectionId === "section-referral" || sectionId === "section-referrals") {
@@ -435,6 +468,10 @@ export async function bootstrapApp() {
       btn.dataset.sectionBound = "true";
       btn.addEventListener("click", () => {
         const target = btn.getAttribute("data-section") || btn.getAttribute("data-target");
+        if (target === "section-admin" && !isAdminVerified) {
+          concealAdminUiBeforeAuth();
+          return;
+        }
         if (target) {
           uiMod.activateSection(target);
         }
@@ -502,7 +539,7 @@ export async function bootstrapApp() {
         await refreshWalletAndReferrals();
         await refreshNotificationsSafe(currentUserId, apiMod, uiMod);
         if (showAlert) {
-          showAlert(`تم التبديل إلى الحساب: ${currentUserId}`, "success");
+          showAlert("تم تحديث بيانات الحساب", "success");
         }
       } catch (err) {
         if (showAlert) showAlert(err.message, "error");
@@ -596,8 +633,10 @@ export async function bootstrapApp() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  concealAdminUiBeforeAuth();
   bootstrapApp().catch((err) => {
     console.error("Boot error:", err);
+    concealAdminUiBeforeAuth();
     document.getElementById("app-loader")?.classList.add("hidden");
     document.getElementById("app-container")?.classList.remove("hidden");
   });
