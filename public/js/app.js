@@ -68,6 +68,22 @@ function resolveUserId(tgUser) {
   return "";
 }
 
+function enforceAdminVisibility(isOwner) {
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  const adminWorkspace = document.getElementById("admin-dynamic-workspace");
+  const adminContainer = document.getElementById("admin-container");
+  const adminFinancePanel = document.getElementById("admin-finance-panel");
+
+  if (!isOwner) {
+    adminSection?.remove();
+    adminNavBtn?.remove();
+    adminWorkspace?.remove();
+    adminContainer?.remove();
+    adminFinancePanel?.remove();
+  }
+}
+
 function populateSelectOptions() {
   const meta = window.__TELEGA_META__;
   const langSwitcher = document.getElementById("lang-switcher");
@@ -283,7 +299,7 @@ export async function bootstrapApp() {
   const uidInput = document.getElementById("activeUserIdInput");
   if (uidInput) uidInput.value = currentUserId;
 
-  // 4. Sync with Backend & Verify Owner Privilege
+  // 4. Sync with Backend & Verify Strict Owner Privilege
   const apiClient = new ApiService(tg?.initData || "");
   if (typeof apiClient.setUserId === "function") {
     apiClient.setUserId(currentUserId);
@@ -321,7 +337,7 @@ export async function bootstrapApp() {
       languageCode: detectedLang,
       referredBy: incomingRef || undefined
     });
-    isOwner = Boolean(syncResponse?.isOwner);
+    isOwner = syncResponse?.isOwner === true;
     if (syncResponse?.officialChannel) officialChannelUrl = syncResponse.officialChannel;
     if (syncResponse?.botUsername) {
       botUsername = String(syncResponse.botUsername).replace(/^@/, "");
@@ -333,33 +349,12 @@ export async function bootstrapApp() {
     isOwner = false;
   }
 
-  if (typeof apiMod.syncUser === "function") {
-    try {
-      const userSyncRes = await apiMod.syncUser({
-        telegramId: currentUserId,
-        username: secretUsername,
-        firstName: tgUser.first_name || fullName
-      });
-      if (userSyncRes?.user?.role === "admin") {
-        isOwner = true;
-      }
-    } catch {
-      // تجاهل أخطاء المزامنة الإضافية
-    }
-  }
-
-  if (!isOwner && typeof apiMod.api?.getAdminHealth === "function") {
-    try {
-      await apiMod.api.getAdminHealth(currentUserId);
-      isOwner = true;
-    } catch {
-      // تبقى صلاحية المالك مطابقة للخادم
-    }
-  }
-
   if (typeof apiMod.initUser === "function") {
     try {
       const initRes = await apiMod.initUser(currentUserId, { referredBy: incomingRef });
+      if (initRes?.isOwner === true || initRes?.user?.role === "owner") {
+        isOwner = true;
+      }
       if (initRes?.referral) {
         setInvitePayloadCache(initRes.referral);
       }
@@ -367,6 +362,9 @@ export async function bootstrapApp() {
       // عدم إيقاف تشغيل التطبيق إذا لم يكن endpoint التهيئة متاحاً
     }
   }
+
+  // حسم إظهار أو إزالة عناصر الإدارة فوراً بناءً على التحقق الصارم من المالك
+  enforceAdminVisibility(isOwner);
 
   // تهيئة رابط الإحالة الموحّد في الواجهة فوراً
   const initialRefLink = buildUnifiedReferralLink(currentUserId, botUsername);
@@ -392,6 +390,8 @@ export async function bootstrapApp() {
   };
 
   initAdminModule(modCtx, isOwner);
+  enforceAdminVisibility(isOwner);
+
   const channelsCtrl = initChannelsModule(modCtx);
   const campaignsCtrl = initCampaignsModule(modCtx);
   initWalletAndReferralModule(
@@ -408,7 +408,7 @@ export async function bootstrapApp() {
     }
   }
 
-  if (typeof adminMod.bindAdminEvents === "function") {
+  if (isOwner && typeof adminMod.bindAdminEvents === "function") {
     try {
       adminMod.bindAdminEvents(() => {
         if (typeof walletMod.refreshWallet === "function") {
@@ -422,6 +422,10 @@ export async function bootstrapApp() {
   }
 
   initNavigation((sectionId) => {
+    if (sectionId === "section-admin" && !isOwner) {
+      enforceAdminVisibility(false);
+      return;
+    }
     if (sectionId === "section-channels") channelsCtrl?.loadChannels?.();
     if (sectionId === "section-campaigns") campaignsCtrl?.loadCampaigns?.();
     if (sectionId === "section-wallet" || sectionId === "section-referral" || sectionId === "section-referrals") {
@@ -435,6 +439,10 @@ export async function bootstrapApp() {
       btn.dataset.sectionBound = "true";
       btn.addEventListener("click", () => {
         const target = btn.getAttribute("data-section") || btn.getAttribute("data-target");
+        if (target === "section-admin" && !isOwner) {
+          enforceAdminVisibility(false);
+          return;
+        }
         if (target) {
           uiMod.activateSection(target);
         }
@@ -598,6 +606,7 @@ export async function bootstrapApp() {
 document.addEventListener("DOMContentLoaded", () => {
   bootstrapApp().catch((err) => {
     console.error("Boot error:", err);
+    enforceAdminVisibility(false);
     document.getElementById("app-loader")?.classList.add("hidden");
     document.getElementById("app-container")?.classList.remove("hidden");
   });
