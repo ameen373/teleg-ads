@@ -20,6 +20,21 @@ function safeT(key) {
   }
 }
 
+function isAdminTarget(targetOrSection) {
+  const raw = String(targetOrSection ?? "").trim();
+  return raw === "admin" || raw === "section-admin";
+}
+
+function canAccessAdminSection() {
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  if (!adminSection || !adminNavBtn) return false;
+  if (adminSection.classList.contains("hidden-admin") && !adminSection.classList.contains("owner-unlocked")) {
+    return false;
+  }
+  return true;
+}
+
 function formatNotificationItemHtml(item) {
   return `
     <div class="item-card">
@@ -369,6 +384,8 @@ export function updateActiveNavPill(targetBtn) {
 }
 
 export function setNavBadge(sectionKey, count) {
+  if (isAdminTarget(sectionKey) && !canAccessAdminSection()) return;
+
   const badgeEl = document.getElementById(`badge-${sectionKey}`);
   if (!badgeEl) return;
 
@@ -382,12 +399,14 @@ export function setNavBadge(sectionKey, count) {
 }
 
 export function activateSection(sectionName) {
-  const targetSectionId = `section-${sectionName}`;
+  const safeName = isAdminTarget(sectionName) && !canAccessAdminSection() ? "account" : sectionName;
+  const targetSectionId = `section-${safeName}`;
+
   document.querySelectorAll(".nav-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.getAttribute("data-section") === sectionName);
+    btn.classList.toggle("active", btn.getAttribute("data-section") === safeName);
   });
   document.querySelectorAll(".nav-tab").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === sectionName);
+    btn.classList.toggle("active", btn.dataset.tab === safeName);
   });
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-target") === targetSectionId);
@@ -414,6 +433,10 @@ export function initNavigation(onSectionChange) {
     btn.addEventListener("click", () => {
       const targetId = btn.getAttribute("data-target");
       if (!targetId) return;
+
+      if (isAdminTarget(targetId) && !canAccessAdminSection()) {
+        return;
+      }
 
       try {
         window.Telegram?.WebApp?.HapticFeedback?.selectionChanged();
