@@ -38,6 +38,8 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 
+app.set("etag", false);
+
 app.use(
   helmet({
     contentSecurityPolicy: false
@@ -45,7 +47,26 @@ app.use(
 );
 app.use(cors());
 app.use(express.json({ limit: "25mb" }));
-app.use(express.static(path.join(__dirname, "public")));
+
+// منع التخزين المؤقت نهائياً لجميع مسارات API لمنع تسرب حالة المالك عبر Vercel Edge Cache
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("Surrogate-Control", "no-store");
+  next();
+});
+
+app.use(
+  express.static(path.join(__dirname, "public"), {
+    etag: false,
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith("index.html") || filePath.endsWith("admin.js")) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      }
+    }
+  })
+);
 
 let TelegramBot = null;
 try {
@@ -72,6 +93,12 @@ try {
 function parseNumberEnv(rawValue, fallback) {
   const num = Number(rawValue);
   return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
+function sanitizeEnvId(rawValue) {
+  return String(rawValue || "")
+    .replace(/['"\s]/g, "")
+    .trim();
 }
 
 const config = {
@@ -103,13 +130,13 @@ const BOT_USERNAME = (process.env.BOT_USERNAME || CONFIG.BOT_USERNAME || "adTele
   .replace(/^@/, "");
 
 // عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام
-const OWNER_ID = String(
+const OWNER_ID = sanitizeEnvId(
   process.env.OWNER_TELEGRAM_ID || process.env.ADMIN_TELEGRAM_ID || ""
-).trim();
+);
 
 const EXTRA_ADMIN_IDS = (process.env.ADMIN_TELEGRAM_IDS || "")
   .split(",")
-  .map((id) => id.trim())
+  .map((id) => sanitizeEnvId(id))
   .filter(Boolean);
 
 const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
@@ -161,7 +188,7 @@ function sortByCreatedAtDesc(items) {
 }
 
 function isUserAdmin(uid) {
-  const cleanId = String(uid || "").trim();
+  const cleanId = sanitizeEnvId(uid);
   if (!cleanId) return false;
   if (ADMIN_IDS.size === 0) return false;
   return ADMIN_IDS.has(cleanId);
@@ -244,7 +271,7 @@ const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
   }
 
   req.tgUser = verifiedUser;
-  req.uid = String(verifiedUser.id);
+  req.uid = String(verifiedUser.id).trim();
   req.isOwner = isUserAdmin(req.uid);
   next();
 });
@@ -1281,7 +1308,7 @@ async function runFullMonitoringCycle() {
 
 // ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
 
-const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000; // كل دقيقتين كحد أقصى
+const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 let inMemoryLastSyncAt = 0;
 
 async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false } = {}) {
@@ -1512,12 +1539,13 @@ app.post(
 
     const lang = req.body?.lang || req.tgUser.language_code || "ar";
     const invite = buildReferralInvitePayload(req.uid, lang);
+    const ownerFlag = Boolean(req.isOwner && isUserAdmin(req.uid));
 
     res.json({
       success: true,
-      isOwner: Boolean(req.isOwner),
-      isAdmin: Boolean(req.isOwner),
-      ownerOnly: Boolean(req.isOwner),
+      isOwner: ownerFlag,
+      isAdmin: ownerFlag,
+      ownerOnly: ownerFlag,
       officialChannel: process.env.OFFICIAL_CHANNEL_URL || "https://t.me/TelegaAdsOfficial",
       botUsername: BOT_USERNAME,
       referral: invite
@@ -1546,18 +1574,19 @@ app.post(
     await releaseMatureEarningsForUser(req.uid);
     const freshSnap = await collections.users.doc(req.uid).get();
     const userData = freshSnap.data() || user;
+    const ownerFlag = Boolean(req.isOwner && isUserAdmin(req.uid));
     const safeUser = {
       ...userData,
-      role: req.isOwner ? "admin" : "user"
+      role: ownerFlag ? "admin" : "user"
     };
     const lang = req.body?.lang || req.tgUser.language_code || "ar";
     const invite = buildReferralInvitePayload(safeUser.referralCode || req.uid, lang);
 
     return res.json({
       user: safeUser,
-      isOwner: Boolean(req.isOwner),
-      isAdmin: Boolean(req.isOwner),
-      ownerOnly: Boolean(req.isOwner),
+      isOwner: ownerFlag,
+      isAdmin: ownerFlag,
+      ownerOnly: ownerFlag,
       referral: invite
     });
   })
@@ -3533,6 +3562,7 @@ app.use((req, res, next) => {
   if (req.method !== "GET" || req.path.startsWith("/api/")) {
     return next();
   }
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
