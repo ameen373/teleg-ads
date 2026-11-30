@@ -8,7 +8,12 @@ export const ar = {
   switchUser: "تبديل",
   refreshNow: "تحديث فوري",
   refreshBtn: "تحديث",
+  loading: "جاري التحميل...",
+  loadingHistory: "جاري تحميل السجلات...",
   noData: "لا توجد بيانات متاحة حالياً.",
+  emptyHistory: "لا توجد سجلات لعرضها.",
+  noDepositsHistory: "لا توجد سجلات إيداع حتى الآن.",
+  noWithdrawalsHistory: "لا توجد سجلات سحب حتى الآن.",
 
   // الأزرار العامة والروابط
   btn_language: "تغيير اللغة",
@@ -171,29 +176,32 @@ export const ar = {
     "الاستمرار كمسؤول نشط لتفعيل القبول والنشر التلقائي."
   ],
 
-  // حالات القنوات والحملات
+  // حالات القنوات والحملات والطلبات
+  statusPending: "قيد المراجعة",
   statusApproved: "مقبولة",
+  statusCompleted: "مكتمل",
+  statusRejected: "مرفوض",
   statusPendingAdmin: "بانتظار الإدارة",
   statusAwaitingSetup: "بانتظار إكمال الإعداد",
   statusPermissionLost: "فقدان صلاحيات البوت",
-  statusRejected: "مرفوضة",
   statusActive: "نشطة",
   statusPaused: "متوقفة",
   statusScheduled: "مجدولة",
   statusDraft: "مسودة",
 
   statusLabels: {
+    pending: "قيد المراجعة",
+    pending_review: "قيد المراجعة",
     approved: "مقبولة",
-    pending_review: "بانتظار الإدارة",
+    completed: "مكتمل",
+    rejected: "مرفوض",
     awaiting_setup: "بانتظار إكمال الإعداد",
     discovered: "تم اكتشاف القناة",
-    rejected: "مرفوضة",
     bot_removed: "تمت إزالة البوت",
     draft: "مسودة",
     scheduled: "مجدولة",
     active: "نشطة",
-    paused: "متوقفة",
-    completed: "مكتملة"
+    paused: "متوقفة"
   },
 
   // النوافذ المنبثقة (Modals) والإشعارات
@@ -221,6 +229,8 @@ export const ar = {
   referralEarnings: "أرباح الإحالة (10%)",
   btnOpenDeposit: "شحن الرصيد",
   btnOpenWithdraw: "سحب الأرباح",
+  btnShowDepositsHistory: "📥 سجلات الإيداعات",
+  btnShowWithdrawalsHistory: "📤 سجلات السحوبات",
 
   // الإيداع (USDT - BEP20)
   depositTitle: "شحن الرصيد عبر USDT - BEP20",
