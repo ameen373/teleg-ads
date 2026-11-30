@@ -130,8 +130,7 @@ const collections = {
     CollectionRefs?.EARNING_HOLDS || db.collection(Collections.EARNING_HOLDS || "earning_holds"),
   notifications:
     CollectionRefs?.NOTIFICATIONS || db.collection(Collections.NOTIFICATIONS || "notifications"),
-  backups: CollectionRefs?.BACKUPS || db.collection(Collections.BACKUPS || "database_backups"),
-  systemState: db.collection("system_state")
+  backups: CollectionRefs?.BACKUPS || db.collection(Collections.BACKUPS || "database_backups")
 };
 
 const asyncHandler = (fn) => (req, res, next) =>
@@ -159,9 +158,7 @@ function sortByCreatedAtDesc(items) {
 }
 
 function isUserAdmin(uid) {
-  const safeId = String(uid || "").trim();
-  if (!safeId || ADMIN_IDS.size === 0) return false;
-  return ADMIN_IDS.has(safeId);
+  return Boolean(uid) && ADMIN_IDS.has(String(uid).trim());
 }
 
 function escapeHtmlAttr(value) {
@@ -247,28 +244,18 @@ const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
 });
 
 const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
-  if (!req.isOwner) {
+  const providedKey = String(
+    req.header("x-admin-key") || (req.body && req.body.adminKey) || ""
+  ).trim();
+  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
+
+  if (!req.isOwner && !hasValidApiKey) {
     await logSecurityEvent("ADMIN_BREACH_ATTEMPT", {
       userId: req.tgUser?.id,
-      username: req.tgUser?.username,
-      path: req.path
+      username: req.tgUser?.username
     });
     return res.status(403).json({ error: "Forbidden: Owner access only" });
   }
-
-  if (config.adminApiKey) {
-    const providedKey = String(
-      req.header("x-admin-key") || (req.body && req.body.adminKey) || ""
-    ).trim();
-    if (providedKey !== config.adminApiKey) {
-      await logSecurityEvent("ADMIN_KEY_MISMATCH", {
-        userId: req.tgUser?.id,
-        path: req.path
-      });
-      return res.status(403).json({ error: "Forbidden: Invalid admin credentials" });
-    }
-  }
-
   next();
 });
 
@@ -296,7 +283,7 @@ async function ensureUserDoc(uid, extra = {}) {
       }
       const record = createUserRecord(safeUid, {
         ...extra,
-        role: isUserAdmin(safeUid) ? "admin" : "user",
+        role: isUserAdmin(safeUid) ? "admin" : extra.role || "user",
         referredBy,
         referredByPublisherId: referredBy
       });
@@ -306,13 +293,11 @@ async function ensureUserDoc(uid, extra = {}) {
 
     const existing = snap.data() || {};
     const updates = {};
-    const shouldBeAdmin = isUserAdmin(safeUid);
     if (extra.email && !existing.email) updates.email = extra.email;
     if (extra.name && (!existing.name || existing.name === "مستخدم")) updates.name = extra.name;
     if (extra.username && !existing.username) updates.username = extra.username;
     if (extra.firstName && !existing.firstName) updates.firstName = extra.firstName;
-    if (shouldBeAdmin && existing.role !== "admin") updates.role = "admin";
-    if (!shouldBeAdmin && existing.role === "admin") updates.role = "user";
+    if (isUserAdmin(safeUid) && existing.role !== "admin") updates.role = "admin";
     if (!existing.referralCode) updates.referralCode = safeUid;
 
     const candidateRefId = extra.referredBy
@@ -401,13 +386,11 @@ async function releaseMatureEarningsForUser(uid) {
 async function sendSystemNotification(userId, title, message, type = "info") {
   if (!userId) return;
   const targetStr = String(userId);
-  const isAdminNotification = targetStr === "ADMIN" || isUserAdmin(targetStr);
   const notifRef = collections.notifications.doc();
   await notifRef.set({
     id: notifRef.id,
     userId: targetStr,
     targetTelegramId: targetStr,
-    adminOnly: isAdminNotification,
     title,
     message,
     type,
@@ -1274,49 +1257,6 @@ async function runFullMonitoringCycle() {
   return syncViewsAndSettle();
 }
 
-// ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
-
-const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
-let inMemoryLastSyncAt = 0;
-
-async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false } = {}) {
-  const now = Date.now();
-  if (now - inMemoryLastSyncAt < AUTO_SYNC_INTERVAL_MS) {
-    return;
-  }
-
-  const stateRef = collections.systemState.doc("monitoring_lock");
-  let shouldRun = false;
-
-  try {
-    shouldRun = await db.runTransaction(async (tx) => {
-      const snap = await tx.get(stateRef);
-      const data = snap.exists ? snap.data() || {} : {};
-      const lastRunAt = Number(data.lastRunAt || 0);
-      if (now - lastRunAt < AUTO_SYNC_INTERVAL_MS) {
-        return false;
-      }
-      tx.set(stateRef, { lastRunAt: now }, { merge: true });
-      return true;
-    });
-  } catch {
-    shouldRun = true;
-  }
-
-  inMemoryLastSyncAt = now;
-  if (!shouldRun) return;
-
-  try {
-    await activateDueScheduledCampaigns();
-    await syncViewsAndSettle();
-    if (includeChannelPermissions) {
-      await monitorAllChannelsPermissions();
-    }
-  } catch (err) {
-    console.error("[Passive Monitoring Error]:", err.message);
-  }
-}
-
 // ==================== معالج Webhook المشترك لبوت تيليجرام ====================
 
 const telegramWebhookHandler = asyncHandler(async (req, res) => {
@@ -1418,7 +1358,6 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
     }
   }
 
-  await triggerPassiveMonitoringIfDue();
   res.status(200).json({ ok: true });
 });
 
@@ -1463,23 +1402,10 @@ app.get("/api/meta", (_req, res) => {
   });
 });
 
-app.get(
-  "/api/auth/session",
-  telegramAuthMiddleware,
-  asyncHandler(async (req, res) => {
-    res.json({
-      authenticated: true,
-      isOwner: Boolean(req.isOwner),
-      role: req.isOwner ? "admin" : "user"
-    });
-  })
-);
-
 app.post(
   "/api/auth/sync",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
     await upsertTelegramUser(req.tgUser);
     const fullName =
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
@@ -1499,8 +1425,7 @@ app.post(
 
     res.json({
       success: true,
-      isOwner: Boolean(req.isOwner),
-      role: req.isOwner ? "admin" : "user",
+      isOwner: req.isOwner,
       officialChannel: process.env.OFFICIAL_CHANNEL_URL || "https://t.me/TelegaAdsOfficial",
       botUsername: BOT_USERNAME,
       referral: invite
@@ -1512,7 +1437,6 @@ app.post(
   "/api/users/init",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
     const fullName =
       req.body?.name ||
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
@@ -1529,17 +1453,12 @@ app.post(
     await releaseMatureEarningsForUser(req.uid);
     const freshSnap = await collections.users.doc(req.uid).get();
     const userData = freshSnap.data() || user;
-    const sanitizedUser = {
-      ...userData,
-      role: req.isOwner ? "admin" : "user"
-    };
     const lang = req.body?.lang || req.tgUser.language_code || "ar";
     const invite = buildReferralInvitePayload(userData.referralCode || req.uid, lang);
 
     return res.json({
-      user: sanitizedUser,
-      isOwner: Boolean(req.isOwner),
-      role: req.isOwner ? "admin" : "user",
+      user: userData,
+      isOwner: req.isOwner,
       referral: invite
     });
   })
@@ -1575,7 +1494,6 @@ app.get(
   "/api/wallet/overview",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
     await ensureUserDoc(req.uid, {
       referredBy: req.query?.ref || req.query?.referredBy
     });
@@ -2495,7 +2413,6 @@ app.get(
   "/api/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
     const snap = await collections.campaigns.where("advertiserId", "==", req.uid).get();
     const campaigns = [];
 
@@ -2962,7 +2879,6 @@ app.get(
   "/api/logs/publications",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
     const snap = await collections.postLogs.orderBy("publishedAt", "desc").limit(50).get();
     const logs = snap.docs
       .map((d) => d.data())
@@ -2976,9 +2892,7 @@ app.get(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const snap = await collections.notifications.where("userId", "==", req.uid).get();
-    let notifications = snap.docs
-      .map((d) => d.data())
-      .filter((n) => req.isOwner || (!n.adminOnly && n.type !== "admin"));
+    let notifications = snap.docs.map((d) => d.data());
 
     if (req.isOwner) {
       const adminSnap = await collections.notifications
@@ -2987,11 +2901,8 @@ app.get(
       notifications = [...notifications, ...adminSnap.docs.map((d) => d.data())];
     }
 
-    const deduped = Array.from(
-      new Map(notifications.map((n, idx) => [n.id || `${idx}_${n.createdAt}`, n])).values()
-    );
-    deduped.sort((a, b) => toTimeMs(b.createdAt) - toTimeMs(a.createdAt));
-    res.json({ notifications: deduped });
+    notifications.sort((a, b) => toTimeMs(b.createdAt) - toTimeMs(a.createdAt));
+    res.json({ notifications });
   })
 );
 
@@ -3023,7 +2934,6 @@ app.get(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
-    await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
     const [usersSnap, channelsSnap, campaignsSnap] = await Promise.all([
       collections.users.count().get(),
       collections.channels.count().get(),
@@ -3035,24 +2945,6 @@ app.get(
       totalChannels: channelsSnap.data().count,
       activeCampaigns: campaignsSnap.data().count,
       totalVolume: 0
-    });
-  })
-);
-
-app.post(
-  "/api/admin/sync",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
-  asyncHandler(async (_req, res) => {
-    inMemoryLastSyncAt = Date.now();
-    await collections.systemState
-      .doc("monitoring_lock")
-      .set({ lastRunAt: inMemoryLastSyncAt }, { merge: true });
-    const result = await runFullMonitoringCycle();
-    res.json({
-      success: true,
-      syncedLogs: result.syncedLogs,
-      timestamp: Date.now()
     });
   })
 );
@@ -3489,7 +3381,7 @@ app.post(
   })
 );
 
-// ==================== المزامنة الدورية (اختياري عبر Cron خارجي) ====================
+// ==================== المزامنة الدورية (Cron) ====================
 
 const cronSyncHandler = asyncHandler(async (req, res) => {
   const bearerSecret = req.headers.authorization?.replace(/^Bearer\s+/i, "");
@@ -3498,7 +3390,6 @@ const cronSyncHandler = asyncHandler(async (req, res) => {
     return res.status(401).json({ error: "Unauthorized cron" });
   }
 
-  inMemoryLastSyncAt = Date.now();
   const viewSync = await runFullMonitoringCycle();
   res.json({
     ok: true,
