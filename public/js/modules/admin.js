@@ -1,4 +1,3 @@
-
 import { showToast } from "./ui.js";
 
 async function safeImport(path) {
@@ -14,6 +13,7 @@ let isPendingListBound = false;
 let activeAdminPanel = null; // 'workspace' | 'pending-channels' | 'finance' | null
 let currentApiService = null;
 let currentUserId = "";
+let isAdminAuthorized = false;
 let currentWalletRefresh = async () => {};
 
 let optionalApi = {};
@@ -72,6 +72,81 @@ function notify(message, type = "info") {
   }
 }
 
+function enforceAdminHiddenState() {
+  activeAdminPanel = null;
+
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  const navTriggers = document.querySelectorAll('[data-target="section-admin"], [data-section="section-admin"]');
+  const workspace = document.getElementById("admin-dynamic-workspace");
+  const pendingContainer = document.getElementById("admin-container");
+  const financePanel = document.getElementById("admin-finance-panel");
+
+  if (workspace) {
+    workspace.classList.add("hidden");
+    workspace.setAttribute("aria-hidden", "true");
+    workspace.innerHTML = "";
+  }
+  if (pendingContainer) {
+    pendingContainer.classList.add("hidden");
+    pendingContainer.setAttribute("aria-hidden", "true");
+    pendingContainer.innerHTML = "";
+  }
+  if (financePanel) {
+    financePanel.classList.add("hidden");
+    financePanel.setAttribute("aria-hidden", "true");
+  }
+  if (adminSection) {
+    adminSection.classList.remove("owner-unlocked", "active");
+    adminSection.classList.add("hidden");
+    adminSection.setAttribute("hidden", "");
+    adminSection.setAttribute("aria-hidden", "true");
+  }
+  if (adminNavBtn) {
+    adminNavBtn.classList.remove("owner-unlocked", "active");
+    adminNavBtn.classList.add("hidden");
+    adminNavBtn.setAttribute("hidden", "");
+    adminNavBtn.setAttribute("aria-hidden", "true");
+    adminNavBtn.disabled = true;
+  }
+  navTriggers.forEach((el) => {
+    el.classList.remove("owner-unlocked", "active");
+    el.classList.add("hidden");
+    el.setAttribute("hidden", "");
+    el.setAttribute("aria-hidden", "true");
+    if ("disabled" in el) {
+      el.disabled = true;
+    }
+  });
+}
+
+function revokeAndPurgeAdminUI() {
+  isAdminAuthorized = false;
+  currentUserId = "";
+  enforceAdminHiddenState();
+
+  document.getElementById("section-admin")?.remove();
+  document.getElementById("nav-admin-btn")?.remove();
+  document
+    .querySelectorAll('[data-target="section-admin"], [data-section="section-admin"]')
+    .forEach((el) => el.remove());
+}
+
+function verifyAdminAccess() {
+  if (isAdminAuthorized !== true || !currentUserId) {
+    enforceAdminHiddenState();
+    return false;
+  }
+  return true;
+}
+
+function isAuthFailureError(err) {
+  const status = Number(err?.status || err?.statusCode || 0);
+  if (status === 401 || status === 403) return true;
+  const msg = String(err?.message || "").toLowerCase();
+  return msg.includes("forbidden") || msg.includes("unauthorized") || msg.includes("owner access only");
+}
+
 function getAdminKey() {
   const inputVal = (document.getElementById("adminKeyInput")?.value || "").trim();
   if (inputVal) return inputVal;
@@ -83,16 +158,7 @@ function resolveService() {
 }
 
 function resolveActorId() {
-  if (currentUserId) return currentUserId;
-  try {
-    const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
-    if (uidInput) return uidInput;
-    const saved = localStorage.getItem("telega_ads_uid")?.trim();
-    if (saved) return saved;
-  } catch {
-    // تجاهل أخطاء الوصول إلى DOM أو localStorage
-  }
-  return "";
+  return isAdminAuthorized === true && currentUserId ? String(currentUserId).trim() : "";
 }
 
 function hideAllAdminPanels(exceptPanel = null) {
@@ -114,6 +180,10 @@ function hideAllAdminPanels(exceptPanel = null) {
 }
 
 function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
+  if (!verifyAdminAccess()) {
+    return false;
+  }
+
   const workspace = document.getElementById("admin-dynamic-workspace");
   const pendingContainer = document.getElementById("admin-container");
   const financePanel = document.getElementById("admin-finance-panel");
@@ -148,6 +218,7 @@ function renderWorkspaceHeader(titleText) {
 }
 
 async function callFetchAdminOverview(adminKey) {
+  if (!verifyAdminAccess()) throw new Error("Forbidden");
   await helpersReady;
   const svc = resolveService();
   if (typeof svc?.fetchAdminOverview === "function") {
@@ -160,6 +231,7 @@ async function callFetchAdminOverview(adminKey) {
 }
 
 async function callReviewDeposit(adminKey, id, action, adminNote) {
+  if (!verifyAdminAccess()) throw new Error("Forbidden");
   await helpersReady;
   const svc = resolveService();
   if (typeof svc?.reviewDeposit === "function") {
@@ -172,6 +244,7 @@ async function callReviewDeposit(adminKey, id, action, adminNote) {
 }
 
 async function callUpdateWithdrawalStep(adminKey, id, payload) {
+  if (!verifyAdminAccess()) throw new Error("Forbidden");
   await helpersReady;
   const svc = resolveService();
   if (typeof svc?.updateWithdrawalStep === "function") {
@@ -184,25 +257,27 @@ async function callUpdateWithdrawalStep(adminKey, id, payload) {
 }
 
 async function callFetchPendingAdminChannels(adminId) {
+  if (!verifyAdminAccess()) throw new Error("Forbidden");
   await helpersReady;
-  if (typeof optionalApi.fetchPendingAdminChannels === "function") {
-    return optionalApi.fetchPendingAdminChannels(adminId);
-  }
   const svc = resolveService();
   if (typeof svc?.getPendingAdminChannels === "function") {
     return svc.getPendingAdminChannels(adminId);
+  }
+  if (typeof optionalApi.fetchPendingAdminChannels === "function") {
+    return optionalApi.fetchPendingAdminChannels(adminId);
   }
   throw new Error("دالة جلب القنوات المعلقة غير متوفرة");
 }
 
 async function callDecidePendingChannel(channelId, adminId, decision) {
+  if (!verifyAdminAccess()) throw new Error("Forbidden");
   await helpersReady;
-  if (typeof optionalApi.decidePendingChannel === "function") {
-    return optionalApi.decidePendingChannel(channelId, adminId, decision);
-  }
   const svc = resolveService();
   if (typeof svc?.decideChannel === "function") {
     return svc.decideChannel(channelId, adminId, decision);
+  }
+  if (typeof optionalApi.decidePendingChannel === "function") {
+    return optionalApi.decidePendingChannel(channelId, adminId, decision);
   }
   throw new Error("دالة اتخاذ القرار بشأن القناة غير متوفرة");
 }
@@ -228,7 +303,7 @@ function formatTimestamp(dateVal) {
 }
 
 function renderPendingChannelsListElement(listEl, channels) {
-  if (!listEl) return;
+  if (!listEl || !verifyAdminAccess()) return;
   const pending = Array.isArray(channels) ? channels : [];
 
   if (!pending.length) {
@@ -260,26 +335,31 @@ function renderPendingChannelsListElement(listEl, channels) {
 }
 
 export async function loadAndRenderAdminPending(adminId) {
-  const actorId = String(adminId || resolveActorId() || "").trim();
-  if (actorId) {
-    currentUserId = actorId;
-  }
+  if (!verifyAdminAccess()) return [];
 
+  const actorId = String(adminId || resolveActorId() || "").trim();
   const listEl = document.getElementById("admin-pending-list");
   if (!listEl || !actorId) return [];
 
   try {
     const data = await callFetchPendingAdminChannels(actorId);
+    if (!verifyAdminAccess()) return [];
     const pending = Array.isArray(data?.channels) ? data.channels : [];
     renderPendingChannelsListElement(listEl, pending);
     return pending;
   } catch (err) {
+    if (isAuthFailureError(err)) {
+      revokeAndPurgeAdminUI();
+      return [];
+    }
     listEl.innerHTML = `<div class="muted-label">${escapeHtml(err?.message || "Error")}</div>`;
     return [];
   }
 }
 
 export async function loadAdminPanel({ silentMissingKey = false } = {}) {
+  if (!verifyAdminAccess()) return null;
+
   const adminKey = getAdminKey();
   if (!adminKey) {
     if (!silentMissingKey) {
@@ -288,13 +368,23 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
     return null;
   }
 
-  const data = await callFetchAdminOverview(adminKey);
-  renderAdminDeposits(data?.deposits || []);
-  renderAdminWithdrawals(data?.withdrawals || []);
-  return data;
+  try {
+    const data = await callFetchAdminOverview(adminKey);
+    if (!verifyAdminAccess()) return null;
+    renderAdminDeposits(data?.deposits || []);
+    renderAdminWithdrawals(data?.withdrawals || []);
+    return data;
+  } catch (err) {
+    if (isAuthFailureError(err)) {
+      revokeAndPurgeAdminUI();
+      return null;
+    }
+    throw err;
+  }
 }
 
 function renderAdminDeposits(deposits) {
+  if (!verifyAdminAccess()) return;
   const container = document.getElementById("adminDepositsList");
   if (!container) return;
 
@@ -330,6 +420,7 @@ function renderAdminDeposits(deposits) {
 }
 
 function renderAdminWithdrawals(withdrawals) {
+  if (!verifyAdminAccess()) return;
   const container = document.getElementById("adminWithdrawalsList");
   if (!container) return;
 
@@ -380,6 +471,8 @@ function renderAdminWithdrawals(withdrawals) {
 }
 
 export async function renderAdminPanel() {
+  if (!verifyAdminAccess()) return;
+
   const actorId = resolveActorId();
   const container = document.getElementById("admin-container");
   if (!container) {
@@ -389,7 +482,7 @@ export async function renderAdminPanel() {
     return;
   }
 
-  openAdminPanel("pending-channels");
+  if (!openAdminPanel("pending-channels")) return;
 
   await helpersReady;
   const svc = resolveService();
@@ -413,6 +506,8 @@ export async function renderAdminPanel() {
 
   try {
     const res = await svc.getPendingAdminChannels(actorId);
+    if (!verifyAdminAccess()) return;
+
     const pendingList = Array.isArray(res?.channels) ? res.channels : [];
     renderPendingChannelsListElement(document.getElementById("admin-pending-list"), pendingList);
 
@@ -444,6 +539,7 @@ export async function renderAdminPanel() {
       if (btn.dataset.bound) return;
       btn.dataset.bound = "true";
       btn.addEventListener("click", async () => {
+        if (!verifyAdminAccess()) return;
         const id = btn.getAttribute("data-id");
         const decision = btn.getAttribute("data-decision");
         if (typeof svc?.decideChannel !== "function") return;
@@ -455,11 +551,19 @@ export async function renderAdminPanel() {
           );
           await renderAdminPanel();
         } catch (err) {
+          if (isAuthFailureError(err)) {
+            revokeAndPurgeAdminUI();
+            return;
+          }
           notify(err?.message || "تعذر تنفيذ القرار", "error");
         }
       });
     });
   } catch (err) {
+    if (isAuthFailureError(err)) {
+      revokeAndPurgeAdminUI();
+      return;
+    }
     container.innerHTML = `
       <div class="item-card">
         ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
@@ -476,6 +580,7 @@ function bindPendingChannelsList() {
   isPendingListBound = true;
 
   pendingListEl.addEventListener("click", async (e) => {
+    if (!verifyAdminAccess()) return;
     const approveBtn = e.target.closest(".btn-admin-approve");
     const rejectBtn = e.target.closest(".btn-admin-reject");
     const targetBtn = approveBtn || rejectBtn;
@@ -488,12 +593,18 @@ function bindPendingChannelsList() {
       await loadAndRenderAdminPending(actorId);
       showToast(decision === "approve" ? "تمت الموافقة على القناة" : "تم رفض القناة");
     } catch (err) {
+      if (isAuthFailureError(err)) {
+        revokeAndPurgeAdminUI();
+        return;
+      }
       showToast(err?.message || "تعذر تنفيذ القرار");
     }
   });
 }
 
 export function bindAdminEvents(onWalletRefresh) {
+  if (!verifyAdminAccess()) return;
+
   if (typeof onWalletRefresh === "function") {
     currentWalletRefresh = onWalletRefresh;
   }
@@ -513,6 +624,7 @@ export function bindAdminEvents(onWalletRefresh) {
   if (loadBtn && !loadBtn.dataset.bound) {
     loadBtn.dataset.bound = "true";
     loadBtn.addEventListener("click", async () => {
+      if (!verifyAdminAccess()) return;
       try {
         const res = await loadAdminPanel({ silentMissingKey: false });
         if (res) {
@@ -528,6 +640,7 @@ export function bindAdminEvents(onWalletRefresh) {
   isFinanceEventsBound = true;
 
   document.addEventListener("click", async (e) => {
+    if (!verifyAdminAccess()) return;
     const target = e.target;
     if (!(target instanceof Element)) return;
 
@@ -558,6 +671,10 @@ export function bindAdminEvents(onWalletRefresh) {
         await loadAdminPanel({ silentMissingKey: true });
         await currentWalletRefresh();
       } catch (err) {
+        if (isAuthFailureError(err)) {
+          revokeAndPurgeAdminUI();
+          return;
+        }
         notify(err?.message || "تعذر اعتماد الإيداع", "error");
       }
       return;
@@ -570,6 +687,10 @@ export function bindAdminEvents(onWalletRefresh) {
         notify("تم رفض طلب الإيداع", "success");
         await loadAdminPanel({ silentMissingKey: true });
       } catch (err) {
+        if (isAuthFailureError(err)) {
+          revokeAndPurgeAdminUI();
+          return;
+        }
         notify(err?.message || "تعذر رفض الإيداع", "error");
       }
       return;
@@ -589,6 +710,10 @@ export function bindAdminEvents(onWalletRefresh) {
         await loadAdminPanel({ silentMissingKey: true });
         await currentWalletRefresh();
       } catch (err) {
+        if (isAuthFailureError(err)) {
+          revokeAndPurgeAdminUI();
+          return;
+        }
         notify(err?.message || "تعذر تحديث مرحلة السحب", "error");
       }
       return;
@@ -605,6 +730,10 @@ export function bindAdminEvents(onWalletRefresh) {
         await loadAdminPanel({ silentMissingKey: true });
         await currentWalletRefresh();
       } catch (err) {
+        if (isAuthFailureError(err)) {
+          revokeAndPurgeAdminUI();
+          return;
+        }
         notify(err?.message || "تعذر رفض طلب السحب", "error");
       }
     }
@@ -612,7 +741,8 @@ export function bindAdminEvents(onWalletRefresh) {
 }
 
 export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
-  bindPendingChannelsList();
+  // إخفاء وتعطيل واجهة الإدارة افتراضياً قبل أي فحص
+  enforceAdminHiddenState();
 
   const isContextObj =
     apiServiceOrCtx &&
@@ -621,36 +751,66 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     !("fetchAdminOverview" in apiServiceOrCtx);
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
-  const isOwner = isContextObj ? Boolean(apiServiceOrCtx.isOwner) : Boolean(isOwnerArg);
-  currentUserId = isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : "";
+  const confirmedAdmin = isContextObj
+    ? apiServiceOrCtx.isAdmin === true && apiServiceOrCtx.isOwner === true
+    : isOwnerArg === true;
+  const actorId = isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId).trim() : "";
 
   currentApiService = apiService || null;
   if (typeof options.onWalletRefresh === "function") {
     currentWalletRefresh = options.onWalletRefresh;
   }
 
-  const adminSection = document.getElementById("section-admin");
-  const adminNavBtn = document.getElementById("nav-admin-btn");
-  const workspace = document.getElementById("admin-dynamic-workspace");
-
-  if (!isOwner) {
-    adminSection?.remove();
-    adminNavBtn?.remove();
-    return { renderAdminPanel, loadAndRenderAdminPending };
+  if (!confirmedAdmin || !actorId) {
+    revokeAndPurgeAdminUI();
+    return {
+      isAuthorized: false,
+      renderAdminPanel: async () => {},
+      loadAndRenderAdminPending: async () => []
+    };
   }
 
-  adminSection?.classList.add("owner-unlocked");
-  adminNavBtn?.classList.add("owner-unlocked");
+  isAdminAuthorized = true;
+  currentUserId = actorId;
+
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  const navTriggers = document.querySelectorAll('[data-target="section-admin"], [data-section="section-admin"]');
+  const workspace = document.getElementById("admin-dynamic-workspace");
+
+  if (adminSection) {
+    adminSection.classList.remove("hidden");
+    adminSection.removeAttribute("hidden");
+    adminSection.setAttribute("aria-hidden", "false");
+    adminSection.classList.add("owner-unlocked");
+  }
+  if (adminNavBtn) {
+    adminNavBtn.classList.remove("hidden");
+    adminNavBtn.removeAttribute("hidden");
+    adminNavBtn.setAttribute("aria-hidden", "false");
+    adminNavBtn.disabled = false;
+    adminNavBtn.classList.add("owner-unlocked");
+  }
+  navTriggers.forEach((el) => {
+    el.classList.remove("hidden");
+    el.removeAttribute("hidden");
+    el.setAttribute("aria-hidden", "false");
+    if ("disabled" in el) {
+      el.disabled = false;
+    }
+    el.classList.add("owner-unlocked");
+  });
+
   hideAllAdminPanels(null);
   activeAdminPanel = null;
 
   bindAdminEvents(currentWalletRefresh);
 
-  // عند فتح تبويب الإدارة لا يتم تحميل أو إظهار أي شيء تلقائياً
   const adminNavTrigger = document.querySelector('[data-target="section-admin"]');
   if (adminNavTrigger && !adminNavTrigger.dataset.bound) {
     adminNavTrigger.dataset.bound = "true";
     adminNavTrigger.addEventListener("click", () => {
+      if (!verifyAdminAccess()) return;
       hideAllAdminPanels(null);
       activeAdminPanel = null;
     });
@@ -660,7 +820,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (statsBtn && !statsBtn.dataset.bound) {
     statsBtn.dataset.bound = "true";
     statsBtn.addEventListener("click", async () => {
-      if (!workspace) return;
+      if (!verifyAdminAccess() || !workspace) return;
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
@@ -671,6 +831,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           throw new Error("Missing getAdminStats");
         }
         const data = await svc.getAdminStats();
+        if (!verifyAdminAccess()) return;
         workspace.innerHTML = `
           ${renderWorkspaceHeader("إحصائيات المنصة الحية")}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
@@ -692,7 +853,11 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
             </div>
           </div>
         `;
-      } catch {
+      } catch (err) {
+        if (isAuthFailureError(err)) {
+          revokeAndPurgeAdminUI();
+          return;
+        }
         workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Stats synchronized with server.</p>`;
       }
     });
@@ -702,7 +867,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (broadcastBtn && !broadcastBtn.dataset.bound) {
     broadcastBtn.dataset.bound = "true";
     broadcastBtn.addEventListener("click", () => {
-      if (!workspace) return;
+      if (!verifyAdminAccess() || !workspace) return;
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
@@ -713,6 +878,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
       `;
 
       document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
+        if (!verifyAdminAccess()) return;
         const msg = document.getElementById("broadcast-msg-input")?.value.trim();
         if (!msg) return;
         try {
@@ -725,6 +891,10 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           hideAllAdminPanels(null);
           activeAdminPanel = null;
         } catch (err) {
+          if (isAuthFailureError(err)) {
+            revokeAndPurgeAdminUI();
+            return;
+          }
           notify(err?.message || "Failed to send broadcast", "error");
         }
       });
@@ -735,7 +905,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (securityBtn && !securityBtn.dataset.bound) {
     securityBtn.dataset.bound = "true";
     securityBtn.addEventListener("click", () => {
-      if (!workspace) return;
+      if (!verifyAdminAccess() || !workspace) return;
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
@@ -753,6 +923,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (pendingChannelsBtn && !pendingChannelsBtn.dataset.bound) {
     pendingChannelsBtn.dataset.bound = "true";
     pendingChannelsBtn.addEventListener("click", async () => {
+      if (!verifyAdminAccess()) return;
       if (activeAdminPanel === "pending-channels") {
         hideAllAdminPanels(null);
         activeAdminPanel = null;
@@ -766,7 +937,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (healthBtn && !healthBtn.dataset.bound) {
     healthBtn.dataset.bound = "true";
     healthBtn.addEventListener("click", async () => {
-      if (!workspace) return;
+      if (!verifyAdminAccess() || !workspace) return;
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
@@ -777,6 +948,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           throw new Error("دالة فحص الحالة غير متوفرة");
         }
         const health = await svc.getAdminHealth(resolveActorId());
+        if (!verifyAdminAccess()) return;
         workspace.innerHTML = `
           ${renderWorkspaceHeader("صحة الخادم والبوت")}
           <div style="font-size:0.88rem;">
@@ -785,6 +957,10 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           </div>
         `;
       } catch (err) {
+        if (isAuthFailureError(err)) {
+          revokeAndPurgeAdminUI();
+          return;
+        }
         workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
         notify(err?.message || "تعذر فحص الحالة", "error");
       }
@@ -795,7 +971,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (backupBtn && !backupBtn.dataset.bound) {
     backupBtn.dataset.bound = "true";
     backupBtn.addEventListener("click", async () => {
-      if (!workspace) return;
+      if (!verifyAdminAccess() || !workspace) return;
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
@@ -806,6 +982,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
       `;
 
       document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
+        if (!verifyAdminAccess()) return;
         try {
           const svc = resolveService();
           if (typeof svc?.createBackup !== "function") {
@@ -814,6 +991,10 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           await svc.createBackup(resolveActorId());
           notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
         } catch (err) {
+          if (isAuthFailureError(err)) {
+            revokeAndPurgeAdminUI();
+            return;
+          }
           notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
         }
       });
@@ -824,6 +1005,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (financeBtn && !financeBtn.dataset.bound) {
     financeBtn.dataset.bound = "true";
     financeBtn.addEventListener("click", async () => {
+      if (!verifyAdminAccess()) return;
       const opened = openAdminPanel("finance", { toggleIfSame: true });
       if (!opened) return;
 
@@ -834,5 +1016,12 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     });
   }
 
-  return { renderAdminPanel, loadAndRenderAdminPending };
+  return {
+    isAuthorized: true,
+    renderAdminPanel,
+    loadAndRenderAdminPending
+  };
 }
+
+// إخفاء عناصر الإدارة فوراً عند تحميل الملف وقبل أي تهيئة
+enforceAdminHiddenState();
