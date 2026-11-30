@@ -68,142 +68,6 @@ function resolveUserId(tgUser) {
   return "";
 }
 
-function normalizeSectionKey(raw) {
-  const val = String(raw || "").trim().replace(/^#/, "");
-  if (!val) return "";
-  return val.startsWith("section-") ? val : `section-${val}`;
-}
-
-function getAdminDomElements() {
-  const section = document.getElementById("section-admin");
-  const navBtn = document.getElementById("nav-admin-btn");
-  const triggers = Array.from(
-    document.querySelectorAll(
-      '[data-target="section-admin"], [data-section="section-admin"], [data-target="admin"], [data-section="admin"], a[href="#section-admin"], a[href="#admin"]'
-    )
-  );
-  const subPanels = [
-    document.getElementById("admin-dynamic-workspace"),
-    document.getElementById("admin-container"),
-    document.getElementById("admin-finance-panel")
-  ].filter(Boolean);
-
-  return { section, navBtn, triggers, subPanels };
-}
-
-function hideAdminUiStrictly() {
-  const { section, navBtn, triggers, subPanels } = getAdminDomElements();
-
-  [section, navBtn, ...triggers, ...subPanels].forEach((el) => {
-    if (!el) return;
-    el.classList.remove("owner-unlocked");
-    el.classList.add("hidden");
-    el.setAttribute("hidden", "true");
-    el.setAttribute("aria-hidden", "true");
-    el.style.display = "none";
-  });
-
-  subPanels.forEach((panel) => {
-    if (panel.id === "admin-dynamic-workspace" || panel.id === "admin-container") {
-      panel.innerHTML = "";
-    }
-  });
-}
-
-function revealAdminUiForVerifiedOwner() {
-  const { section, navBtn, triggers } = getAdminDomElements();
-
-  [section, navBtn, ...triggers].forEach((el) => {
-    if (!el) return;
-    el.classList.add("owner-unlocked");
-    el.removeAttribute("hidden");
-    el.setAttribute("aria-hidden", "false");
-    el.style.display = "";
-  });
-
-  if (section) {
-    section.classList.add("hidden");
-  }
-}
-
-function resolveMainSectionId(uiMod) {
-  const candidates = [
-    "section-channels",
-    "section-campaigns",
-    "section-wallet",
-    "section-referral",
-    "section-referrals"
-  ];
-
-  for (const id of candidates) {
-    const el = document.getElementById(id);
-    if (el) return id;
-  }
-
-  const anySection = Array.from(document.querySelectorAll('[id^="section-"]')).find(
-    (el) => el.id !== "section-admin"
-  );
-  if (anySection) return anySection.id;
-
-  if (typeof uiMod?.activateSection === "function") {
-    return "section-channels";
-  }
-  return "section-channels";
-}
-
-function redirectAwayFromAdmin(uiMod, channelsCtrl) {
-  hideAdminUiStrictly();
-
-  const mainSectionId = resolveMainSectionId(uiMod);
-  try {
-    if (window.location.hash && /^#?section-admin$/i.test(window.location.hash.replace(/^#/, ""))) {
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}#${mainSectionId}`
-      );
-    }
-  } catch {
-    // تجاهل أخطاء تعديل الهاش
-  }
-
-  document.querySelectorAll('[id^="section-"]').forEach((sec) => {
-    if (sec.id === "section-admin") {
-      sec.classList.add("hidden");
-      sec.style.display = "none";
-    } else if (sec.id === mainSectionId) {
-      sec.classList.remove("hidden");
-      sec.style.display = "";
-    }
-  });
-
-  if (typeof uiMod?.activateSection === "function") {
-    try {
-      uiMod.activateSection(mainSectionId);
-    } catch {
-      // تجاهل أخطاء التفعيل
-    }
-  }
-
-  if (mainSectionId === "section-channels") {
-    channelsCtrl?.loadChannels?.();
-  }
-
-  requestAnimationFrame(() => updateActiveNavPill());
-}
-
-function isServerConfirmedOwner(payload) {
-  if (!payload || typeof payload !== "object") return false;
-  if (payload.isOwner === true) return true;
-  if (payload.user && typeof payload.user === "object" && payload.user.isOwner === true) return true;
-  if (payload.user && typeof payload.user === "object" && payload.user.role === "admin") return true;
-  if (payload.data && typeof payload.data === "object") {
-    if (payload.data.isOwner === true) return true;
-    if (payload.data.user?.isOwner === true || payload.data.user?.role === "admin") return true;
-  }
-  return false;
-}
-
 function populateSelectOptions() {
   const meta = window.__TELEGA_META__;
   const langSwitcher = document.getElementById("lang-switcher");
@@ -349,9 +213,6 @@ async function refreshNotificationsSafe(userId, apiMod, uiMod) {
 }
 
 export async function bootstrapApp() {
-  // إخفاء قسم الإدارة وأدواته فوراً قبل التحقق من جلسة تيليجرام وصلاحية المالك
-  hideAdminUiStrictly();
-
   const tg = window.Telegram?.WebApp;
   if (tg) {
     tg.ready();
@@ -367,8 +228,6 @@ export async function bootstrapApp() {
     safeImport("./modules/wallet.js"),
     safeImport("./modules/admin.js")
   ]);
-
-  hideAdminUiStrictly();
 
   const optionalHelpers = { i18nMod, apiMod, uiMod, walletMod, adminMod };
   const showAlert = typeof uiMod.showAlert === "function" ? uiMod.showAlert : null;
@@ -424,7 +283,7 @@ export async function bootstrapApp() {
   const uidInput = document.getElementById("activeUserIdInput");
   if (uidInput) uidInput.value = currentUserId;
 
-  // 4. Sync with Backend & Verify Owner Privilege Strictly from Server Response
+  // 4. Sync with Backend & Verify Owner Privilege
   const apiClient = new ApiService(tg?.initData || "");
   if (typeof apiClient.setUserId === "function") {
     apiClient.setUserId(currentUserId);
@@ -462,9 +321,7 @@ export async function bootstrapApp() {
       languageCode: detectedLang,
       referredBy: incomingRef || undefined
     });
-    if (isServerConfirmedOwner(syncResponse)) {
-      isOwner = true;
-    }
+    isOwner = Boolean(syncResponse?.isOwner);
     if (syncResponse?.officialChannel) officialChannelUrl = syncResponse.officialChannel;
     if (syncResponse?.botUsername) {
       botUsername = String(syncResponse.botUsername).replace(/^@/, "");
@@ -476,14 +333,14 @@ export async function bootstrapApp() {
     isOwner = false;
   }
 
-  if (!isOwner && typeof apiMod.syncUser === "function") {
+  if (typeof apiMod.syncUser === "function") {
     try {
       const userSyncRes = await apiMod.syncUser({
         telegramId: currentUserId,
         username: secretUsername,
         firstName: tgUser.first_name || fullName
       });
-      if (isServerConfirmedOwner(userSyncRes)) {
+      if (userSyncRes?.user?.role === "admin") {
         isOwner = true;
       }
     } catch {
@@ -491,26 +348,24 @@ export async function bootstrapApp() {
     }
   }
 
+  if (!isOwner && typeof apiMod.api?.getAdminHealth === "function") {
+    try {
+      await apiMod.api.getAdminHealth(currentUserId);
+      isOwner = true;
+    } catch {
+      // تبقى صلاحية المالك مطابقة للخادم
+    }
+  }
+
   if (typeof apiMod.initUser === "function") {
     try {
       const initRes = await apiMod.initUser(currentUserId, { referredBy: incomingRef });
-      if (isServerConfirmedOwner(initRes)) {
-        isOwner = true;
-      }
       if (initRes?.referral) {
         setInvitePayloadCache(initRes.referral);
       }
     } catch {
       // عدم إيقاف تشغيل التطبيق إذا لم يكن endpoint التهيئة متاحاً
     }
-  }
-
-  isOwner = Boolean(isOwner);
-
-  if (isOwner) {
-    revealAdminUiForVerifiedOwner();
-  } else {
-    hideAdminUiStrictly();
   }
 
   // تهيئة رابط الإحالة الموحّد في الواجهة فوراً
@@ -553,22 +408,23 @@ export async function bootstrapApp() {
     }
   }
 
+  if (typeof adminMod.bindAdminEvents === "function") {
+    try {
+      adminMod.bindAdminEvents(() => {
+        if (typeof walletMod.refreshWallet === "function") {
+          return walletMod.refreshWallet(currentUserId, incomingRef);
+        }
+        return Promise.resolve();
+      });
+    } catch {
+      // تجاهل أخطاء ربط الأدمن الاختيارية
+    }
+  }
+
   initNavigation((sectionId) => {
-    const normalized = normalizeSectionKey(sectionId);
-    if (normalized === "section-admin") {
-      if (!modCtx.isOwner) {
-        redirectAwayFromAdmin(uiMod, channelsCtrl);
-        return;
-      }
-    } else if (sectionId === "section-channels") {
-      channelsCtrl?.loadChannels?.();
-    } else if (sectionId === "section-campaigns") {
-      campaignsCtrl?.loadCampaigns?.();
-    } else if (
-      sectionId === "section-wallet" ||
-      sectionId === "section-referral" ||
-      sectionId === "section-referrals"
-    ) {
+    if (sectionId === "section-channels") channelsCtrl?.loadChannels?.();
+    if (sectionId === "section-campaigns") campaignsCtrl?.loadCampaigns?.();
+    if (sectionId === "section-wallet" || sectionId === "section-referral" || sectionId === "section-referrals") {
       renderReferralSection(currentUserId, optionalHelpers, botUsername).catch(() => {});
     }
   });
@@ -577,60 +433,13 @@ export async function bootstrapApp() {
     document.querySelectorAll(".nav-btn").forEach((btn) => {
       if (btn.dataset.sectionBound) return;
       btn.dataset.sectionBound = "true";
-      btn.addEventListener("click", (e) => {
+      btn.addEventListener("click", () => {
         const target = btn.getAttribute("data-section") || btn.getAttribute("data-target");
-        const normalized = normalizeSectionKey(target);
-        if (normalized === "section-admin" && !modCtx.isOwner) {
-          e.preventDefault();
-          e.stopImmediatePropagation?.();
-          redirectAwayFromAdmin(uiMod, channelsCtrl);
-          return;
-        }
         if (target) {
           uiMod.activateSection(target);
         }
       });
     });
-  }
-
-  // حراسة مسارات التبويب والهاش لمنع وصول غير المالك إلى الإدارة بأي وسيلة
-  document.addEventListener(
-    "click",
-    (e) => {
-      const targetEl = e.target instanceof Element ? e.target : null;
-      const adminTrigger = targetEl?.closest(
-        '#nav-admin-btn, [data-target="section-admin"], [data-section="section-admin"], [data-target="admin"], [data-section="admin"], a[href="#section-admin"], a[href="#admin"]'
-      );
-      if (adminTrigger && !modCtx.isOwner) {
-        e.preventDefault();
-        e.stopImmediatePropagation?.();
-        redirectAwayFromAdmin(uiMod, channelsCtrl);
-      }
-    },
-    true
-  );
-
-  const guardAdminRoute = () => {
-    const hashTarget = normalizeSectionKey(window.location.hash || "");
-    const params = new URLSearchParams(window.location.search);
-    const queryTarget = normalizeSectionKey(params.get("section") || params.get("tab") || "");
-    const adminSec = document.getElementById("section-admin");
-    const isAdminVisible =
-      adminSec &&
-      !adminSec.classList.contains("hidden") &&
-      adminSec.style.display !== "none" &&
-      getComputedStyle(adminSec).display !== "none";
-
-    if (!modCtx.isOwner && (hashTarget === "section-admin" || queryTarget === "section-admin" || isAdminVisible)) {
-      redirectAwayFromAdmin(uiMod, channelsCtrl);
-    }
-  };
-
-  window.addEventListener("hashchange", guardAdminRoute);
-  window.addEventListener("popstate", guardAdminRoute);
-
-  if (!modCtx.isOwner) {
-    redirectAwayFromAdmin(uiMod, channelsCtrl);
   }
 
   // 6. Account, Notifications & Referral Interactive Controls
@@ -687,51 +496,15 @@ export async function bootstrapApp() {
         // تجاهل أخطاء localStorage
       }
       try {
-        let switchedIsOwner = false;
-        if (typeof apiClient.syncUser === "function") {
-          const res = await apiClient.syncUser({
-            userId: currentUserId,
-            telegramId: currentUserId,
-            firstName: tgUser.first_name || "",
-            lastName: tgUser.last_name || "",
-            languageCode: detectedLang
-          });
-          if (isServerConfirmedOwner(res)) switchedIsOwner = true;
-        }
-        if (!switchedIsOwner && typeof apiMod.syncUser === "function") {
-          const res = await apiMod.syncUser({
-            telegramId: currentUserId,
-            username: secretUsername,
-            firstName: tgUser.first_name || fullName
-          });
-          if (isServerConfirmedOwner(res)) switchedIsOwner = true;
-        }
         if (typeof apiMod.initUser === "function") {
-          const initRes = await apiMod.initUser(currentUserId, { referredBy: incomingRef });
-          if (isServerConfirmedOwner(initRes)) switchedIsOwner = true;
-          if (initRes?.referral) {
-            setInvitePayloadCache(initRes.referral);
-          }
+          await apiMod.initUser(currentUserId, { referredBy: incomingRef });
         }
-        isOwner = Boolean(switchedIsOwner);
-        modCtx.isOwner = isOwner;
-        initAdminModule(modCtx, isOwner);
-        if (isOwner) {
-          revealAdminUiForVerifiedOwner();
-        } else {
-          redirectAwayFromAdmin(uiMod, channelsCtrl);
-        }
-
         await refreshWalletAndReferrals();
         await refreshNotificationsSafe(currentUserId, apiMod, uiMod);
         if (showAlert) {
           showAlert(`تم التبديل إلى الحساب: ${currentUserId}`, "success");
         }
       } catch (err) {
-        isOwner = false;
-        modCtx.isOwner = false;
-        initAdminModule(modCtx, false);
-        redirectAwayFromAdmin(uiMod, channelsCtrl);
         if (showAlert) showAlert(err.message, "error");
       }
     });
@@ -813,9 +586,6 @@ export async function bootstrapApp() {
   renderReferralSection(currentUserId, optionalHelpers, botUsername).catch(() => {});
 
   // 7. Reveal App Smoothly & Position Active Pill
-  if (!modCtx.isOwner) {
-    redirectAwayFromAdmin(uiMod, channelsCtrl);
-  }
   document.getElementById("app-loader")?.classList.add("hidden");
   document.getElementById("app-container")?.classList.remove("hidden");
   requestAnimationFrame(() => updateActiveNavPill());
@@ -825,12 +595,8 @@ export async function bootstrapApp() {
   }
 }
 
-hideAdminUiStrictly();
-
 document.addEventListener("DOMContentLoaded", () => {
-  hideAdminUiStrictly();
   bootstrapApp().catch((err) => {
-    hideAdminUiStrictly();
     console.error("Boot error:", err);
     document.getElementById("app-loader")?.classList.add("hidden");
     document.getElementById("app-container")?.classList.remove("hidden");
