@@ -611,8 +611,6 @@ export function bindAdminEvents(onWalletRefresh) {
 }
 
 export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
-  bindPendingChannelsList();
-
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -637,6 +635,8 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     adminNavBtn?.remove();
     return { renderAdminPanel, loadAndRenderAdminPending };
   }
+
+  bindPendingChannelsList();
 
   adminSection?.classList.add("owner-unlocked");
   adminNavBtn?.classList.add("owner-unlocked");
