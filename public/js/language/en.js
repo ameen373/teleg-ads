@@ -281,9 +281,12 @@ export const en = {
   step3: "Copy the transaction hash (TXID) once broadcast.",
   step4: "Enter the amount and TXID in the deposit form and wait for admin approval.",
 
-  // Admin Panel
+  // Admin Panel (On-Demand Only)
   adminTitle: "Admin Panel",
+  adminFinanceTitle: "Deposits & Withdrawals Review",
   adminPendingTitle: "Channels Pending Approval or Rejection (Under 1000 Subscribers)",
+  adminNoPendingChannels: "No pending channels at the moment.",
+  adminLoadingSection: "Loading requested admin section...",
   loadAdminBtn: "Load Pending Requests",
   adminDepositsTitle: "Deposits Pending Review",
   adminWithdrawalsTitle: "Withdrawals & Step Progress",
@@ -292,5 +295,9 @@ export const en = {
   admin_shield: "Anti-Bot & Security Logs",
   admin_pending_channels: "Pending Channels",
   admin_health: "Server & Bot Health",
-  admin_backup: "Database Backup"
+  admin_backup: "Database Backup",
+  admin_finance_requests: "Deposits & Withdrawals",
+  admin_run_backup_btn: "💾 Create Database Backup Now",
+  admin_send_broadcast_btn: "Send Broadcast Now",
+  admin_broadcast_placeholder: "Broadcast message to all users..."
 };
