@@ -10,6 +10,7 @@ async function safeImport(path) {
 
 let isFinanceEventsBound = false;
 let isPendingListBound = false;
+let activeAdminPanel = null; // 'workspace' | 'pending-channels' | 'finance' | null
 let currentApiService = null;
 let currentUserId = "";
 let currentWalletRefresh = async () => {};
@@ -91,6 +92,58 @@ function resolveActorId() {
     // تجاهل أخطاء الوصول إلى DOM أو localStorage
   }
   return "";
+}
+
+function hideAllAdminPanels(exceptPanel = null) {
+  const workspace = document.getElementById("admin-dynamic-workspace");
+  const pendingContainer = document.getElementById("admin-container");
+  const financePanel = document.getElementById("admin-finance-panel");
+
+  if (exceptPanel !== "workspace" && workspace) {
+    workspace.classList.add("hidden");
+    workspace.innerHTML = "";
+  }
+  if (exceptPanel !== "pending-channels" && pendingContainer) {
+    pendingContainer.classList.add("hidden");
+    pendingContainer.innerHTML = "";
+  }
+  if (exceptPanel !== "finance" && financePanel) {
+    financePanel.classList.add("hidden");
+  }
+}
+
+function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
+  const workspace = document.getElementById("admin-dynamic-workspace");
+  const pendingContainer = document.getElementById("admin-container");
+  const financePanel = document.getElementById("admin-finance-panel");
+
+  if (toggleIfSame && activeAdminPanel === panelName) {
+    hideAllAdminPanels(null);
+    activeAdminPanel = null;
+    return false;
+  }
+
+  hideAllAdminPanels(panelName);
+  activeAdminPanel = panelName;
+
+  if (panelName === "workspace" && workspace) {
+    workspace.classList.remove("hidden");
+  } else if (panelName === "pending-channels" && pendingContainer) {
+    pendingContainer.classList.remove("hidden");
+  } else if (panelName === "finance" && financePanel) {
+    financePanel.classList.remove("hidden");
+  }
+
+  return true;
+}
+
+function renderWorkspaceHeader(titleText) {
+  return `
+    <div class="panel-header mb-12">
+      <h3 class="card-title">${escapeHtml(titleText)}</h3>
+      <button type="button" class="close-btn admin-close-workspace-btn" aria-label="Close">✕</button>
+    </div>
+  `;
 }
 
 async function callFetchAdminOverview(adminKey) {
@@ -335,23 +388,31 @@ export async function renderAdminPanel() {
     return;
   }
 
+  openAdminPanel("pending-channels");
+
   await helpersReady;
   const svc = resolveService();
 
-  if (typeof svc?.getPendingAdminChannels !== "function" || typeof svc?.getAdminHealth !== "function") {
-    if (actorId) {
-      await loadAndRenderAdminPending(actorId).catch(() => {});
-    }
+  if (typeof svc?.getPendingAdminChannels !== "function") {
+    container.innerHTML = `
+      <div class="item-card">
+        ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
+        <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً.</p>
+      </div>
+    `;
     return;
   }
 
-  try {
-    const [{ channels }, health] = await Promise.all([
-      svc.getPendingAdminChannels(actorId),
-      svc.getAdminHealth(actorId)
-    ]);
+  container.innerHTML = `
+    <div class="item-card">
+      ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
+      <p class="hint-text">جاري تحميل القنوات المعلقة...</p>
+    </div>
+  `;
 
-    const pendingList = Array.isArray(channels) ? channels : [];
+  try {
+    const res = await svc.getPendingAdminChannels(actorId);
+    const pendingList = Array.isArray(res?.channels) ? res.channels : [];
     renderPendingChannelsListElement(document.getElementById("admin-pending-list"), pendingList);
 
     const pendingHtml = pendingList.length
@@ -373,14 +434,7 @@ export async function renderAdminPanel() {
 
     container.innerHTML = `
       <div class="item-card">
-        <h3>مراقبة الخادم والبوت</h3>
-        <p class="hint-text">الخادم: ${health?.serverOnline ? "متصل" : "متوقف"} | البوت (@${escapeHtml(health?.botUsername || "")}): ${health?.botOnline ? "يعمل" : "غير متصل"}</p>
-        <div class="row-gap mt-8">
-          <button id="btn-create-backup" class="secondary-btn" type="button">💾 نسخ احتياطي لقاعدة البيانات</button>
-        </div>
-      </div>
-      <div class="item-card">
-        <h3>قنوات أقل من 1000 مشترك (بانتظار القرار)</h3>
+        ${renderWorkspaceHeader("قنوات أقل من 1000 مشترك (بانتظار القرار)")}
         <div class="cards-stack mt-8">${pendingHtml}</div>
       </div>
     `;
@@ -404,21 +458,13 @@ export async function renderAdminPanel() {
         }
       });
     });
-
-    const backupBtn = document.getElementById("btn-create-backup");
-    if (backupBtn && !backupBtn.dataset.bound) {
-      backupBtn.dataset.bound = "true";
-      backupBtn.addEventListener("click", async () => {
-        if (typeof svc?.createBackup !== "function") return;
-        try {
-          await svc.createBackup(actorId);
-          notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
-        } catch (err) {
-          notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
-        }
-      });
-    }
   } catch (err) {
+    container.innerHTML = `
+      <div class="item-card">
+        ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
+        <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات الإدارة")}</p>
+      </div>
+    `;
     notify(err?.message || "تعذر تحميل بيانات الإدارة", "error");
   }
 }
@@ -453,6 +499,15 @@ export function bindAdminEvents(onWalletRefresh) {
 
   bindPendingChannelsList();
 
+  const closeFinanceBtn = document.getElementById("btn-close-admin-finance");
+  if (closeFinanceBtn && !closeFinanceBtn.dataset.bound) {
+    closeFinanceBtn.dataset.bound = "true";
+    closeFinanceBtn.addEventListener("click", () => {
+      hideAllAdminPanels(null);
+      activeAdminPanel = null;
+    });
+  }
+
   const loadBtn = document.getElementById("loadAdminDataBtn");
   if (loadBtn && !loadBtn.dataset.bound) {
     loadBtn.dataset.bound = "true";
@@ -474,6 +529,12 @@ export function bindAdminEvents(onWalletRefresh) {
   document.addEventListener("click", async (e) => {
     const target = e.target;
     if (!(target instanceof Element)) return;
+
+    if (target.closest(".admin-close-workspace-btn")) {
+      hideAllAdminPanels(null);
+      activeAdminPanel = null;
+      return;
+    }
 
     const approveBtn = target.closest(".dep-approve-btn");
     const rejectDepBtn = target.closest(".dep-reject-btn");
@@ -579,14 +640,18 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
 
   adminSection?.classList.add("owner-unlocked");
   adminNavBtn?.classList.add("owner-unlocked");
+  hideAllAdminPanels(null);
+  activeAdminPanel = null;
 
   bindAdminEvents(currentWalletRefresh);
 
+  // عند فتح تبويب الإدارة لا يتم تحميل أو إظهار أي شيء تلقائياً
   const adminNavTrigger = document.querySelector('[data-target="section-admin"]');
   if (adminNavTrigger && !adminNavTrigger.dataset.bound) {
     adminNavTrigger.dataset.bound = "true";
     adminNavTrigger.addEventListener("click", () => {
-      renderAdminPanel().catch(() => {});
+      hideAllAdminPanels(null);
+      activeAdminPanel = null;
     });
   }
 
@@ -595,8 +660,10 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     statsBtn.dataset.bound = "true";
     statsBtn.addEventListener("click", async () => {
       if (!workspace) return;
-      workspace.classList.remove("hidden");
-      workspace.innerHTML = "<p>Loading live telemetry...</p>";
+      const opened = openAdminPanel("workspace", { toggleIfSame: true });
+      if (!opened) return;
+
+      workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Loading live telemetry...</p>`;
       try {
         const svc = resolveService();
         if (typeof svc?.getAdminStats !== "function") {
@@ -604,6 +671,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
         }
         const data = await svc.getAdminStats();
         workspace.innerHTML = `
+          ${renderWorkspaceHeader("إحصائيات المنصة الحية")}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
               <small style="color:var(--text-muted)">Users</small>
@@ -624,7 +692,7 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           </div>
         `;
       } catch {
-        workspace.innerHTML = "<p>Stats synchronized with server.</p>";
+        workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Stats synchronized with server.</p>`;
       }
     });
   }
@@ -634,10 +702,13 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     broadcastBtn.dataset.bound = "true";
     broadcastBtn.addEventListener("click", () => {
       if (!workspace) return;
-      workspace.classList.remove("hidden");
+      const opened = openAdminPanel("workspace", { toggleIfSame: true });
+      if (!opened) return;
+
       workspace.innerHTML = `
+        ${renderWorkspaceHeader("إرسال رسالة جماعية")}
         <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all users..."></textarea>
-        <button type="button" id="send-broadcast-btn" class="primary-btn full-width">Send Broadcast Now</button>
+        <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
       `;
 
       document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
@@ -650,7 +721,8 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           }
           await svc.sendAdminBroadcast(msg);
           notify("Broadcast dispatched!", "success");
-          workspace.classList.add("hidden");
+          hideAllAdminPanels(null);
+          activeAdminPanel = null;
         } catch (err) {
           notify(err?.message || "Failed to send broadcast", "error");
         }
@@ -663,8 +735,11 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     securityBtn.dataset.bound = "true";
     securityBtn.addEventListener("click", () => {
       if (!workspace) return;
-      workspace.classList.remove("hidden");
+      const opened = openAdminPanel("workspace", { toggleIfSame: true });
+      if (!opened) return;
+
       workspace.innerHTML = `
+        ${renderWorkspaceHeader("سجل الأمان والحماية")}
         <div style="font-size:0.88rem;color:var(--accent-secondary);">
           🛡️ Anti-Bot Shield: ACTIVE<br/>
           🔒 Telegram HMAC Signature Verification: ENFORCED
@@ -677,8 +752,11 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (pendingChannelsBtn && !pendingChannelsBtn.dataset.bound) {
     pendingChannelsBtn.dataset.bound = "true";
     pendingChannelsBtn.addEventListener("click", async () => {
-      if (!workspace) return;
-      workspace.classList.remove("hidden");
+      if (activeAdminPanel === "pending-channels") {
+        hideAllAdminPanels(null);
+        activeAdminPanel = null;
+        return;
+      }
       await renderAdminPanel();
     });
   }
@@ -688,7 +766,10 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     healthBtn.dataset.bound = "true";
     healthBtn.addEventListener("click", async () => {
       if (!workspace) return;
-      workspace.classList.remove("hidden");
+      const opened = openAdminPanel("workspace", { toggleIfSame: true });
+      if (!opened) return;
+
+      workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>Checking status...</p>`;
       try {
         const svc = resolveService();
         if (typeof svc?.getAdminHealth !== "function") {
@@ -696,12 +777,14 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
         }
         const health = await svc.getAdminHealth(resolveActorId());
         workspace.innerHTML = `
+          ${renderWorkspaceHeader("صحة الخادم والبوت")}
           <div style="font-size:0.88rem;">
             Server: <strong>${health?.serverOnline ? "Online" : "Offline"}</strong><br/>
             Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${health?.botOnline ? "Online" : "Offline"}</strong>
           </div>
         `;
       } catch (err) {
+        workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
         notify(err?.message || "تعذر فحص الحالة", "error");
       }
     });
@@ -711,15 +794,41 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (backupBtn && !backupBtn.dataset.bound) {
     backupBtn.dataset.bound = "true";
     backupBtn.addEventListener("click", async () => {
-      try {
-        const svc = resolveService();
-        if (typeof svc?.createBackup !== "function") {
-          throw new Error("دالة النسخ الاحتياطي غير متوفرة");
+      if (!workspace) return;
+      const opened = openAdminPanel("workspace", { toggleIfSame: true });
+      if (!opened) return;
+
+      workspace.innerHTML = `
+        ${renderWorkspaceHeader("نسخ احتياطي لقاعدة البيانات")}
+        <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
+        <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
+      `;
+
+      document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
+        try {
+          const svc = resolveService();
+          if (typeof svc?.createBackup !== "function") {
+            throw new Error("دالة النسخ الاحتياطي غير متوفرة");
+          }
+          await svc.createBackup(resolveActorId());
+          notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
+        } catch (err) {
+          notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
         }
-        await svc.createBackup(resolveActorId());
-        notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
-      } catch (err) {
-        notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
+      });
+    });
+  }
+
+  const financeBtn = document.querySelector('[data-action="admin-finance"]');
+  if (financeBtn && !financeBtn.dataset.bound) {
+    financeBtn.dataset.bound = "true";
+    financeBtn.addEventListener("click", async () => {
+      const opened = openAdminPanel("finance", { toggleIfSame: true });
+      if (!opened) return;
+
+      const key = getAdminKey();
+      if (key) {
+        await loadAdminPanel({ silentMissingKey: true }).catch(() => {});
       }
     });
   }
