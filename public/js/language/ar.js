@@ -209,7 +209,7 @@ export const ar = {
   step3: "انسخ رقم المعاملة (TXID / Hash) بعد تأكيد التحويل على الشبكة.",
   step4: "أدخل المبلغ ورقم TXID في نموذج الإيداع ثم انتظر مراجعة الإدارة لإضافة الرصيد.",
 
-  // المحفظة والأرصدة
+  // المحفظة والأرصدة وأزرار العمليات
   walletTitle: "المحفظة",
   advertiserWallet: "محفظة المعلن",
   publisherWallet: "محفظة الناشر",
@@ -219,10 +219,15 @@ export const ar = {
   totalEarned: "إجمالي الأرباح",
   totalSpent: "إجمالي المصروفات",
   referralEarnings: "أرباح الإحالة (10%)",
+  btnOpenDeposit: "شحن الرصيد",
+  btnOpenWithdraw: "سحب الأرباح",
 
   // الإيداع (USDT - BEP20)
-  depositTitle: "إيداع عبر شبكة USDT - BEP20",
-  depositInstructionsBtn: "تعليمات وخطوات الشحن",
+  depositTitle: "شحن الرصيد عبر USDT - BEP20",
+  depositInstructionsBtn: "خطوات الشحن",
+  depositStep1Short: "انسخ عنوان الإيداع وحوّل مبلغاً لا يقل عن $10.00 عبر شبكة BEP20 فقط.",
+  depositStep2Short: "أدخل المبلغ ورقم المعاملة (TXID) بالأسفل لإرساله للمراجعة الإدارية.",
+  depositWalletAddressLabel: "عنوان محفظة الإيداع الرسمي (USDT - BEP20)",
   minDepositNote: "الحد الأدنى للإيداع: $10.00 عبر شبكة USDT - BEP20 فقط.",
   depositAmountLabel: "المبلغ (USD) - الحد الأدنى $10.00",
   txidLabel: "رقم المعاملة (TXID)",
@@ -230,7 +235,9 @@ export const ar = {
   btnDeposit: "تأكيد الإيداع",
 
   // السحب (USDT - TRC20)
-  withdrawTitle: "سحب الأرباح عبر شبكة USDT - TRC20",
+  withdrawTitle: "سحب الأرباح عبر USDT - TRC20",
+  withdrawStep1Short: "احفظ عنوان محفظتك الشخصية على شبكة USDT - TRC20 أولاً.",
+  withdrawStep2Short: "اطلب السحب (الحد الأدنى $30.00 • رسوم $3.00 • للأرباح المحررة بعد 24 ساعة).",
   withdrawRulesNote: "الحد الأدنى للسحب $30.00 • رسوم السحب $3.00 • يُشترط مرور 24 ساعة على اكتساب الأرباح.",
   trc20AddressLabel: "عنوان محفظة USDT - TRC20",
   withdrawAmountLabel: "مبلغ السحب (USD) - الحد الأدنى $30.00",
