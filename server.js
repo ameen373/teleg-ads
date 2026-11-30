@@ -22,6 +22,7 @@ import {
   isValidTrc20Address,
   isValidTxid,
   createUserRecord,
+  createUserSchema,
   createChannelSchema,
   createCampaignSchema,
   createEarningHoldRecord,
@@ -101,18 +102,15 @@ const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
 const BOT_USERNAME = (process.env.BOT_USERNAME || CONFIG.BOT_USERNAME || "adTelega_bot")
   .trim()
   .replace(/^@/, "");
-
-// عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام
 const OWNER_ID = String(
-  process.env.OWNER_TELEGRAM_ID || process.env.ADMIN_TELEGRAM_ID || ""
+  process.env.ADMIN_TELEGRAM_ID || process.env.OWNER_TELEGRAM_ID || ""
 ).trim();
-
-const EXTRA_ADMIN_IDS = (process.env.ADMIN_TELEGRAM_IDS || "")
-  .split(",")
-  .map((id) => id.trim())
-  .filter(Boolean);
-
-const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
+const ADMIN_IDS = new Set(
+  [OWNER_ID, ...(process.env.ADMIN_TELEGRAM_IDS || "").split(",")]
+    .map((id) => id.trim())
+    .filter(Boolean)
+);
+const WEBAPP_URL = (process.env.WEBAPP_URL || process.env.APP_URL || "").trim();
 
 const bot = BOT_TOKEN && TelegramBot ? new TelegramBot(BOT_TOKEN, { polling: false }) : null;
 
@@ -161,10 +159,9 @@ function sortByCreatedAtDesc(items) {
 }
 
 function isUserAdmin(uid) {
-  const cleanId = String(uid || "").trim();
-  if (!cleanId) return false;
-  if (ADMIN_IDS.size === 0) return false;
-  return ADMIN_IDS.has(cleanId);
+  const safeId = String(uid || "").trim();
+  if (!safeId || ADMIN_IDS.size === 0) return false;
+  return ADMIN_IDS.has(safeId);
 }
 
 function escapeHtmlAttr(value) {
@@ -182,7 +179,7 @@ function escapeHtmlText(value) {
     .replace(/>/g, "&gt;");
 }
 
-// ==================== استدعاء Telegram Bot API مباشرة ====================
+// ==================== استدعاء Telegram Bot API مباشرة أو عبر المكتبة ====================
 
 async function telegramApi(method, body = {}) {
   if (!BOT_TOKEN) {
@@ -200,7 +197,7 @@ async function telegramApi(method, body = {}) {
   return data.result;
 }
 
-// ==================== التحقق الأمني من جلسة تيليجرام وصلاحيات المالك ====================
+// ==================== التحقق الأمني من جلسة تيليجرام ====================
 
 function verifyTelegramWebAppData(initData) {
   if (!initData || !BOT_TOKEN) return null;
@@ -250,10 +247,7 @@ const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
 });
 
 const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
-  const providedKey = String(req.header("x-admin-key") || "").trim();
-  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
-
-  if (!req.isOwner && !hasValidApiKey) {
+  if (!req.isOwner) {
     await logSecurityEvent("ADMIN_BREACH_ATTEMPT", {
       userId: req.tgUser?.id,
       username: req.tgUser?.username,
@@ -261,6 +255,20 @@ const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
     });
     return res.status(403).json({ error: "Forbidden: Owner access only" });
   }
+
+  if (config.adminApiKey) {
+    const providedKey = String(
+      req.header("x-admin-key") || (req.body && req.body.adminKey) || ""
+    ).trim();
+    if (providedKey !== config.adminApiKey) {
+      await logSecurityEvent("ADMIN_KEY_MISMATCH", {
+        userId: req.tgUser?.id,
+        path: req.path
+      });
+      return res.status(403).json({ error: "Forbidden: Invalid admin credentials" });
+    }
+  }
+
   next();
 });
 
@@ -270,9 +278,7 @@ async function ensureUserDoc(uid, extra = {}) {
   const safeUid = String(uid || "").trim();
   if (!safeUid) return null;
 
-  const shouldBeAdmin = isUserAdmin(safeUid);
   const userRef = collections.users.doc(safeUid);
-
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(userRef);
     if (!snap.exists) {
@@ -290,7 +296,7 @@ async function ensureUserDoc(uid, extra = {}) {
       }
       const record = createUserRecord(safeUid, {
         ...extra,
-        role: shouldBeAdmin ? "admin" : "user",
+        role: isUserAdmin(safeUid) ? "admin" : "user",
         referredBy,
         referredByPublisherId: referredBy
       });
@@ -300,17 +306,13 @@ async function ensureUserDoc(uid, extra = {}) {
 
     const existing = snap.data() || {};
     const updates = {};
+    const shouldBeAdmin = isUserAdmin(safeUid);
     if (extra.email && !existing.email) updates.email = extra.email;
     if (extra.name && (!existing.name || existing.name === "مستخدم")) updates.name = extra.name;
     if (extra.username && !existing.username) updates.username = extra.username;
     if (extra.firstName && !existing.firstName) updates.firstName = extra.firstName;
-
-    // ضمان عدم بقاء أي مستخدم عادي بدور admin إذا لم يكن في ADMIN_IDS
-    const targetRole = shouldBeAdmin ? "admin" : "user";
-    if (existing.role !== targetRole) {
-      updates.role = targetRole;
-    }
-
+    if (shouldBeAdmin && existing.role !== "admin") updates.role = "admin";
+    if (!shouldBeAdmin && existing.role === "admin") updates.role = "user";
     if (!existing.referralCode) updates.referralCode = safeUid;
 
     const candidateRefId = extra.referredBy
@@ -399,11 +401,13 @@ async function releaseMatureEarningsForUser(uid) {
 async function sendSystemNotification(userId, title, message, type = "info") {
   if (!userId) return;
   const targetStr = String(userId);
+  const isAdminNotification = targetStr === "ADMIN" || isUserAdmin(targetStr);
   const notifRef = collections.notifications.doc();
   await notifRef.set({
     id: notifRef.id,
     userId: targetStr,
     targetTelegramId: targetStr,
+    adminOnly: isAdminNotification,
     title,
     message,
     type,
@@ -411,7 +415,7 @@ async function sendSystemNotification(userId, title, message, type = "info") {
     createdAt: Date.now()
   });
 
-  if (BOT_TOKEN && targetStr !== "ADMIN" && /^\d+$/.test(targetStr)) {
+  if (BOT_TOKEN && targetStr !== "ADMIN") {
     try {
       if (bot) {
         await bot.sendMessage(targetStr, `🔔 *${title}*\n\n${message}`, {
@@ -576,9 +580,7 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
   if (chat.photo && chat.photo.big_file_id) {
     try {
       const fileInfo = await telegramApi("getFile", { file_id: chat.photo.big_file_id });
-      if (fileInfo?.file_path) {
-        photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-      }
+      photoUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileInfo.file_path}`;
     } catch {
       // الإبقاء على الصورة السابقة عند تعذر جلبها
     }
@@ -676,9 +678,7 @@ export async function handleBotMyChatMemberUpdate(update) {
   if (chatInfo.photo?.big_file_id) {
     try {
       const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
-      if (fileInfo?.file_path) {
-        photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-      }
+      photoUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileInfo.file_path}`;
     } catch {}
   }
 
@@ -1052,34 +1052,29 @@ async function syncViewsAndSettle() {
 
       const netPublisherEarnings = roundMoney(chargeableCost - referralCommission);
       const newRemainingBudget = roundMoney(Math.max(0, latestRemaining - chargeableCost));
-      const prevSpent = roundMoney(
-        campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
-      );
-      const nextSpent = roundMoney(prevSpent + chargeableCost);
 
       tx.update(logDoc.ref, {
         countedViews: currentViews,
         trackedViews: currentViews,
-        settledAmount: roundMoney(Number(freshLog.data().settledAmount || 0) + chargeableCost),
+        settledAmount: FieldValue.increment(chargeableCost),
         lastViewSyncAt: Date.now()
       });
 
       tx.update(campaignRef, {
         remainingBudgetUsd: newRemainingBudget,
         remainingBudget: newRemainingBudget,
-        spentUsd: nextSpent,
-        spentBudget: nextSpent,
-        spentAmount: nextSpent,
-        totalViews: Number(campData.totalViews || 0) + deltaViews,
-        "stats.totalViews": Number(campData.stats?.totalViews || 0) + deltaViews,
+        spentUsd: FieldValue.increment(chargeableCost),
+        spentBudget: FieldValue.increment(chargeableCost),
+        spentAmount: FieldValue.increment(chargeableCost),
+        totalViews: FieldValue.increment(deltaViews),
+        "stats.totalViews": FieldValue.increment(deltaViews),
         status: newRemainingBudget <= 0 ? "paused" : campData.status,
         updatedAt: Date.now()
       });
 
-      const chData = freshChannel.data() || {};
       tx.update(channelRef, {
-        totalViewsDelivered: Number(chData.totalViewsDelivered || 0) + deltaViews,
-        totalEarned: roundMoney(Number(chData.totalEarned || 0) + netPublisherEarnings),
+        totalViewsDelivered: FieldValue.increment(deltaViews),
+        totalEarned: FieldValue.increment(netPublisherEarnings),
         updatedAt: Date.now()
       });
 
@@ -1281,7 +1276,7 @@ async function runFullMonitoringCycle() {
 
 // ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
 
-const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000; // كل دقيقتين كحد أقصى
+const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 let inMemoryLastSyncAt = 0;
 
 async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false } = {}) {
@@ -1321,29 +1316,6 @@ async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false
     console.error("[Passive Monitoring Error]:", err.message);
   }
 }
-
-// ==================== بروكسي آمن لملفات تيليجرام بدون تسريب التوكن ====================
-
-app.get(
-  "/api/telegram/file",
-  telegramAuthMiddleware,
-  asyncHandler(async (req, res) => {
-    const rawPath = String(req.query.path || "").trim();
-    if (!BOT_TOKEN || !rawPath || rawPath.includes("..") || rawPath.startsWith("http")) {
-      return res.status(400).json({ error: "Invalid file path" });
-    }
-    const tgFileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${rawPath}`;
-    const tgRes = await fetch(tgFileUrl);
-    if (!tgRes.ok) {
-      return res.status(404).json({ error: "File not found" });
-    }
-    const contentType = tgRes.headers.get("content-type") || "image/jpeg";
-    const arrayBuffer = await tgRes.arrayBuffer();
-    res.setHeader("Content-Type", contentType);
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    return res.send(Buffer.from(arrayBuffer));
-  })
-);
 
 // ==================== معالج Webhook المشترك لبوت تيليجرام ====================
 
@@ -1491,6 +1463,18 @@ app.get("/api/meta", (_req, res) => {
   });
 });
 
+app.get(
+  "/api/auth/session",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    res.json({
+      authenticated: true,
+      isOwner: Boolean(req.isOwner),
+      role: req.isOwner ? "admin" : "user"
+    });
+  })
+);
+
 app.post(
   "/api/auth/sync",
   telegramAuthMiddleware,
@@ -1516,8 +1500,7 @@ app.post(
     res.json({
       success: true,
       isOwner: Boolean(req.isOwner),
-      isAdmin: Boolean(req.isOwner),
-      ownerOnly: Boolean(req.isOwner),
+      role: req.isOwner ? "admin" : "user",
       officialChannel: process.env.OFFICIAL_CHANNEL_URL || "https://t.me/TelegaAdsOfficial",
       botUsername: BOT_USERNAME,
       referral: invite
@@ -1546,18 +1529,17 @@ app.post(
     await releaseMatureEarningsForUser(req.uid);
     const freshSnap = await collections.users.doc(req.uid).get();
     const userData = freshSnap.data() || user;
-    const safeUser = {
+    const sanitizedUser = {
       ...userData,
       role: req.isOwner ? "admin" : "user"
     };
     const lang = req.body?.lang || req.tgUser.language_code || "ar";
-    const invite = buildReferralInvitePayload(safeUser.referralCode || req.uid, lang);
+    const invite = buildReferralInvitePayload(userData.referralCode || req.uid, lang);
 
     return res.json({
-      user: safeUser,
+      user: sanitizedUser,
       isOwner: Boolean(req.isOwner),
-      isAdmin: Boolean(req.isOwner),
-      ownerOnly: Boolean(req.isOwner),
+      role: req.isOwner ? "admin" : "user",
       referral: invite
     });
   })
@@ -2096,9 +2078,7 @@ app.get(
             (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
           if (chatInfo.photo?.big_file_id) {
             const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
-            if (fileInfo?.file_path) {
-              photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-            }
+            photoUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileInfo.file_path}`;
           }
 
           await docSnap.ref.update({
@@ -2319,9 +2299,7 @@ app.post(
           (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
         if (chatInfo.photo?.big_file_id) {
           const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
-          if (fileInfo?.file_path) {
-            photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-          }
+          photoUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileInfo.file_path}`;
         }
       } catch {}
     }
@@ -2766,11 +2744,11 @@ app.post(
             updatedAt: nowIso
           });
           tx.update(campaignRef, {
-            budgetUsd: roundMoney(Number(campaign.budgetUsd || 0) + addBudget),
-            totalBudget: roundMoney(Number(campaign.totalBudget || 0) + addBudget),
-            budget: roundMoney(Number(campaign.budget || 0) + addBudget),
-            remainingBudgetUsd: roundMoney(Number(campaign.remainingBudgetUsd || 0) + addBudget),
-            remainingBudget: roundMoney(Number(campaign.remainingBudget || 0) + addBudget),
+            budgetUsd: FieldValue.increment(addBudget),
+            totalBudget: FieldValue.increment(addBudget),
+            budget: FieldValue.increment(addBudget),
+            remainingBudgetUsd: FieldValue.increment(addBudget),
+            remainingBudget: FieldValue.increment(addBudget),
             status: "active",
             updatedAt: Date.now()
           });
@@ -2998,7 +2976,9 @@ app.get(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const snap = await collections.notifications.where("userId", "==", req.uid).get();
-    let notifications = snap.docs.map((d) => d.data());
+    let notifications = snap.docs
+      .map((d) => d.data())
+      .filter((n) => req.isOwner || (!n.adminOnly && n.type !== "admin"));
 
     if (req.isOwner) {
       const adminSnap = await collections.notifications
@@ -3007,8 +2987,11 @@ app.get(
       notifications = [...notifications, ...adminSnap.docs.map((d) => d.data())];
     }
 
-    notifications.sort((a, b) => toTimeMs(b.createdAt) - toTimeMs(a.createdAt));
-    res.json({ notifications });
+    const deduped = Array.from(
+      new Map(notifications.map((n, idx) => [n.id || `${idx}_${n.createdAt}`, n])).values()
+    );
+    deduped.sort((a, b) => toTimeMs(b.createdAt) - toTimeMs(a.createdAt));
+    res.json({ notifications: deduped });
   })
 );
 
