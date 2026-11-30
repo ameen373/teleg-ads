@@ -352,6 +352,38 @@ export class ApiService {
     });
   }
 
+  async getDepositHistory(userId = "") {
+    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    try {
+      const data = await this.request(`/wallet/deposits${qs}`, {
+        headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+      });
+      if (Array.isArray(data)) return data;
+      if (Array.isArray(data?.deposits)) return data.deposits;
+    } catch {
+      // الرجوع إلى نظرة المحفظة في حال عدم وجود مسار مستقل
+    }
+    const overview = await this.fetchWalletOverview(resolvedUserId);
+    return Array.isArray(overview?.deposits) ? overview.deposits : [];
+  }
+
+  async getWithdrawalHistory(userId = "") {
+    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    try {
+      const data = await this.request(`/wallet/withdrawals${qs}`, {
+        headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+      });
+      if (Array.isArray(data)) return data;
+      if (Array.isArray(data?.withdrawals)) return data.withdrawals;
+    } catch {
+      // الرجوع إلى نظرة المحفظة في حال عدم وجود مسار مستقل
+    }
+    const overview = await this.fetchWalletOverview(resolvedUserId);
+    return Array.isArray(overview?.withdrawals) ? overview.withdrawals : [];
+  }
+
   updateTrc20Address(userId, trc20WalletAddress) {
     const resolvedUserId = String(userId || this.defaultUserId || "").trim();
     return this.request("/wallet/trc20-address", {
@@ -499,6 +531,8 @@ export const api = {
     getSharedApiClient().settleCampaign(campaignId, spentUsd),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
   getNotifications: (userId = "") => getSharedApiClient(userId).getNotifications(userId),
+  getDepositHistory: (userId = "") => getSharedApiClient(userId).getDepositHistory(userId),
+  getWithdrawalHistory: (userId = "") => getSharedApiClient(userId).getWithdrawalHistory(userId),
   getPendingAdminChannels: (adminId = "") =>
     getSharedApiClient(adminId).getPendingAdminChannels(adminId),
   decideChannel: (channelId, adminId = "", decision = "") =>
@@ -634,6 +668,14 @@ export function withdrawFunds(payload) {
 
 export function fetchWalletOverview(userId, referredBy = "") {
   return getSharedApiClient(userId).fetchWalletOverview(userId, referredBy);
+}
+
+export function getDepositHistory(userId = "") {
+  return getSharedApiClient(userId).getDepositHistory(userId);
+}
+
+export function getWithdrawalHistory(userId = "") {
+  return getSharedApiClient(userId).getWithdrawalHistory(userId);
 }
 
 export function updateTrc20Address(userId, trc20WalletAddress) {
