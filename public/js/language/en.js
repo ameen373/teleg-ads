@@ -8,7 +8,12 @@ export const en = {
   switchUser: "Switch",
   refreshNow: "Refresh Now",
   refreshBtn: "Refresh",
+  loading: "Loading...",
+  loadingHistory: "Loading records...",
   noData: "No records available yet.",
+  emptyHistory: "No records to display.",
+  noDepositsHistory: "No deposit records found yet.",
+  noWithdrawalsHistory: "No withdrawal records found yet.",
 
   // Buttons & Actions
   btn_language: "Change Language",
@@ -178,29 +183,32 @@ export const en = {
     "Remain an active administrator for automated verification and publishing."
   ],
 
-  // Channel & Campaign Statuses
+  // Channel, Campaign & Request Statuses
+  statusPending: "Pending Review",
   statusApproved: "Approved",
+  statusCompleted: "Completed",
+  statusRejected: "Rejected",
   statusPendingAdmin: "Pending Admin",
   statusAwaitingSetup: "Awaiting Setup",
   statusPermissionLost: "Bot Permission Lost",
-  statusRejected: "Rejected",
   statusActive: "Active",
   statusPaused: "Paused",
   statusScheduled: "Scheduled",
   statusDraft: "Draft",
 
   statusLabels: {
+    pending: "Pending Review",
+    pending_review: "Pending Review",
     approved: "Approved",
-    pending_review: "Pending Admin",
+    completed: "Completed",
+    rejected: "Rejected",
     awaiting_setup: "Awaiting Setup",
     discovered: "Channel Detected",
-    rejected: "Rejected",
     bot_removed: "Bot Removed",
     draft: "Draft",
     scheduled: "Scheduled",
     active: "Active",
-    paused: "Paused",
-    completed: "Completed"
+    paused: "Paused"
   },
 
   // Wallet & Balances
@@ -215,6 +223,8 @@ export const en = {
   referralEarnings: "Referral Earnings (10%)",
   btnOpenDeposit: "Deposit Funds",
   btnOpenWithdraw: "Withdraw Earnings",
+  btnShowDepositsHistory: "📥 Deposits History",
+  btnShowWithdrawalsHistory: "📤 Withdrawals History",
 
   // Deposits & Withdrawals
   depositTitle: "Deposit via USDT - BEP20",
