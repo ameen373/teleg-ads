@@ -352,6 +352,11 @@ section.hidden-admin.owner-unlocked {
   animation: fadeSlideIn 0.25s var(--transition-smooth) forwards;
 }
 
+.collapsible-panel.hidden,
+.wallet-history-panel.hidden {
+  display: none !important;
+}
+
 .panel-header {
   display: flex;
   justify-content: space-between;
@@ -506,6 +511,25 @@ html[dir="rtl"] .btn-arrow {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+  margin-bottom: 14px;
+}
+
+.wallet-history-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.wallet-history-actions .secondary-btn.active {
+  border-color: var(--accent-primary);
+  background: rgba(42, 171, 238, 0.18);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(42, 171, 238, 0.2);
+}
+
+.wallet-history-panel {
+  border-color: rgba(42, 171, 238, 0.28);
   margin-bottom: 18px;
 }
 
@@ -1400,6 +1424,7 @@ select {
 }
 
 .badge.pending,
+.badge.pending_review,
 .badge.processing,
 .pill-pending {
   color: var(--warning);
@@ -1422,11 +1447,13 @@ select {
 }
 
 .status-approved,
-.status-active {
+.status-active,
+.status-completed {
   background: rgba(16, 185, 129, 0.16);
   color: var(--success);
 }
 
+.status-pending,
 .status-pending_admin,
 .status-pending_review,
 .status-paused,
@@ -1476,6 +1503,11 @@ select {
   padding: 10px;
   border-bottom: 1px solid var(--border);
   text-align: start;
+}
+
+.data-table code {
+  font-size: 0.78rem;
+  word-break: break-all;
 }
 
 /* =========================================================
