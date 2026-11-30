@@ -264,17 +264,86 @@ function notify(message, type = "info") {
   }
 }
 
+/**
+ * التحكم المنظم في فتح/إغلاق لوحتي الشحن والسحب دون تداخل بصري
+ * @param {"deposit" | "withdraw" | null} targetPanel
+ */
+export function openWalletActionPanel(targetPanel = null) {
+  const depositPanel = document.getElementById("wallet-deposit-panel");
+  const withdrawPanel = document.getElementById("wallet-withdraw-panel");
+  const depositBtn = document.getElementById("btn-toggle-deposit-panel");
+  const withdrawBtn = document.getElementById("btn-toggle-withdraw-panel");
+
+  if (!depositPanel || !withdrawPanel) return;
+
+  const isDepositCurrentlyOpen = !depositPanel.classList.contains("hidden");
+  const isWithdrawCurrentlyOpen = !withdrawPanel.classList.contains("hidden");
+
+  let nextState = targetPanel;
+  if (targetPanel === "deposit" && isDepositCurrentlyOpen) {
+    nextState = null;
+  } else if (targetPanel === "withdraw" && isWithdrawCurrentlyOpen) {
+    nextState = null;
+  }
+
+  const showDeposit = nextState === "deposit";
+  const showWithdraw = nextState === "withdraw";
+
+  depositPanel.classList.toggle("hidden", !showDeposit);
+  withdrawPanel.classList.toggle("hidden", !showWithdraw);
+
+  if (depositBtn) {
+    depositBtn.classList.toggle("active", showDeposit);
+    depositBtn.setAttribute("aria-expanded", String(showDeposit));
+  }
+  if (withdrawBtn) {
+    withdrawBtn.classList.toggle("active", showWithdraw);
+    withdrawBtn.setAttribute("aria-expanded", String(showWithdraw));
+  }
+
+  if (showDeposit) {
+    depositPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } else if (showWithdraw) {
+    withdrawPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+function bindWalletActionPanels() {
+  const triggers = document.querySelectorAll("[data-wallet-panel-trigger]");
+  triggers.forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "true";
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-wallet-panel-trigger");
+      openWalletActionPanel(target);
+    });
+  });
+
+  const closers = document.querySelectorAll("[data-wallet-panel-close]");
+  closers.forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "true";
+    btn.addEventListener("click", () => {
+      openWalletActionPanel(null);
+    });
+  });
+}
+
 function bindFormSubmit(formId, handler) {
   const form = document.getElementById(formId);
   if (!form || form.dataset.bound) return;
   form.dataset.bound = "true";
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
     try {
       await helpersReady;
       await handler(form);
     } catch (err) {
       notify(err?.message || "حدث خطأ أثناء تنفيذ العملية", "error");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 }
@@ -294,6 +363,11 @@ function renderBalances(wallet) {
   const wizardAdvBalanceEl = document.getElementById("wizard-advertiser-balance");
   if (wizardAdvBalanceEl) {
     wizardAdvBalanceEl.textContent = formatMoney(advBalance);
+  }
+
+  const campaignWalletDisplay = document.getElementById("campaign-wallet-balance-display");
+  if (campaignWalletDisplay) {
+    campaignWalletDisplay.textContent = `${formatMoney(advBalance)} USDT`;
   }
 
   const balanceMap = {
@@ -565,7 +639,16 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     }
   };
 
+  bindWalletActionPanels();
   bindReferralEvents(resolveUserId, getBotUsername);
+
+  const refreshBtn = document.getElementById("refreshWalletBtn");
+  if (refreshBtn && !refreshBtn.dataset.bound) {
+    refreshBtn.dataset.bound = "true";
+    refreshBtn.addEventListener("click", () => {
+      triggerRefresh().catch(() => {});
+    });
+  }
 
   const copyBtn = document.getElementById("copyDepositAddressBtn");
   if (copyBtn && !copyBtn.dataset.bound) {
@@ -611,17 +694,22 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     });
   }
 
+  // حفظ / تحديث عنوان محفظة USDT - TRC20
   bindFormSubmit("saveTrc20Form", async () => {
     if (typeof optionalApi.updateTrc20Address !== "function") {
       throw new Error("خدمة تحديث عنوان المحفظة غير متوفرة");
     }
     const uid = resolveUserId();
     const address = document.getElementById("trc20AddressInput")?.value.trim() || "";
+    if (!address) {
+      throw new Error("يرجى إدخال عنوان محفظة USDT - TRC20 صحيح");
+    }
     await optionalApi.updateTrc20Address(uid, address);
     notify("تم حفظ عنوان محفظة USDT - TRC20 بنجاح", "success");
     await triggerRefresh();
   });
 
+  // نموذج الشحن الموحّد (USDT - BEP20)
   bindFormSubmit("depositForm", async (form) => {
     if (typeof optionalApi.createDepositRequest !== "function") {
       throw new Error("خدمة طلب الإيداع غير متوفرة");
@@ -629,28 +717,20 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     const uid = resolveUserId();
     const amountUsd = Number(document.getElementById("depositAmountInput")?.value);
     const txid = document.getElementById("depositTxidInput")?.value.trim() || "";
+    if (!Number.isFinite(amountUsd) || amountUsd < 10) {
+      throw new Error("الحد الأدنى للشحن هو $10.00 عبر USDT - BEP20");
+    }
+    if (!txid) {
+      throw new Error("يرجى إدخال رقم المعاملة (TXID)");
+    }
     await optionalApi.createDepositRequest(uid, amountUsd, txid);
     form.reset();
+    openWalletActionPanel(null);
     notify("تم إرسال طلب الإيداع للمراجعة الإدارية بنجاح", "success");
     await triggerRefresh();
   });
 
-  bindFormSubmit("form-deposit", async (form) => {
-    const uid = resolveUserId();
-    if (!uid) return;
-    if (typeof optionalApi.depositFunds !== "function") {
-      throw new Error("خدمة الإيداع غير متوفرة");
-    }
-    const amount = Number(document.getElementById("deposit-amount")?.value || 0);
-    const txHash = document.getElementById("deposit-txhash")?.value?.trim() || "";
-    await optionalApi.depositFunds({ telegramId: uid, amount, txHash });
-    form.reset();
-    await triggerRefresh();
-    if (typeof showToast === "function") {
-      showToast("تم إيداع الرصيد بنجاح");
-    }
-  });
-
+  // نموذج السحب الموحّد (USDT - TRC20)
   bindFormSubmit("withdrawForm", async (form) => {
     if (typeof optionalApi.createWithdrawalRequest !== "function") {
       throw new Error("خدمة طلب السحب غير متوفرة");
@@ -658,27 +738,18 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     const uid = resolveUserId();
     const amountUsd = Number(document.getElementById("withdrawAmountInput")?.value);
     const trc20Address = document.getElementById("trc20AddressInput")?.value.trim() || "";
+    if (!trc20Address) {
+      throw new Error("يرجى حفظ عنوان محفظة USDT - TRC20 أولاً");
+    }
+    if (!Number.isFinite(amountUsd) || amountUsd < 30) {
+      throw new Error("الحد الأدنى للسحب هو $30.00 عبر USDT - TRC20");
+    }
     await optionalApi.createWithdrawalRequest(uid, amountUsd, trc20Address);
     form.reset();
     if (netPreview) netPreview.textContent = "$0.00";
+    openWalletActionPanel(null);
     notify("تم تسجيل طلب السحب عبر USDT - TRC20 بنجاح", "success");
     await triggerRefresh();
-  });
-
-  bindFormSubmit("form-withdraw", async (form) => {
-    const uid = resolveUserId();
-    if (!uid) return;
-    if (typeof optionalApi.withdrawFunds !== "function") {
-      throw new Error("خدمة السحب غير متوفرة");
-    }
-    const amount = Number(document.getElementById("withdraw-amount")?.value || 0);
-    const trc20Address = document.getElementById("withdraw-address")?.value?.trim() || "";
-    await optionalApi.withdrawFunds({ telegramId: uid, amount, trc20Address });
-    form.reset();
-    await triggerRefresh();
-    if (typeof showToast === "function") {
-      showToast("تم تسجيل طلب السحب");
-    }
   });
 }
 
@@ -714,6 +785,7 @@ export function initWalletModule(ctx) {
   }
 
   return {
+    openPanel: openWalletActionPanel,
     renderWallet: () =>
       activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)
   };
