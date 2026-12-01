@@ -96,7 +96,7 @@
         <div id="add-channel-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
             <h3 class="card-title" data-i18n="addChannelTitle">Add New Channel</h3>
-            <button id="btn-close-add-channel" class="close-btn" type="button">✕</button>
+            <button id="btn-close-add-channel" class="close-btn" type="button" aria-label="Close">✕</button>
           </div>
 
           <div class="wizard-steps row-gap mb-12">
@@ -117,7 +117,7 @@
               <a id="channel-step1-bot-link" href="https://t.me/adTelega_bot?startchannel=admin" target="_blank" rel="noopener noreferrer" class="primary-btn full-width">
                 إضافة @adTelega_bot كمسؤول في القناة
               </a>
-              <p id="bot-detection-status" class="hint-text" style="margin-top:10px;">
+              <p id="bot-detection-status" class="hint-text mt-8">
                 بانتظار إضافتك للبوت كمسؤول في القناة العامة... سيتعرف البوت وينتقل تلقائياً للخطوة الثانية.
               </p>
               <p class="hint-text" data-i18n="publicChannelOnlyHint">
@@ -214,7 +214,7 @@
         <div id="create-campaign-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
             <h3 class="card-title" data-i18n="createCampaignTitle">Create New Ad Campaign</h3>
-            <button id="btn-close-campaign-wizard" class="close-btn" type="button">✕</button>
+            <button id="btn-close-campaign-wizard" class="close-btn" type="button" aria-label="Close">✕</button>
           </div>
 
           <input type="hidden" id="campaign-editing-id" value="" />
@@ -232,7 +232,7 @@
             </button>
           </div>
 
-          <!-- ==================== الخطوة 1: محتوى الإعلان والزر التفاعلي ==================== -->
+          <!-- الخطوة 1: محتوى الإعلان والزر التفاعلي -->
           <div id="campaign-step-1" class="campaign-step-box">
             <div class="form-group">
               <label for="ad-title-input" data-i18n="campaignTitleLabel">Campaign Title</label>
@@ -267,9 +267,9 @@
             </button>
           </div>
 
-          <!-- ==================== الخطوة 2: الميزانية والاستهداف ==================== -->
+          <!-- الخطوة 2: الميزانية والاستهداف -->
           <div id="campaign-step-2" class="campaign-step-box hidden">
-            <div class="item-card mb-12" style="display:flex;justify-content:space-between;align-items:center;">
+            <div class="item-card mb-12 item-top">
               <span class="hint-text">رصيد المعلن المتاح في المحفظة:</span>
               <strong id="campaign-wallet-balance-display" class="highlight-success">$0.00 USDT</strong>
             </div>
@@ -277,7 +277,7 @@
             <div class="form-group">
               <label for="ad-budget-input" data-i18n="campaignBudgetLabel">Campaign Budget (USDT)</label>
               <input type="number" id="ad-budget-input" class="modern-input" min="1" step="0.01" data-i18n-placeholder="placeholder_budget" placeholder="10.00" />
-              <p id="campaign-budget-warning" class="hint-text hidden" style="color:#ef4444;margin-top:6px;">
+              <p id="campaign-budget-warning" class="hint-text hidden budget-warning-text">
                 ⚠️ الميزانية المدخلة أكبر من رصيدك المتاح حالياً. يمكنك الحفظ كمسودة أو شحن المحفظة.
               </p>
             </div>
@@ -318,11 +318,11 @@
 
               <!-- اختيار قنوات محددة اختيارياً -->
               <div class="form-group">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                  <label style="margin:0;">تحديد قنوات معينة (اختياري)</label>
+                <div class="item-top mb-12">
+                  <label class="label-inline">تحديد قنوات معينة (اختياري)</label>
                   <span id="selected-channels-count-badge" class="pill">الكل حسب الفلتر</span>
                 </div>
-                <div id="wizard-selectable-channels" class="cards-stack" style="max-height:170px;overflow-y:auto;"></div>
+                <div id="wizard-selectable-channels" class="cards-stack selectable-channels-box"></div>
               </div>
             </div>
 
@@ -334,7 +334,7 @@
             </div>
           </div>
 
-          <!-- ==================== الخطوة 3: الجدولة والمعاينة والإطلاق ==================== -->
+          <!-- الخطوة 3: الجدولة والمعاينة والإطلاق -->
           <div id="campaign-step-3" class="campaign-step-box hidden">
             <div class="form-group">
               <label for="campaign-schedule" data-i18n="scheduleLabel">Schedule</label>
@@ -370,9 +370,9 @@
           </div>
         </div>
 
-        <!-- لوحة حملاتي الإعلانية (منظمة وموحدة) -->
+        <!-- لوحة حملاتي الإعلانية -->
         <div id="my-campaigns-panel" class="collapsible-panel">
-          <div class="row-gap mb-12" style="overflow-x:auto;">
+          <div class="row-gap mb-12 filter-scroll-row">
             <button type="button" class="chip-btn campaign-status-filter active" data-camp-filter="all">الكل</button>
             <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="active">نشطة</button>
             <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="scheduled">مجدولة</button>
@@ -413,7 +413,6 @@
             Automatically earn <strong>10%</strong> of total profits from publisher friends referred via your invite link.
           </p>
 
-          <!-- معاينة رسالة الدعوة المنسّقة بحيث يُحقن الرابط داخل Telega.ads فقط -->
           <div id="referralInvitePreviewBox" class="ad-preview-box mb-12">
             🌟 انضم إلى شبكة <a id="referralInlineBrandLink" href="https://t.me/adTelega_bot" target="_blank" rel="noopener noreferrer">Telega.ads</a> وحقق نجاحك الإعلاني!<br />
             🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة.
@@ -518,7 +517,7 @@
           </button>
         </div>
 
-        <!-- 3A. لوحة الشحن المنظمة (تظهر عند الضغط على زر الشحن ➕) -->
+        <!-- 3A. لوحة الشحن المنظمة (مخفية حتى الضغط على زر الشحن) -->
         <div id="wallet-deposit-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
           <div class="panel-header">
             <div class="row-gap">
@@ -554,7 +553,7 @@
           </div>
 
           <form id="depositForm" class="form-stack">
-            <div class="two-col-grid" style="margin-bottom:0;">
+            <div class="two-col-grid form-group-reset">
               <div class="form-group">
                 <label for="depositAmountInput" data-i18n="depositAmountLabel">Amount (USD) - Min $10.00</label>
                 <input type="number" id="depositAmountInput" class="modern-input" step="0.01" min="10" required placeholder="10.00" />
@@ -568,7 +567,7 @@
           </form>
         </div>
 
-        <!-- 3B. لوحة السحب المنظمة (تظهر عند الضغط على زر السحب ➖) -->
+        <!-- 3B. لوحة السحب المنظمة (مخفية حتى الضغط على زر السحب) -->
         <div id="wallet-withdraw-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
           <div class="panel-header">
             <div class="row-gap">
@@ -590,11 +589,11 @@
           </div>
 
           <form id="saveTrc20Form" class="form-stack inline-form">
-            <div class="form-group flex-1" style="margin-bottom:0;">
+            <div class="form-group flex-1 form-group-reset">
               <label for="trc20AddressInput" data-i18n="trc20AddressLabel">USDT - TRC20 Wallet Address</label>
               <input type="text" id="trc20AddressInput" class="modern-input" placeholder="T..." />
             </div>
-            <button type="submit" class="secondary-btn" style="align-self:flex-end;" data-i18n="saveAddressBtn">Save / Update</button>
+            <button type="submit" class="secondary-btn btn-align-end" data-i18n="saveAddressBtn">Save / Update</button>
           </form>
 
           <hr class="divider" />
@@ -643,8 +642,8 @@
           </button>
         </div>
 
-        <!-- 5A. حاوية سجلات الإيداعات (مخفية افتراضياً ولا تظهر إلا عند الضغط على الزر) -->
-        <div id="wallet-deposits-history-panel" class="collapsible-panel card glass-panel hidden">
+        <!-- 5A. حاوية سجلات الإيداعات (مخفية افتراضياً) -->
+        <div id="wallet-deposits-history-panel" class="collapsible-panel wallet-history-panel card glass-panel hidden">
           <div class="panel-header">
             <h3 data-i18n="depositsHistoryTitle">Deposits History (USDT - BEP20)</h3>
             <button
@@ -670,8 +669,8 @@
           </div>
         </div>
 
-        <!-- 5B. حاوية سجلات السحوبات (مخفية افتراضياً ولا تظهر إلا عند الضغط على الزر) -->
-        <div id="wallet-withdrawals-history-panel" class="collapsible-panel card glass-panel hidden">
+        <!-- 5B. حاوية سجلات السحوبات (مخفية افتراضياً) -->
+        <div id="wallet-withdrawals-history-panel" class="collapsible-panel wallet-history-panel card glass-panel hidden">
           <div class="panel-header">
             <h3 data-i18n="withdrawalsHistoryTitle">Withdrawals History (USDT - TRC20)</h3>
             <button
@@ -698,11 +697,11 @@
         </div>
       </section>
 
-      <!-- Section 6: Admin Only (قسم الإدارة - مخفي تماماً عن الجميع إلا المالك، ولا يظهر أي محتوى إلا بالضغط على الزر) -->
-      <section id="section-admin" class="view-section hidden-admin">
+      <!-- Section 6: Admin Only (قسم الإدارة - مخفي تماماً ما لم يُتحقق منه عبر الخادم) -->
+      <section id="section-admin" class="view-section hidden-admin hidden">
         <div class="section-header">
           <h2 data-i18n="nav_admin">Admin Control</h2>
-          <span class="admin-badge">OWNER</span>
+          <span class="admin-badge">ADMIN</span>
         </div>
 
         <div class="action-grid">
@@ -780,7 +779,7 @@
 
     <!-- Floating Pill Bottom Navigation Bar -->
     <div class="bottom-nav-wrapper">
-      <nav id="bottom-nav" class="bottom-nav">
+      <nav id="bottom-nav" class="bottom-nav" aria-label="Primary Navigation">
         <div id="nav-active-pill" class="nav-active-pill"></div>
 
         <!-- 1. حسابي -->
@@ -841,8 +840,8 @@
           <span class="nav-text" data-i18n="nav_wallet">Wallet</span>
         </button>
 
-        <!-- 6. الإدارة (مخفي إلا للمالك) -->
-        <button id="nav-admin-btn" class="nav-item hidden-admin" type="button" data-target="section-admin">
+        <!-- 6. الإدارة (مخفي حتى التحقق من الخادم) -->
+        <button id="nav-admin-btn" class="nav-item hidden-admin hidden" type="button" data-target="section-admin">
           <div class="nav-icon-wrap">
             <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
@@ -861,7 +860,7 @@
     <div class="modal-sheet glass-panel">
       <div class="modal-header">
         <h3 id="modal-title">Title</h3>
-        <button id="modal-close-btn" class="close-btn" type="button">✕</button>
+        <button id="modal-close-btn" class="close-btn" type="button" aria-label="Close">✕</button>
       </div>
       <div id="modal-body" class="modal-body"></div>
     </div>
@@ -872,7 +871,7 @@
     <div class="modal-sheet glass-panel">
       <div class="modal-header">
         <h3 data-i18n="instructionsModalTitle">Deposit Instructions (USDT - BEP20)</h3>
-        <button id="closeDepositInstructionsBtn" class="close-btn" type="button">✕</button>
+        <button id="closeDepositInstructionsBtn" class="close-btn" type="button" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <ol class="steps-list">
@@ -890,7 +889,7 @@
     <div class="modal-sheet glass-panel">
       <div class="modal-header">
         <h3 data-i18n="notificationsTitle">Notifications</h3>
-        <button id="btn-close-notifications" class="close-btn" type="button">✕</button>
+        <button id="btn-close-notifications" class="close-btn" type="button" aria-label="Close">✕</button>
       </div>
       <div id="notifications-list" class="modal-body cards-stack"></div>
     </div>
