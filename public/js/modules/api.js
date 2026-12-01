@@ -25,34 +25,40 @@ function saveUserId(userId) {
 }
 
 async function executeHttpRequest(url, options = {}, fallbackPrefix = "Request failed") {
-  const isFormData = options.body instanceof FormData;
-  const headers = {
-    ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(options.headers || {})
-  };
+  try {
+    const isFormData = options.body instanceof FormData;
+    const headers = {
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(options.headers || {})
+    };
 
-  Object.keys(headers).forEach((key) => {
-    if (headers[key] === undefined || headers[key] === null) {
-      delete headers[key];
+    Object.keys(headers).forEach((key) => {
+      if (headers[key] === undefined || headers[key] === null || headers[key] === "") {
+        delete headers[key];
+      }
+    });
+
+    const response = await fetch(url, {
+      ...options,
+      headers
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
     }
-  });
-
-  const response = await fetch(url, {
-    ...options,
-    headers
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
+    return data;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error || fallbackPrefix);
+    throw error instanceof Error ? error : new Error(message);
   }
-  return data;
 }
 
 export async function requestApi(path, options = {}) {
   const rawPath = String(path || "");
   const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
-  const initData = options.initData ?? getDefaultInitData();
+  const liveInitData = getDefaultInitData();
+  const initData = options.initData || liveInitData;
 
   const mergedOptions = {
     ...options,
@@ -67,7 +73,7 @@ export async function requestApi(path, options = {}) {
 
 export class ApiService {
   constructor(initData = "", options = {}) {
-    this.initData = initData || "";
+    this.initData = initData || getDefaultInitData() || "";
     this.baseUrl = String(options.baseUrl || "/api").replace(/\/+$/, "");
     this.defaultUserId = options.userId ? String(options.userId) : "";
     this.defaultAdminKey = options.adminKey ? String(options.adminKey) : "";
@@ -100,16 +106,21 @@ export class ApiService {
     this.adminKey = adminKey;
   }
 
+  resolveInitData(explicitInitData = "") {
+    return explicitInitData || getDefaultInitData() || this.initData || "";
+  }
+
   async request(endpoint, options = {}) {
     const rawEndpoint = String(endpoint || "");
     const normalizedEndpoint = rawEndpoint.startsWith("/") ? rawEndpoint : `/${rawEndpoint}`;
     const fullUrl = `${this.baseUrl}${normalizedEndpoint}`;
+    const effectiveInitData = this.resolveInitData(options.initData);
 
     try {
       const mergedOptions = {
         ...options,
         headers: {
-          ...(this.initData ? { "X-Telegram-Init-Data": this.initData } : {}),
+          ...(effectiveInitData ? { "X-Telegram-Init-Data": effectiveInitData } : {}),
           ...(this.defaultUserId ? { "x-user-id": this.defaultUserId } : {}),
           ...(options.headers || {})
         }
@@ -152,7 +163,8 @@ export class ApiService {
                 .filter(Boolean)
                 .join(" ")
                 .trim() || userIdOrTelegramUser.username,
-            referredBy: typeof extra === "string" ? extra : extra?.referredBy
+            referredBy: typeof extra === "string" ? extra : extra?.referredBy,
+            lang: typeof extra === "object" ? extra?.lang : undefined
           }
         : {
             ...extra,
