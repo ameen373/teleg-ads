@@ -19,6 +19,7 @@ let isPendingListBound = false;
 let activeAdminPanel = null; // 'workspace' | 'pending-channels' | 'finance' | null
 let currentApiService = null;
 let currentUserId = "";
+let currentIsOwner = false;
 let currentWalletRefresh = async () => {};
 let serverVerifiedAdmin = false;
 
@@ -72,6 +73,24 @@ function getAdminKey() {
 
 function resolveService() {
   return currentApiService || null;
+}
+
+function resolveTelegramInitData() {
+  const svcInitData =
+    typeof currentApiService?.initData === "string" ? currentApiService.initData.trim() : "";
+  if (svcInitData) return svcInitData;
+
+  try {
+    const webAppInitData =
+      typeof window !== "undefined" && typeof window.Telegram?.WebApp?.initData === "string"
+        ? window.Telegram.WebApp.initData.trim()
+        : "";
+    if (webAppInitData) return webAppInitData;
+  } catch {
+    // تجاهل أخطاء الوصول إلى Telegram WebApp
+  }
+
+  return "";
 }
 
 function resolveActorId() {
@@ -139,11 +158,17 @@ function unlockAdminSurface() {
   }
 }
 
-async function verifyAdminAccessWithServer(actorId, adminKey = "") {
+async function verifyAdminAccessWithServer(actorId, adminKey = "", isOwner = currentIsOwner) {
   try {
+    const initData = resolveTelegramInitData();
     const svc = resolveService();
     if (typeof svc?.verifyAdminAccess === "function") {
-      const res = await svc.verifyAdminAccess({ userId: actorId, adminKey });
+      const res = await svc.verifyAdminAccess({
+        userId: actorId,
+        adminKey,
+        isOwner: Boolean(isOwner),
+        initData
+      });
       return Boolean(res?.authorized ?? res?.isAdmin ?? res?.ok);
     }
 
@@ -153,12 +178,14 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
       "ar";
     const params = new URLSearchParams({ lang });
     if (actorId) params.set("userId", String(actorId));
+    if (typeof isOwner === "boolean") params.set("isOwner", String(Boolean(isOwner)));
 
     const headers = {};
     if (actorId) headers["x-user-id"] = String(actorId);
     if (adminKey) headers["x-admin-key"] = String(adminKey);
+    if (initData) headers["x-telegram-init-data"] = initData;
 
-    const data = await requestApi(`/admin/session?${params.toString()}`, {
+    const data = await requestApi(`/api/admin/session?${params.toString()}`, {
       method: "GET",
       headers
     });
@@ -171,7 +198,7 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
 async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
-  const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
+  const allowed = await verifyAdminAccessWithServer(actorId, adminKey, currentIsOwner);
 
   if (!allowed) {
     lockAdminSurface();
@@ -710,7 +737,7 @@ export function bindAdminEvents(onWalletRefresh) {
   });
 }
 
-export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, options = {}) {
+export async function initAdminModule(apiServiceOrCtx, isOwnerArg = false, options = {}) {
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -721,15 +748,43 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   currentUserId =
     isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : resolveActorId();
 
+  const resolvedOptions =
+    options && typeof options === "object"
+      ? options
+      : isContextObj && apiServiceOrCtx.options && typeof apiServiceOrCtx.options === "object"
+        ? apiServiceOrCtx.options
+        : {};
+
+  const rawIsOwner = isContextObj
+    ? (apiServiceOrCtx.isOwner ?? resolvedOptions.isOwner ?? isOwnerArg)
+    : (typeof isOwnerArg === "boolean"
+        ? isOwnerArg
+        : isOwnerArg && typeof isOwnerArg === "object"
+          ? isOwnerArg.isOwner
+          : resolvedOptions.isOwner ?? isOwnerArg);
+
+  currentIsOwner = Boolean(rawIsOwner);
   currentApiService = apiService || null;
-  if (typeof options.onWalletRefresh === "function") {
-    currentWalletRefresh = options.onWalletRefresh;
+
+  const refreshFn =
+    typeof resolvedOptions.onWalletRefresh === "function"
+      ? resolvedOptions.onWalletRefresh
+      : isContextObj && typeof apiServiceOrCtx.onWalletRefresh === "function"
+        ? apiServiceOrCtx.onWalletRefresh
+        : null;
+
+  if (refreshFn) {
+    currentWalletRefresh = refreshFn;
   }
 
   hideAllAdminPanels(null);
   activeAdminPanel = null;
 
-  const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
+  const isAuthorized = await verifyAdminAccessWithServer(
+    currentUserId,
+    getAdminKey(),
+    currentIsOwner
+  );
   if (!isAuthorized) {
     lockAdminSurface();
     return { renderAdminPanel, loadAndRenderAdminPending };
