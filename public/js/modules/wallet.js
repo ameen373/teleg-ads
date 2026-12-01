@@ -1,5 +1,22 @@
-import { t } from "/js/language/i18n.js";
-import { showToast } from "/js/modules/ui.js";
+import { t, getCurrentLanguage } from "/js/language/i18n.js";
+import {
+  showToast,
+  showAlert,
+  formatUsd,
+  formatDate,
+  getTransactionIcon,
+  getTransactionTypeLabel,
+  copyToClipboard
+} from "/js/modules/ui.js";
+import {
+  requestApi,
+  fetchWalletOverview,
+  getDepositHistory,
+  getWithdrawalHistory,
+  updateTrc20Address,
+  createDepositRequest,
+  createWithdrawalRequest
+} from "/js/modules/api.js";
 
 const STEP_ORDER = [
   { key: "submitted", label: "استلام الطلب" },
@@ -15,16 +32,6 @@ const POSITIVE_TX_TYPES = new Set([
   "campaign_refund"
 ]);
 
-async function safeImport(path) {
-  try {
-    return await import(path);
-  } catch {
-    return {};
-  }
-}
-
-let optionalApi = {};
-let optionalUi = {};
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
 let latestInvitePayload = null;
@@ -36,15 +43,6 @@ let cachedDeposits = [];
 let cachedWithdrawals = [];
 let hasLoadedDeposits = false;
 let hasLoadedWithdrawals = false;
-
-const helpersReady = Promise.all([
-  safeImport("/js/modules/api.js").then((mod) => {
-    optionalApi = mod || {};
-  }),
-  safeImport("/js/modules/ui.js").then((mod) => {
-    optionalUi = mod || {};
-  })
-]);
 
 export function getAdvertiserAvailableBalance() {
   const num = Number(latestAdvertiserBalance);
@@ -81,7 +79,7 @@ function safeTranslate(key, fallback = "") {
   try {
     if (typeof t === "function") {
       const result = t(key);
-      if (typeof result === "string" && result.trim() !== "") {
+      if (typeof result === "string" && result.trim() !== "" && result !== key) {
         return result;
       }
     }
@@ -91,23 +89,19 @@ function safeTranslate(key, fallback = "") {
   return fallback;
 }
 
-function defaultFormatUsd(amount) {
+function formatMoney(amount) {
+  if (typeof formatUsd === "function") {
+    return formatUsd(amount);
+  }
   const num = Number(amount ?? 0);
   return `$${Number.isFinite(num) ? num.toFixed(2) : "0.00"}`;
 }
 
-function formatMoney(amount) {
-  if (typeof optionalUi.formatUsd === "function") {
-    return optionalUi.formatUsd(amount);
-  }
-  return defaultFormatUsd(amount);
-}
-
 function formatTimestamp(dateVal) {
-  if (typeof optionalUi.formatDate === "function" && dateVal) {
-    return optionalUi.formatDate(dateVal);
-  }
   if (!dateVal) return "";
+  if (typeof formatDate === "function") {
+    return formatDate(dateVal);
+  }
   try {
     return new Date(dateVal).toLocaleString();
   } catch {
@@ -116,8 +110,8 @@ function formatTimestamp(dateVal) {
 }
 
 function getTxIcon(type) {
-  if (typeof optionalUi.getTransactionIcon === "function") {
-    return optionalUi.getTransactionIcon(type);
+  if (typeof getTransactionIcon === "function") {
+    return getTransactionIcon(type);
   }
   if (type === "deposit") return "⬇️";
   if (type === "withdrawal") return "⬆️";
@@ -127,8 +121,8 @@ function getTxIcon(type) {
 }
 
 function getTxLabel(type) {
-  if (typeof optionalUi.getTransactionTypeLabel === "function") {
-    return optionalUi.getTransactionTypeLabel(type);
+  if (typeof getTransactionTypeLabel === "function") {
+    return getTransactionTypeLabel(type);
   }
   return String(type || "Transaction");
 }
@@ -153,7 +147,10 @@ function resolveBotUsername(getBotUsername) {
 }
 
 export function buildUnifiedReferralLink(userId, getBotUsername) {
-  if (latestInvitePayload?.referralLink && (!userId || String(userId) === String(activeUserId))) {
+  if (
+    latestInvitePayload?.referralLink &&
+    (!userId || String(userId) === String(activeUserId))
+  ) {
     return latestInvitePayload.referralLink;
   }
   const refCode = normalizeRefCode(userId || activeUserId || "guest");
@@ -188,37 +185,29 @@ export function setInvitePayloadCache(invitePayload) {
   if (!invitePayload || typeof invitePayload !== "object") return;
   latestInvitePayload = invitePayload;
   if (invitePayload.botUsername) {
-    activeBotUsername = String(invitePayload.botUsername).replace(/^@/, "").trim() || activeBotUsername;
+    activeBotUsername =
+      String(invitePayload.botUsername).replace(/^@/, "").trim() || activeBotUsername;
   }
 }
 
 async function fetchLatestInviteFromServer(userId) {
   try {
-    const initData = window.Telegram?.WebApp?.initData || "";
-    const lang = document.documentElement.lang || "ar";
-    const headers = {
-      "Content-Type": "application/json"
-    };
-    if (initData) {
-      headers["x-telegram-init-data"] = initData;
-    }
-    if (userId || activeUserId) {
-      headers["x-telegram-user-id"] = String(userId || activeUserId);
-    }
+    const lang =
+      (typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "") ||
+      document.documentElement.lang ||
+      "ar";
+    const targetUserId = userId || activeUserId || "";
     const query = new URLSearchParams({ lang });
-    if (userId || activeUserId) {
-      query.set("userId", String(userId || activeUserId));
+    if (targetUserId) {
+      query.set("userId", String(targetUserId));
     }
-    const res = await fetch(`/api/referrals/invite?${query.toString()}`, {
+    const data = await requestApi(`/referrals/invite?${query.toString()}`, {
       method: "GET",
-      headers
+      headers: targetUserId ? { "x-user-id": String(targetUserId) } : {}
     });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.referralLink) {
-        setInvitePayloadCache(data);
-        return data;
-      }
+    if (data?.referralLink) {
+      setInvitePayloadCache(data);
+      return data;
     }
   } catch {
     // الاعتماد على البناء المحلي الموحّد عند تعذر الاتصال
@@ -227,50 +216,54 @@ async function fetchLatestInviteFromServer(userId) {
 }
 
 export async function triggerReferralShare(userId, getBotUsername) {
-  const uid = userId || activeUserId || "guest";
-  const refCode = normalizeRefCode(uid);
-  const cleanBot = resolveBotUsername(getBotUsername);
+  try {
+    const uid = userId || activeUserId || "guest";
+    const refCode = normalizeRefCode(uid);
+    const cleanBot = resolveBotUsername(getBotUsername);
 
-  if (!latestInvitePayload) {
-    await fetchLatestInviteFromServer(uid);
-  }
+    if (!latestInvitePayload) {
+      await fetchLatestInviteFromServer(uid);
+    }
 
-  const referralLink = buildUnifiedReferralLink(uid, cleanBot);
-  const { plainText } = buildReferralShareMessage(referralLink);
-  const tgWebApp = window.Telegram && window.Telegram.WebApp;
-  const chatTypes = ["users", "groups", "supergroups", "channels"];
+    const referralLink = buildUnifiedReferralLink(uid, cleanBot);
+    const { plainText } = buildReferralShareMessage(referralLink);
+    const tgWebApp = window.Telegram && window.Telegram.WebApp;
+    const chatTypes = ["users", "groups", "supergroups", "channels"];
 
-  if (tgWebApp && typeof tgWebApp.switchInlineQuery === "function") {
-    const inlinePayload = `ref_${refCode}`;
-    try {
-      tgWebApp.switchInlineQuery(inlinePayload, chatTypes);
-      return;
-    } catch {
+    if (tgWebApp && typeof tgWebApp.switchInlineQuery === "function") {
+      const inlinePayload = `ref_${refCode}`;
       try {
-        tgWebApp.switchInlineQuery(inlinePayload);
+        tgWebApp.switchInlineQuery(inlinePayload, chatTypes);
         return;
       } catch {
-        // المتابعة إلى الخيار الاحتياطي
+        try {
+          tgWebApp.switchInlineQuery(inlinePayload);
+          return;
+        } catch {
+          // المتابعة إلى الخيار الاحتياطي
+        }
       }
     }
+
+    const fallbackShareUrl = `https://t.me/share/url?url=${encodeURIComponent(
+      referralLink
+    )}&text=${encodeURIComponent(plainText)}`;
+
+    if (tgWebApp && typeof tgWebApp.openTelegramLink === "function") {
+      tgWebApp.openTelegramLink(fallbackShareUrl);
+      return;
+    }
+
+    window.open(fallbackShareUrl, "_blank", "noopener,noreferrer");
+  } catch (err) {
+    notify(err?.message || "تعذر مشاركة رابط الإحالة", "error");
   }
-
-  const fallbackShareUrl = `https://t.me/share/url?url=${encodeURIComponent(
-    referralLink
-  )}&text=${encodeURIComponent(plainText)}`;
-
-  if (tgWebApp && typeof tgWebApp.openTelegramLink === "function") {
-    tgWebApp.openTelegramLink(fallbackShareUrl);
-    return;
-  }
-
-  window.open(fallbackShareUrl, "_blank", "noopener,noreferrer");
 }
 
 function notify(message, type = "info") {
   if (!message) return;
-  if (typeof optionalUi.showAlert === "function") {
-    optionalUi.showAlert(message, type);
+  if (typeof showAlert === "function") {
+    showAlert(message, type);
     return;
   }
   if (typeof showToast === "function") {
@@ -439,58 +432,24 @@ async function fetchUserDepositsOnDemand(userId, force = false) {
   if (!force && hasLoadedDeposits) {
     return cachedDeposits;
   }
-  await helpersReady;
 
-  if (typeof optionalApi.getDepositHistory === "function") {
-    const res = await optionalApi.getDepositHistory(userId);
-    const list = Array.isArray(res) ? res : res?.deposits || [];
-    cachedDeposits = list;
-    hasLoadedDeposits = true;
-    return list;
-  }
-
-  if (typeof optionalApi.fetchWalletOverview === "function") {
-    const data = await optionalApi.fetchWalletOverview(userId);
-    const list = Array.isArray(data?.deposits) ? data.deposits : [];
-    cachedDeposits = list;
-    if (Array.isArray(data?.withdrawals)) {
-      cachedWithdrawals = data.withdrawals;
-      hasLoadedWithdrawals = true;
-    }
-    hasLoadedDeposits = true;
-    return list;
-  }
-
-  return [];
+  const res = await getDepositHistory(userId);
+  const list = Array.isArray(res) ? res : res?.deposits || [];
+  cachedDeposits = list;
+  hasLoadedDeposits = true;
+  return list;
 }
 
 async function fetchUserWithdrawalsOnDemand(userId, force = false) {
   if (!force && hasLoadedWithdrawals) {
     return cachedWithdrawals;
   }
-  await helpersReady;
 
-  if (typeof optionalApi.getWithdrawalHistory === "function") {
-    const res = await optionalApi.getWithdrawalHistory(userId);
-    const list = Array.isArray(res) ? res : res?.withdrawals || [];
-    cachedWithdrawals = list;
-    hasLoadedWithdrawals = true;
-    return list;
-  }
-
-  if (typeof optionalApi.fetchWalletOverview === "function") {
-    const data = await optionalApi.fetchWalletOverview(userId);
-    const list = Array.isArray(data?.withdrawals) ? data.withdrawals : [];
-    cachedWithdrawals = list;
-    if (Array.isArray(data?.deposits)) {
-      cachedDeposits = data.deposits;
-      hasLoadedDeposits = true;
-    }
-    hasLoadedWithdrawals = true;
-    return list;
-  }
-
-  return [];
+  const res = await getWithdrawalHistory(userId);
+  const list = Array.isArray(res) ? res : res?.withdrawals || [];
+  cachedWithdrawals = list;
+  hasLoadedWithdrawals = true;
+  return list;
 }
 
 /**
@@ -510,7 +469,6 @@ export async function toggleWalletHistory(targetType, options = {}) {
     return;
   }
 
-  // إذا ضغط المستخدم مرة أخرى على الزر المفتوح حالياً، يتم إخفاؤه
   if (!forceRefresh && activeHistoryTab === targetType) {
     hideWalletHistoryPanels();
     return;
@@ -613,7 +571,6 @@ function bindFormSubmit(formId, handler) {
     const submitBtn = form.querySelector('button[type="submit"]');
     if (submitBtn) submitBtn.disabled = true;
     try {
-      await helpersReady;
       await handler(form);
     } catch (err) {
       notify(err?.message || "حدث خطأ أثناء تنفيذ العملية", "error");
@@ -793,55 +750,55 @@ function renderWithdrawalTracker(withdrawals) {
 }
 
 export async function refreshWallet(userId, referredBy = "") {
-  if (!userId) return null;
-  activeUserId = userId;
+  try {
+    if (!userId) return null;
+    activeUserId = userId;
 
-  await helpersReady;
-  if (typeof optionalApi.fetchWalletOverview !== "function") {
+    const data = await fetchWalletOverview(userId, referredBy);
+    if (!data) return null;
+
+    if (data.botUsername) {
+      activeBotUsername =
+        String(data.botUsername).replace(/^@/, "") || activeBotUsername;
+    }
+    if (data.referral) {
+      setInvitePayloadCache(data.referral);
+    }
+
+    if (data.rules && data.rules.depositAddress) {
+      const depAddrInput = document.getElementById("depositAddressInput");
+      if (depAddrInput) {
+        depAddrInput.value = data.rules.depositAddress;
+      }
+    }
+
+    if (Array.isArray(data.deposits)) {
+      cachedDeposits = data.deposits;
+      hasLoadedDeposits = true;
+    }
+    if (Array.isArray(data.withdrawals)) {
+      cachedWithdrawals = data.withdrawals;
+      hasLoadedWithdrawals = true;
+    }
+
+    renderBalances(data.wallet);
+    renderTransactionsList(data.recentTransactions || data.transactions || []);
+    renderRecentTransactions(data.recentTransactions || []);
+    renderWithdrawalTracker(data.withdrawals || []);
+
+    if (activeHistoryTab === "deposits") {
+      renderDepositsTableRows(cachedDeposits);
+    } else if (activeHistoryTab === "withdrawals") {
+      renderWithdrawalsTableRows(cachedWithdrawals);
+    } else {
+      hideWalletHistoryPanels();
+    }
+
+    return data;
+  } catch (err) {
+    notify(err?.message || "تعذر تحديث بيانات المحفظة", "error");
     return null;
   }
-
-  const data = await optionalApi.fetchWalletOverview(userId, referredBy);
-  if (!data) return null;
-
-  if (data.botUsername) {
-    activeBotUsername = String(data.botUsername).replace(/^@/, "") || activeBotUsername;
-  }
-  if (data.referral) {
-    setInvitePayloadCache(data.referral);
-  }
-
-  if (data.rules && data.rules.depositAddress) {
-    const depAddrInput = document.getElementById("depositAddressInput");
-    if (depAddrInput) {
-      depAddrInput.value = data.rules.depositAddress;
-    }
-  }
-
-  // تحديث الكاش الداخلي فقط دون عرض السجلات تلقائياً ما لم يكن التبويب مفتوحاً بالفعل
-  if (Array.isArray(data.deposits)) {
-    cachedDeposits = data.deposits;
-    hasLoadedDeposits = true;
-  }
-  if (Array.isArray(data.withdrawals)) {
-    cachedWithdrawals = data.withdrawals;
-    hasLoadedWithdrawals = true;
-  }
-
-  renderBalances(data.wallet);
-  renderTransactionsList(data.recentTransactions || data.transactions || []);
-  renderRecentTransactions(data.recentTransactions || []);
-  renderWithdrawalTracker(data.withdrawals || []);
-
-  if (activeHistoryTab === "deposits") {
-    renderDepositsTableRows(cachedDeposits);
-  } else if (activeHistoryTab === "withdrawals") {
-    renderWithdrawalsTableRows(cachedWithdrawals);
-  } else {
-    hideWalletHistoryPanels();
-  }
-
-  return data;
 }
 
 export async function loadAndRenderWallet(userId) {
@@ -899,8 +856,8 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
       try {
         const addr = document.getElementById("depositAddressInput")?.value || "";
         if (!addr) return;
-        if (typeof optionalUi.copyToClipboard === "function") {
-          await optionalUi.copyToClipboard(addr);
+        if (typeof copyToClipboard === "function") {
+          await copyToClipboard(addr);
         } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
           await navigator.clipboard.writeText(addr);
         }
@@ -936,26 +893,18 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     });
   }
 
-  // حفظ / تحديث عنوان محفظة USDT - TRC20
   bindFormSubmit("saveTrc20Form", async () => {
-    if (typeof optionalApi.updateTrc20Address !== "function") {
-      throw new Error("خدمة تحديث عنوان المحفظة غير متوفرة");
-    }
     const uid = resolveUserId();
     const address = document.getElementById("trc20AddressInput")?.value.trim() || "";
     if (!address) {
       throw new Error("يرجى إدخال عنوان محفظة USDT - TRC20 صحيح");
     }
-    await optionalApi.updateTrc20Address(uid, address);
+    await updateTrc20Address(uid, address);
     notify("تم حفظ عنوان محفظة USDT - TRC20 بنجاح", "success");
     await triggerRefresh();
   });
 
-  // نموذج الشحن الموحّد (USDT - BEP20)
   bindFormSubmit("depositForm", async (form) => {
-    if (typeof optionalApi.createDepositRequest !== "function") {
-      throw new Error("خدمة طلب الإيداع غير متوفرة");
-    }
     const uid = resolveUserId();
     const amountUsd = Number(document.getElementById("depositAmountInput")?.value);
     const txid = document.getElementById("depositTxidInput")?.value.trim() || "";
@@ -965,7 +914,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     if (!txid) {
       throw new Error("يرجى إدخال رقم المعاملة (TXID)");
     }
-    await optionalApi.createDepositRequest(uid, amountUsd, txid);
+    await createDepositRequest(uid, amountUsd, txid);
     hasLoadedDeposits = false;
     form.reset();
     openWalletActionPanel(null);
@@ -973,11 +922,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     await triggerRefresh();
   });
 
-  // نموذج السحب الموحّد (USDT - TRC20)
   bindFormSubmit("withdrawForm", async (form) => {
-    if (typeof optionalApi.createWithdrawalRequest !== "function") {
-      throw new Error("خدمة طلب السحب غير متوفرة");
-    }
     const uid = resolveUserId();
     const amountUsd = Number(document.getElementById("withdrawAmountInput")?.value);
     const trc20Address = document.getElementById("trc20AddressInput")?.value.trim() || "";
@@ -987,7 +932,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     if (!Number.isFinite(amountUsd) || amountUsd < 30) {
       throw new Error("الحد الأدنى للسحب هو $30.00 عبر USDT - TRC20");
     }
-    await optionalApi.createWithdrawalRequest(uid, amountUsd, trc20Address);
+    await createWithdrawalRequest(uid, amountUsd, trc20Address);
     hasLoadedWithdrawals = false;
     form.reset();
     if (netPreview) netPreview.textContent = "$0.00";
