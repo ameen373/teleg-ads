@@ -316,8 +316,25 @@ function verifyTelegramWebAppData(initData) {
   }
 }
 
+function extractInitDataFromRequest(req) {
+  const headerInitData =
+    req.headers["x-telegram-init-data"] || req.headers["x-init-data"] || "";
+  if (typeof headerInitData === "string" && headerInitData.trim()) {
+    return headerInitData.trim();
+  }
+  const bodyInitData = req.body?.initData;
+  if (typeof bodyInitData === "string" && bodyInitData.trim()) {
+    return bodyInitData.trim();
+  }
+  const queryInitData = req.query?.initData;
+  if (typeof queryInitData === "string" && queryInitData.trim()) {
+    return queryInitData.trim();
+  }
+  return "";
+}
+
 const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
-  const initData = req.headers["x-telegram-init-data"];
+  const initData = extractInitDataFromRequest(req);
   const verifiedUser = verifyTelegramWebAppData(initData);
 
   if (!verifiedUser || !verifiedUser.id) {
@@ -357,7 +374,9 @@ const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
 });
 
 const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
-  const providedKey = String(req.header("x-admin-key") || "").trim();
+  const providedKey = String(
+    req.header("x-admin-key") || req.headers["x-api-key"] || ""
+  ).trim();
   const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
 
   const hasVerifiedAdminSession = Boolean(
@@ -377,6 +396,10 @@ const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
     });
     return res.status(403).json({ error: "Forbidden: Admin privileges required" });
   }
+
+  req.authMethod = hasVerifiedAdminSession
+    ? "telegram_webapp_session"
+    : "admin_api_key";
   next();
 });
 
@@ -1678,7 +1701,7 @@ app.post(
       email: req.body?.email,
       name: fullName,
       username: req.tgUser.username || "",
-      firstName: req.tgUser.first_name || "",
+      firstName: req.tgUser.first__name || "",
       referredBy: req.body?.referredBy || req.body?.startParam
     });
     await releaseMatureEarningsForUser(req.uid);
@@ -3191,6 +3214,91 @@ app.post(
 );
 
 // ==================== لوحة الإدارة الحصرية للمالك فقط ====================
+
+const adminSessionCheckHandler = asyncHandler(async (req, res) => {
+  const providedKey = String(
+    req.header("x-admin-key") || req.headers["x-api-key"] || ""
+  ).trim();
+  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
+
+  const initData = extractInitDataFromRequest(req);
+  const verifiedUser = initData ? verifyTelegramWebAppData(initData) : null;
+
+  const candidateId = String(
+    verifiedUser?.id || req.uid || req.tgUser?.id || ""
+  ).trim();
+  const envAdminMatch = candidateId ? isUserAdmin(candidateId) : false;
+
+  let dbAdminMatch = false;
+  if (candidateId) {
+    const dbUser =
+      req.userRecord && String(req.userRecord.uid || req.uid) === candidateId
+        ? req.userRecord
+        : await ensureUserDoc(candidateId, {
+            telegram_user_id: candidateId,
+            telegramId: candidateId,
+            ...(verifiedUser
+              ? {
+                  username: verifiedUser.username || "",
+                  firstName: verifiedUser.first_name || "",
+                  lastName: verifiedUser.last_name || "",
+                  languageCode: verifiedUser.language_code || "en"
+                }
+              : {})
+          });
+
+    dbAdminMatch = Boolean(
+      dbUser && (dbUser.isAdmin === true || dbUser.role === USER_ROLES.ADMIN)
+    );
+  }
+
+  const verifiedTelegramAdmin = Boolean(
+    verifiedUser && candidateId && envAdminMatch && dbAdminMatch
+  );
+  const isAuthorizedAdmin = Boolean(verifiedTelegramAdmin || hasValidApiKey);
+
+  if (!isAuthorizedAdmin) {
+    await logSecurityEvent("ADMIN_SESSION_CHECK_DENIED", {
+      userId: candidateId || null,
+      username: verifiedUser?.username || req.tgUser?.username || "",
+      hasInitData: Boolean(initData),
+      verifiedInitData: Boolean(verifiedUser),
+      envAdminMatch,
+      dbAdminMatch,
+      hasApiKeyHeader: Boolean(providedKey),
+      ip: req.ip,
+      path: req.path,
+      method: req.method
+    });
+
+    return res.status(403).json({
+      authorized: false,
+      isAdmin: false,
+      isOwner: false,
+      role: USER_ROLES.USER,
+      error: "Forbidden: Admin privileges required"
+    });
+  }
+
+  return res.json({
+    authorized: true,
+    isAdmin: true,
+    isOwner: verifiedTelegramAdmin || Boolean(candidateId && envAdminMatch),
+    role: USER_ROLES.ADMIN,
+    authMethod: verifiedTelegramAdmin ? "telegram_init_data" : "admin_api_key",
+    admin: candidateId
+      ? {
+          id: candidateId,
+          username: verifiedUser?.username || req.tgUser?.username || "",
+          firstName: verifiedUser?.first_name || req.tgUser?.first_name || ""
+        }
+      : null,
+    timestamp: Date.now()
+  });
+});
+
+app.get("/api/admin/session", adminSessionCheckHandler);
+app.post("/api/admin/session", adminSessionCheckHandler);
 
 app.get(
   "/api/admin/stats",
