@@ -1,5 +1,4 @@
-
-import { showToast } from "./ui.js";
+import { showToast } from "/js/modules/ui.js";
 
 async function safeImport(path) {
   try {
@@ -21,13 +20,13 @@ let optionalUi = {};
 let optionalI18n = {};
 
 const helpersReady = Promise.all([
-  safeImport("./api.js").then((mod) => {
+  safeImport("/js/modules/api.js").then((mod) => {
     optionalApi = mod || {};
   }),
-  safeImport("./ui.js").then((mod) => {
+  safeImport("/js/modules/ui.js").then((mod) => {
     optionalUi = mod || {};
   }),
-  safeImport("../language/i18n.js").then((mod) => {
+  safeImport("/js/language/i18n.js").then((mod) => {
     optionalI18n = mod || {};
   })
 ]);
