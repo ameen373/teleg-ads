@@ -1,5 +1,5 @@
-import { en } from "./en.js";
-import { ar } from "./ar.js";
+import { en } from "/js/language/en.js";
+import { ar } from "/js/language/ar.js";
 
 export const SUPPORTED_LANGUAGES = [
   { code: "en", label: "English", flag: "🇬🇧", active: true },
