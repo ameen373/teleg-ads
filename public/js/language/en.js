@@ -14,6 +14,7 @@ export const en = {
   emptyHistory: "No records to display.",
   noDepositsHistory: "No deposit records found yet.",
   noWithdrawalsHistory: "No withdrawal records found yet.",
+  soon: "Soon",
 
   // Buttons & Actions
   btn_language: "Change Language",
@@ -64,6 +65,7 @@ export const en = {
   loadAdminBtn: "Load Pending Requests",
   btn_send_support: "Send to Support",
   btn_open_bot_support: "Open Support in Bot",
+  lang_not_ready: "This language will be activated soon. English is active.",
 
   // Navigation
   nav_account: "Account",
@@ -170,12 +172,9 @@ export const en = {
   placeholder_ad_text: "Ad message text...",
   placeholder_budget: "Budget (USDT)",
   placeholder_support_msg: "Write your message here...",
-  depositAmountLabel: "Amount (USD) - Min $10.00",
-  txidLabel: "Transaction ID (TXID)",
-  trc20AddressLabel: "USDT - TRC20 Wallet Address",
-  withdrawAmountLabel: "Withdrawal Amount (USD) - Min $30.00",
-  withdrawalFeeLabel: "Withdrawal Fee:",
-  netReceiveLabel: "Net Receive:",
+  support_sent: "Your ticket has been sent to Support!",
+  empty_channels: "No channels connected yet.",
+  empty_campaigns: "No active campaigns yet.",
 
   permissionsItems: [
     "Post, edit, and delete messages inside the channel.",
@@ -211,6 +210,19 @@ export const en = {
     paused: "Paused"
   },
 
+  // Modals, Notifications & Empty States
+  notificationsTitle: "Notifications",
+  modal_select_lang: "Select Language",
+  modal_faq_title: "Frequently Asked Questions",
+  modal_faq_empty: "No questions added yet.",
+  modal_support_title: "Direct Support Team",
+  modal_support_desc: "Send your message directly to our support team via the app or official bot.",
+  instructionsModalTitle: "Deposit Instructions (USDT - BEP20)",
+  step1: "Copy the deposit address above and select the BEP20 (BNB Smart Chain) network.",
+  step2: "Send at least $10.00 in USDT over BEP20.",
+  step3: "Copy the transaction hash (TXID) once broadcast.",
+  step4: "Enter the amount and TXID in the deposit form and wait for admin approval.",
+
   // Wallet & Balances
   walletTitle: "Wallet",
   advertiserWallet: "Advertiser Wallet",
@@ -233,18 +245,26 @@ export const en = {
   depositStep2Short: "Enter the exact USD amount & TXID hash below for admin verification.",
   depositWalletAddressLabel: "Official Deposit Address (USDT - BEP20)",
   minDepositNote: "Minimum deposit: $10.00 via USDT - BEP20 network only.",
+  depositAmountLabel: "Amount (USD) - Min $10.00",
+  txidLabel: "Transaction ID (TXID)",
+
+  // Withdrawals
   withdrawTitle: "Withdraw Earnings via USDT - TRC20",
   withdrawStep1Short: "Save your personal USDT - TRC20 receiving wallet address first.",
   withdrawStep2Short: "Request payout (Min $30.00 • $3.00 fee • 24h earnings hold applies).",
   withdrawRulesNote: "Min withdrawal $30.00 • Withdrawal fee $3.00 • Earnings unlock after 24 hours.",
+  trc20AddressLabel: "USDT - TRC20 Wallet Address",
+  withdrawAmountLabel: "Withdrawal Amount (USD) - Min $30.00",
+  withdrawalFeeLabel: "Withdrawal Fee:",
+  netReceiveLabel: "Net Receive:",
   withdrawalTrackerTitle: "Step-by-Step Withdrawal Tracker",
+
+  // Table Columns & History
   recentTxTitle: "Recent Transactions (Last 10)",
   transactionsTitle: "Transaction History",
   historyTitle: "Deposits & Withdrawals History",
   depositsHistoryTitle: "Deposits History (USDT - BEP20)",
   withdrawalsHistoryTitle: "Withdrawals History (USDT - TRC20)",
-
-  // Table Columns
   colAmount: "Amount",
   colTxid: "TXID",
   colStatus: "Status",
@@ -264,30 +284,12 @@ export const en = {
   totalReferralCommission: "Referral Commissions (10%)",
   referredUsersTitle: "Referred Users",
 
-  // Modals, Notifications & Empty States
-  notificationsTitle: "Notifications",
-  modal_select_lang: "Select Language",
-  modal_faq_title: "Frequently Asked Questions",
-  modal_faq_empty: "No questions added yet.",
-  modal_support_title: "Direct Support Team",
-  modal_support_desc: "Send your message directly to our support team via the app or official bot.",
-  support_sent: "Your ticket has been sent to Support!",
-  lang_not_ready: "This language will be activated soon. English is active.",
-  empty_channels: "No channels connected yet.",
-  empty_campaigns: "No active campaigns yet.",
-  instructionsModalTitle: "Deposit Instructions (USDT - BEP20)",
-  step1: "Copy the deposit address above and select the BEP20 (BNB Smart Chain) network.",
-  step2: "Send at least $10.00 in USDT over BEP20.",
-  step3: "Copy the transaction hash (TXID) once broadcast.",
-  step4: "Enter the amount and TXID in the deposit form and wait for admin approval.",
-
   // Admin Panel (On-Demand Only)
   adminTitle: "Admin Panel",
   adminFinanceTitle: "Deposits & Withdrawals Review",
   adminPendingTitle: "Channels Pending Approval or Rejection (Under 1000 Subscribers)",
   adminNoPendingChannels: "No pending channels at the moment.",
   adminLoadingSection: "Loading requested admin section...",
-  loadAdminBtn: "Load Pending Requests",
   adminDepositsTitle: "Deposits Pending Review",
   adminWithdrawalsTitle: "Withdrawals & Step Progress",
   admin_live_stats: "Live Platform Stats",
