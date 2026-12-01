@@ -1,20 +1,20 @@
-import { detectSmartLanguage, setLanguage, ALL_19_LANGUAGES, getLang } from "./language/i18n.js";
-import { ApiService } from "./modules/api.js";
+import { detectSmartLanguage, setLanguage, ALL_19_LANGUAGES, getLang } from "/js/language/i18n.js";
+import { ApiService } from "/js/modules/api.js";
 import {
   initNavigation,
   openFaqModal,
   openLanguageModal,
   openSupportModal,
   updateActiveNavPill
-} from "./modules/ui.js";
-import { initChannelsModule } from "./modules/channels.js";
-import { initCampaignsModule } from "./modules/campaigns.js";
+} from "/js/modules/ui.js";
+import { initChannelsModule } from "/js/modules/channels.js";
+import { initCampaignsModule } from "/js/modules/campaigns.js";
 import {
   initWalletAndReferralModule,
   buildUnifiedReferralLink,
   setInvitePayloadCache
-} from "./modules/wallet.js";
-import { initAdminModule } from "./modules/admin.js";
+} from "/js/modules/wallet.js";
+import { initAdminModule } from "/js/modules/admin.js";
 
 async function safeImport(path) {
   try {
@@ -138,10 +138,11 @@ async function renderReferralSection(userId, optionalHelpers, botUsername = "adT
   const { fetchReferrals } = optionalHelpers.apiMod || {};
   const { formatUsd, formatDate } = optionalHelpers.uiMod || {};
   const { t } = optionalHelpers.i18nMod || {};
+  const activeLang = typeof getLang === "function" ? getLang() : "ar";
 
   let data = null;
   if (typeof fetchReferrals === "function") {
-    data = await fetchReferrals(userId);
+    data = await fetchReferrals(userId, activeLang);
   }
   if (!data) return;
 
@@ -238,11 +239,11 @@ export async function bootstrapApp() {
   }
 
   const [i18nMod, apiMod, uiMod, walletMod, adminMod] = await Promise.all([
-    safeImport("./language/i18n.js"),
-    safeImport("./modules/api.js"),
-    safeImport("./modules/ui.js"),
-    safeImport("./modules/wallet.js"),
-    safeImport("./modules/admin.js")
+    safeImport("/js/language/i18n.js"),
+    safeImport("/js/modules/api.js"),
+    safeImport("/js/modules/ui.js"),
+    safeImport("/js/modules/wallet.js"),
+    safeImport("/js/modules/admin.js")
   ]);
 
   const optionalHelpers = { i18nMod, apiMod, uiMod, walletMod, adminMod };
@@ -335,7 +336,8 @@ export async function bootstrapApp() {
       firstName: tgUser.first_name || "",
       lastName: tgUser.last_name || "",
       languageCode: detectedLang,
-      referredBy: incomingRef || undefined
+      referredBy: incomingRef || undefined,
+      lang: detectedLang
     });
     isOwner = syncResponse?.isOwner === true;
     if (syncResponse?.officialChannel) officialChannelUrl = syncResponse.officialChannel;
@@ -351,7 +353,10 @@ export async function bootstrapApp() {
 
   if (typeof apiMod.initUser === "function") {
     try {
-      const initRes = await apiMod.initUser(currentUserId, { referredBy: incomingRef });
+      const initRes = await apiMod.initUser(currentUserId, {
+        referredBy: incomingRef,
+        lang: detectedLang
+      });
       if (initRes?.isOwner === true || initRes?.user?.role === "owner") {
         isOwner = true;
       }
