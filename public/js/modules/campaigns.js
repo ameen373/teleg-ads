@@ -1,5 +1,5 @@
-import { t, getLang } from "../language/i18n.js";
-import { showToast, showOnlyPanel } from "./ui.js";
+import { t, getLang } from "/js/language/i18n.js";
+import { showToast, showOnlyPanel } from "/js/modules/ui.js";
 
 async function safeImport(path) {
   try {
@@ -20,7 +20,7 @@ let selectedChannelIdsForCampaign = new Set();
 let currentCampaignStep = 1;
 let advertiserBalanceUsd = 0;
 
-const helpersReady = safeImport("./api.js").then((mod) => {
+const helpersReady = safeImport("/js/modules/api.js").then((mod) => {
   optionalApi = mod || {};
 });
 
