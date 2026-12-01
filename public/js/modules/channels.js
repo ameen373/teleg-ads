@@ -1,5 +1,5 @@
-import { t, getLang } from "../language/i18n.js";
-import { showToast, showOnlyPanel, activateSection } from "./ui.js";
+import { t, getLang } from "/js/language/i18n.js";
+import { showToast, showOnlyPanel, activateSection } from "/js/modules/ui.js";
 
 async function safeImport(path) {
   try {
@@ -14,7 +14,7 @@ let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
 const expandedChannelIds = new Set();
 
-const helpersReady = safeImport("./api.js").then((mod) => {
+const helpersReady = safeImport("/js/modules/api.js").then((mod) => {
   optionalApi = mod || {};
 });
 
@@ -74,12 +74,15 @@ function isBotAdminInChannel(ch) {
   return Boolean(ch?.botHasAdmin ?? ch?.botIsAdmin);
 }
 
-function getAuthHeaders() {
+function getAuthHeaders(userId = "") {
   const headers = { "Content-Type": "application/json" };
   try {
     const initData = window.Telegram?.WebApp?.initData;
     if (initData) {
       headers["x-telegram-init-data"] = initData;
+    }
+    if (userId) {
+      headers["x-telegram-user-id"] = String(userId);
     }
   } catch {
     // تجاهل أخطاء الوصول إلى Telegram WebApp
@@ -471,11 +474,12 @@ export function initChannelsModule(apiServiceOrCtx) {
     });
   }
 
-  async function fetchDetectedFromServer() {
+  async function fetchDetectedFromServer(userId = "") {
     try {
-      const resp = await fetch("/api/channels/detected", {
+      const query = userId ? `?userId=${encodeURIComponent(String(userId))}` : "";
+      const resp = await fetch(`/api/channels/detected${query}`, {
         method: "GET",
-        headers: getAuthHeaders()
+        headers: getAuthHeaders(userId)
       });
       if (!resp.ok) return null;
       const data = await resp.json();
@@ -489,7 +493,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     const userId = resolveUserId();
     let fetched = [];
 
-    const serverDetected = await fetchDetectedFromServer();
+    const serverDetected = await fetchDetectedFromServer(userId);
     if (Array.isArray(serverDetected)) {
       fetched = serverDetected;
     } else if (typeof apiService?.getMyChannels === "function" && userId) {
