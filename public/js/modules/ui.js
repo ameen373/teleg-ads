@@ -1,4 +1,4 @@
-import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "../language/i18n.js";
+import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "/js/language/i18n.js";
 
 let alertTimer = null;
 let toastTimer = null;
