@@ -1,5 +1,5 @@
-import { t } from "../language/i18n.js";
-import { showToast } from "./ui.js";
+import { t } from "/js/language/i18n.js";
+import { showToast } from "/js/modules/ui.js";
 
 const STEP_ORDER = [
   { key: "submitted", label: "استلام الطلب" },
@@ -38,10 +38,10 @@ let hasLoadedDeposits = false;
 let hasLoadedWithdrawals = false;
 
 const helpersReady = Promise.all([
-  safeImport("./api.js").then((mod) => {
+  safeImport("/js/modules/api.js").then((mod) => {
     optionalApi = mod || {};
   }),
-  safeImport("./ui.js").then((mod) => {
+  safeImport("/js/modules/ui.js").then((mod) => {
     optionalUi = mod || {};
   })
 ]);
@@ -202,7 +202,14 @@ async function fetchLatestInviteFromServer(userId) {
     if (initData) {
       headers["x-telegram-init-data"] = initData;
     }
-    const res = await fetch(`/api/referrals/invite?lang=${encodeURIComponent(lang)}`, {
+    if (userId || activeUserId) {
+      headers["x-telegram-user-id"] = String(userId || activeUserId);
+    }
+    const query = new URLSearchParams({ lang });
+    if (userId || activeUserId) {
+      query.set("userId", String(userId || activeUserId));
+    }
+    const res = await fetch(`/api/referrals/invite?${query.toString()}`, {
       method: "GET",
       headers
     });
