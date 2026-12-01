@@ -1,15 +1,14 @@
 import { t, getLang } from "/js/language/i18n.js";
 import { showToast, showOnlyPanel } from "/js/modules/ui.js";
+import {
+  requestApi,
+  createCampaign as apiCreateCampaign,
+  updateCampaign as apiUpdateCampaign,
+  fetchCampaigns as apiFetchCampaigns,
+  fetchVerifiedChannels as apiFetchVerifiedChannels,
+  toggleFavoriteChannel as apiToggleFavoriteChannel
+} from "/js/modules/api.js";
 
-async function safeImport(path) {
-  try {
-    return await import(path);
-  } catch {
-    return {};
-  }
-}
-
-let optionalApi = {};
 let activeUserId = null;
 let campaignsCache = [];
 let verifiedChannelsCache = [];
@@ -19,10 +18,6 @@ let campaignStatusFilter = "all";
 let selectedChannelIdsForCampaign = new Set();
 let currentCampaignStep = 1;
 let advertiserBalanceUsd = 0;
-
-const helpersReady = safeImport("/js/modules/api.js").then((mod) => {
-  optionalApi = mod || {};
-});
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -47,46 +42,38 @@ function safeTranslate(key, fallback = "") {
   return fallback;
 }
 
-async function postCampaignJson(url, body) {
-  const initData = window?.Telegram?.WebApp?.initData || "";
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(initData ? { "X-Telegram-Init-Data": initData } : {})
-    },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
-  }
-  return data;
-}
-
 export async function createCampaign(advertiserIdOrPayload, title, budgetUsd, extraPayload = {}) {
-  if (advertiserIdOrPayload && typeof advertiserIdOrPayload === "object") {
-    await helpersReady;
-    if (typeof optionalApi.createCampaign === "function") {
-      return optionalApi.createCampaign(advertiserIdOrPayload);
+  try {
+    if (advertiserIdOrPayload && typeof advertiserIdOrPayload === "object") {
+      return await apiCreateCampaign(advertiserIdOrPayload);
     }
-    return postCampaignJson("/api/campaigns", advertiserIdOrPayload);
-  }
 
-  const payload = {
-    ...(advertiserIdOrPayload ? { userId: advertiserIdOrPayload, advertiserId: advertiserIdOrPayload } : {}),
-    title,
-    budget: budgetUsd,
-    budgetUsd,
-    ...extraPayload
-  };
-  return postCampaignJson("/api/campaigns", payload);
+    const payload = {
+      ...(advertiserIdOrPayload
+        ? { userId: advertiserIdOrPayload, advertiserId: advertiserIdOrPayload }
+        : {}),
+      title,
+      budget: budgetUsd,
+      budgetUsd,
+      ...extraPayload
+    };
+    return await apiCreateCampaign(payload);
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err || "تعذر إنشاء الحملة"));
+  }
 }
 
 export async function settleCampaignBudget(campaignId, spentUsd) {
-  return postCampaignJson(`/api/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/settle`, {
-    spentUsd
-  });
+  try {
+    const safeId = encodeURIComponent(String(campaignId ?? ""));
+    const body = spentUsd !== undefined ? { spentUsd } : {};
+    return await requestApi(`/campaigns/${safeId}/settle`, {
+      method: "POST",
+      body: JSON.stringify(body)
+    });
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err || "تعذر تسوية ميزانية الحملة"));
+  }
 }
 
 function resolveAdvertiserId(apiService, ctxObj) {
@@ -128,7 +115,11 @@ export function populateCampaignTargetSelects(languages = [], categories = []) {
         .map((item) => {
           const code = typeof item === "object" ? item.code || item.id : item;
           const label =
-            typeof item === "object" ? (lang === "ar" ? item.ar || item.name : item.en || item.name) : item;
+            typeof item === "object"
+              ? lang === "ar"
+                ? item.ar || item.name
+                : item.en || item.name
+              : item;
           return `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`;
         })
         .join("");
@@ -143,7 +134,11 @@ export function populateCampaignTargetSelects(languages = [], categories = []) {
         .map((item) => {
           const code = typeof item === "object" ? item.id || item.code : item;
           const label =
-            typeof item === "object" ? (lang === "ar" ? item.ar || item.name : item.en || item.name) : item;
+            typeof item === "object"
+              ? lang === "ar"
+                ? item.ar || item.name
+                : item.en || item.name
+              : item;
           return `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`;
         })
         .join("");
@@ -155,19 +150,21 @@ export function setFavoriteChannelsList(ids = []) {
 }
 
 export async function loadAndRenderCampaigns(userId) {
-  if (userId) activeUserId = String(userId);
-  await helpersReady;
-  if (typeof optionalApi.fetchCampaigns === "function") {
-    const data = await optionalApi.fetchCampaigns(activeUserId || userId);
+  try {
+    if (userId) activeUserId = String(userId);
+    const data = await apiFetchCampaigns(activeUserId || userId);
     campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
+  } catch (err) {
+    showToast(err?.message || "تعذر تحميل الحملات");
   }
 }
 
 export async function loadAndRenderMarketplace() {
-  await helpersReady;
-  if (typeof optionalApi.fetchVerifiedChannels === "function") {
-    const data = await optionalApi.fetchVerifiedChannels();
+  try {
+    const data = await apiFetchVerifiedChannels();
     verifiedChannelsCache = Array.isArray(data?.channels) ? data.channels : [];
+  } catch (err) {
+    showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
   }
 }
 
@@ -238,8 +235,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
   function highlightTopNavButton(activeBtn) {
     [toggleCreateBtn, openMyCampaignsBtn, openVerifiedBtn, openLogsBtn].forEach((btn) => {
-      if (!btn) return;
-      if (btn === toggleCreateBtn) return; // الزر الأساسي يحتفظ بلونه
+      if (!btn || btn === toggleCreateBtn) return;
       btn.classList.toggle("active", btn === activeBtn);
     });
   }
@@ -255,8 +251,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   function updateSelectedChannelsBadge() {
     if (!selectedCountBadgeEl) return;
     const count = selectedChannelIdsForCampaign.size;
-    selectedCountBadgeEl.textContent =
-      count > 0 ? `${count} قناة محددة` : "الكل حسب الفلتر";
+    selectedCountBadgeEl.textContent = count > 0 ? `${count} قناة محددة` : "الكل حسب الفلتر";
   }
 
   function syncBudgetAndBalanceState() {
@@ -323,8 +318,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
     const minCpm = Number(minPriceInput?.value || 1).toFixed(2);
     const maxCpm = Number(maxPriceInput?.value || 3).toFixed(2);
-    const langText = targetLangSelect?.options[targetLangSelect.selectedIndex]?.text || "جميع اللغات";
-    const catText = targetCatSelect?.options[targetCatSelect.selectedIndex]?.text || "جميع التصنيفات";
+    const langText =
+      targetLangSelect?.options[targetLangSelect.selectedIndex]?.text || "جميع اللغات";
+    const catText =
+      targetCatSelect?.options[targetCatSelect.selectedIndex]?.text || "جميع التصنيفات";
     const selectedCount = selectedChannelIdsForCampaign.size;
 
     const scheduleMap = {
@@ -548,14 +545,13 @@ export function initCampaignsModule(apiServiceOrCtx) {
       if (typeof apiService?.getCampaigns === "function") {
         const res = await apiService.getCampaigns();
         campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
-      } else if (userId && typeof apiService?.getMyCampaigns === "function") {
-        const res = await apiService.getMyCampaigns(userId);
+      } else {
+        const res = await apiFetchCampaigns(userId);
         campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
       }
 
       campaignsCache = campaigns;
 
-      // تحديث شارة عدد الحملات النشطة في الشريط السفلي
       const activeCount = campaigns.filter((c) => c?.status === "active").length;
       const badgeEl = document.getElementById("badge-campaigns");
       if (badgeEl) {
@@ -566,7 +562,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
       const filtered =
         campaignStatusFilter === "all"
           ? campaigns
-          : campaigns.filter((c) => String(c?.status || "").toLowerCase() === campaignStatusFilter);
+          : campaigns.filter(
+              (c) => String(c?.status || "").toLowerCase() === campaignStatusFilter
+            );
 
       if (!filtered.length) {
         myCampaignsListEl.innerHTML =
@@ -637,7 +635,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
         })
         .join("");
 
-      // ربط أزرار الإيقاف المؤقت
       myCampaignsListEl.querySelectorAll(".btn-pause-campaign").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const id = btn.getAttribute("data-id") || "";
@@ -645,7 +642,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
             if (typeof apiService?.updateCampaign === "function") {
               await apiService.updateCampaign(id, { status: "paused" });
             } else {
-              await optionalApi.updateCampaign?.(id, { status: "paused" });
+              await apiUpdateCampaign(id, { status: "paused" });
             }
             showToast("تم إيقاف الحملة مؤقتاً");
             await renderMyCampaigns();
@@ -655,7 +652,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
         });
       });
 
-      // ربط أزرار الاستئناف
       myCampaignsListEl.querySelectorAll(".btn-resume-campaign").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const id = btn.getAttribute("data-id") || "";
@@ -664,9 +660,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
             if (typeof apiService?.resumeCampaign === "function") {
               await apiService.resumeCampaign(id, userId, addBudget);
             } else {
-              await postCampaignJson(`/api/campaigns/${encodeURIComponent(id)}/resume`, {
-                advertiserId: userId,
-                addBudget
+              await requestApi(`/campaigns/${encodeURIComponent(id)}/resume`, {
+                method: "POST",
+                body: JSON.stringify({ advertiserId: userId, addBudget })
               });
             }
             showToast("تم استئناف الحملة وإعادة النشر");
@@ -678,7 +674,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
         });
       });
 
-      // ربط أزرار إنهاء الحملة وتسوية المتبقي
       myCampaignsListEl.querySelectorAll(".btn-settle-campaign").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const id = btn.getAttribute("data-id") || "";
@@ -734,8 +729,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const safeTitle = escapeHtml(ch?.title || ch?.username || "");
         const safeUser = ch?.username ? `@${escapeHtml(ch.username.replace(/^@/, ""))}` : "";
         const isFav = favoriteChannelIds.has(rawId);
-        const catObj = (window.__TELEGA_META__?.categories || []).find((x) => x.id === ch?.category);
-        const catText = escapeHtml(catObj ? (lang === "ar" ? catObj.ar : catObj.en) : ch?.category || "");
+        const catObj = (window.__TELEGA_META__?.categories || []).find(
+          (x) => x.id === ch?.category
+        );
+        const catText = escapeHtml(
+          catObj ? (lang === "ar" ? catObj.ar : catObj.en) : ch?.category || ""
+        );
         const avatar = escapeHtml(ch?.photoUrl || fallbackAvatar);
         const safeLang = escapeHtml(ch?.language || "");
         const subscribers = Number(ch?.subscribers || 0);
@@ -773,17 +772,13 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (!uid || !channelId) return;
 
     try {
-      await helpersReady;
-      const favFn = apiService?.toggleFavoriteChannel || optionalApi.toggleFavoriteChannel;
-      if (typeof favFn === "function") {
-        const res = await favFn(uid, channelId);
-        const list = Array.isArray(res?.favoriteChannels) ? res.favoriteChannels.map(String) : [];
-        favoriteChannelIds = new Set(list);
-      } else if (favoriteChannelIds.has(channelId)) {
-        favoriteChannelIds.delete(channelId);
-      } else {
-        favoriteChannelIds.add(channelId);
-      }
+      const favFn =
+        typeof apiService?.toggleFavoriteChannel === "function"
+          ? apiService.toggleFavoriteChannel.bind(apiService)
+          : apiToggleFavoriteChannel;
+      const res = await favFn(uid, channelId);
+      const list = Array.isArray(res?.favoriteChannels) ? res.favoriteChannels.map(String) : [];
+      favoriteChannelIds = new Set(list);
       renderVerifiedChannelsList();
     } catch (err) {
       showToast(err?.message || "تعذر تحديث المفضلة");
@@ -797,11 +792,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const res = await apiService.getVerifiedChannels({ search });
         verifiedChannelsCache = Array.isArray(res?.channels) ? res.channels : [];
       } else {
-        await helpersReady;
-        if (typeof optionalApi.fetchVerifiedChannels === "function") {
-          const res = await optionalApi.fetchVerifiedChannels();
-          verifiedChannelsCache = Array.isArray(res?.channels) ? res.channels : [];
-        }
+        const res = await apiFetchVerifiedChannels();
+        verifiedChannelsCache = Array.isArray(res?.channels) ? res.channels : [];
       }
       renderVerifiedChannelsList();
       renderWizardSelectableChannels();
@@ -824,7 +816,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
       publishLogsListEl.innerHTML = logs
         .map((l) => {
           const dateStr = l?.publishedAt
-            ? new Date(l.publishedAt).toLocaleString("ar-EG", { dateStyle: "short", timeStyle: "short" })
+            ? new Date(l.publishedAt).toLocaleString("ar-EG", {
+                dateStyle: "short",
+                timeStyle: "short"
+              })
             : "";
           return `
             <div class="item-card">
@@ -874,7 +869,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // تبويبات الخطوات الثلاث
   document.querySelectorAll(".campaign-step-tab").forEach((tab) => {
     if (tab.dataset.bound) return;
     tab.dataset.bound = "true";
@@ -883,13 +877,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   });
 
-  // أزرار التالي والسابق للخطوات الثلاث
   document.getElementById("btn-camp-step1-next")?.addEventListener("click", () => goToCampaignStep(2));
   document.getElementById("btn-camp-step2-back")?.addEventListener("click", () => goToCampaignStep(1));
   document.getElementById("btn-camp-step2-next")?.addEventListener("click", () => goToCampaignStep(3));
   document.getElementById("btn-camp-step3-back")?.addEventListener("click", () => goToCampaignStep(2));
 
-  // اختيار قنوات محددة من داخل الخطوة 2
   if (selectableChannelsEl && !selectableChannelsEl.dataset.bound) {
     selectableChannelsEl.dataset.bound = "true";
     selectableChannelsEl.addEventListener("click", (e) => {
@@ -907,7 +899,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // أحداث الحقول التفاعلية
   if (btnPreset && !btnPreset.dataset.bound) {
     btnPreset.dataset.bound = "true";
     btnPreset.addEventListener("change", () => {
@@ -947,7 +938,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     scheduleAtInput.addEventListener("change", renderStep3SummaryAndPreview);
   }
 
-  // رفع الوسائط في الخطوة 1
   if (mediaInput && !mediaInput.dataset.bound) {
     mediaInput.dataset.bound = "true";
     mediaInput.addEventListener("change", async (e) => {
@@ -984,7 +974,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // إطلاق الحملة في الخطوة 3
   if (submitBtn && !submitBtn.dataset.bound) {
     submitBtn.dataset.bound = "true";
     submitBtn.addEventListener("click", async () => {
@@ -1013,7 +1002,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // حفظ كمسودة في الخطوة 3
   if (saveDraftBtn && !saveDraftBtn.dataset.bound) {
     saveDraftBtn.dataset.bound = "true";
     saveDraftBtn.addEventListener("click", async () => {
@@ -1041,7 +1029,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // تبويب حملاتي
   if (openMyCampaignsBtn && !openMyCampaignsBtn.dataset.bound) {
     openMyCampaignsBtn.dataset.bound = "true";
     openMyCampaignsBtn.addEventListener("click", async () => {
@@ -1051,7 +1038,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // فلاتر حالة الحملات داخل قسم حملاتي
   document.querySelectorAll(".campaign-status-filter").forEach((chip) => {
     if (chip.dataset.bound) return;
     chip.dataset.bound = "true";
@@ -1064,7 +1050,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   });
 
-  // تبويب القنوات المعتمدة
   if (openVerifiedBtn && !openVerifiedBtn.dataset.bound) {
     openVerifiedBtn.dataset.bound = "true";
     openVerifiedBtn.addEventListener("click", async () => {
@@ -1074,7 +1059,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // التفاعل داخل قائمة القنوات المعتمدة (مفضلة + نشر إعلان هنا)
   if (verifiedListEl && !verifiedListEl.dataset.bound) {
     verifiedListEl.dataset.bound = "true";
     verifiedListEl.addEventListener("click", async (e) => {
@@ -1100,7 +1084,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // تبويب سجل النشر
   if (openLogsBtn && !openLogsBtn.dataset.bound) {
     openLogsBtn.dataset.bound = "true";
     openLogsBtn.addEventListener("click", async () => {
@@ -1110,7 +1093,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  // البحث والفلترة في القنوات المعتمدة
   const verifiedSearchEl = document.getElementById("search-verified-channels");
   if (verifiedSearchEl && !verifiedSearchEl.dataset.bound) {
     verifiedSearchEl.dataset.bound = "true";
