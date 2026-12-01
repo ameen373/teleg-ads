@@ -1,12 +1,18 @@
-import { showToast } from "/js/modules/ui.js";
-
-async function safeImport(path) {
-  try {
-    return await import(path);
-  } catch {
-    return {};
-  }
-}
+import { t, getCurrentLanguage } from "/js/language/i18n.js";
+import {
+  showToast,
+  showAlert,
+  formatUsd,
+  formatDate
+} from "/js/modules/ui.js";
+import {
+  requestApi,
+  fetchAdminOverview,
+  reviewDeposit,
+  updateWithdrawalStep,
+  fetchPendingAdminChannels,
+  decidePendingChannel
+} from "/js/modules/api.js";
 
 let isFinanceEventsBound = false;
 let isPendingListBound = false;
@@ -14,22 +20,7 @@ let activeAdminPanel = null; // 'workspace' | 'pending-channels' | 'finance' | n
 let currentApiService = null;
 let currentUserId = "";
 let currentWalletRefresh = async () => {};
-
-let optionalApi = {};
-let optionalUi = {};
-let optionalI18n = {};
-
-const helpersReady = Promise.all([
-  safeImport("/js/modules/api.js").then((mod) => {
-    optionalApi = mod || {};
-  }),
-  safeImport("/js/modules/ui.js").then((mod) => {
-    optionalUi = mod || {};
-  }),
-  safeImport("/js/language/i18n.js").then((mod) => {
-    optionalI18n = mod || {};
-  })
-]);
+let serverVerifiedAdmin = false;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -50,9 +41,11 @@ function escapeAttrSelector(value) {
 
 function translate(key, fallback = "لا توجد بيانات") {
   try {
-    if (typeof optionalI18n.t === "function") {
-      const val = optionalI18n.t(key);
-      return val || fallback;
+    if (typeof t === "function") {
+      const val = t(key);
+      if (typeof val === "string" && val.trim() !== "" && val !== key) {
+        return val;
+      }
     }
   } catch {
     // تجاهل خطأ الترجمة واستخدام القيمة الاحتياطية
@@ -62,8 +55,8 @@ function translate(key, fallback = "لا توجد بيانات") {
 
 function notify(message, type = "info") {
   if (!message) return;
-  if (typeof optionalUi.showAlert === "function") {
-    optionalUi.showAlert(message, type);
+  if (typeof showAlert === "function") {
+    showAlert(message, type);
     return;
   }
   if (typeof showToast === "function") {
@@ -78,7 +71,7 @@ function getAdminKey() {
 }
 
 function resolveService() {
-  return currentApiService || optionalApi.api || null;
+  return currentApiService || null;
 }
 
 function resolveActorId() {
@@ -92,6 +85,104 @@ function resolveActorId() {
     // تجاهل أخطاء الوصول إلى DOM أو localStorage
   }
   return "";
+}
+
+function lockAdminSurface() {
+  serverVerifiedAdmin = false;
+  activeAdminPanel = null;
+
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  const workspace = document.getElementById("admin-dynamic-workspace");
+  const pendingContainer = document.getElementById("admin-container");
+  const pendingList = document.getElementById("admin-pending-list");
+  const financePanel = document.getElementById("admin-finance-panel");
+
+  if (workspace) {
+    workspace.classList.add("hidden");
+    workspace.innerHTML = "";
+  }
+  if (pendingContainer) {
+    pendingContainer.classList.add("hidden");
+    pendingContainer.innerHTML = "";
+  }
+  if (pendingList) {
+    pendingList.innerHTML = "";
+  }
+  if (financePanel) {
+    financePanel.classList.add("hidden");
+  }
+  if (adminSection) {
+    adminSection.classList.remove("owner-unlocked");
+    adminSection.classList.add("hidden");
+    adminSection.remove();
+  }
+  if (adminNavBtn) {
+    adminNavBtn.classList.remove("owner-unlocked");
+    adminNavBtn.classList.add("hidden");
+    adminNavBtn.remove();
+  }
+}
+
+function unlockAdminSurface() {
+  serverVerifiedAdmin = true;
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+
+  if (adminSection) {
+    adminSection.classList.remove("hidden");
+    adminSection.classList.add("owner-unlocked");
+  }
+  if (adminNavBtn) {
+    adminNavBtn.classList.remove("hidden");
+    adminNavBtn.classList.add("owner-unlocked");
+  }
+}
+
+async function verifyAdminAccessWithServer(actorId, adminKey = "") {
+  try {
+    const svc = resolveService();
+    if (typeof svc?.verifyAdminAccess === "function") {
+      const res = await svc.verifyAdminAccess({ userId: actorId, adminKey });
+      return Boolean(res?.authorized ?? res?.isAdmin ?? res?.ok);
+    }
+
+    const lang =
+      (typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "") ||
+      document.documentElement.lang ||
+      "ar";
+    const params = new URLSearchParams({ lang });
+    if (actorId) params.set("userId", String(actorId));
+
+    const headers = {};
+    if (actorId) headers["x-user-id"] = String(actorId);
+    if (adminKey) headers["x-admin-key"] = String(adminKey);
+
+    const data = await requestApi(`/admin/session?${params.toString()}`, {
+      method: "GET",
+      headers
+    });
+    return Boolean(data?.authorized ?? data?.isAdmin ?? data?.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
+  const actorId = resolveActorId();
+  const adminKey = getAdminKey();
+  const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
+
+  if (!allowed) {
+    lockAdminSurface();
+    if (notifyUnauthorized) {
+      notify("غير مصرح لك بالوصول إلى لوحة الإدارة", "error");
+    }
+    return false;
+  }
+
+  unlockAdminSurface();
+  return true;
 }
 
 function hideAllAdminPanels(exceptPanel = null) {
@@ -113,6 +204,12 @@ function hideAllAdminPanels(exceptPanel = null) {
 }
 
 function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
+  if (!serverVerifiedAdmin) {
+    hideAllAdminPanels(null);
+    activeAdminPanel = null;
+    return false;
+  }
+
   const workspace = document.getElementById("admin-dynamic-workspace");
   const pendingContainer = document.getElementById("admin-container");
   const financePanel = document.getElementById("admin-finance-panel");
@@ -147,78 +244,58 @@ function renderWorkspaceHeader(titleText) {
 }
 
 async function callFetchAdminOverview(adminKey) {
-  await helpersReady;
   const svc = resolveService();
   if (typeof svc?.fetchAdminOverview === "function") {
     return svc.fetchAdminOverview(adminKey);
   }
-  if (typeof optionalApi.fetchAdminOverview === "function") {
-    return optionalApi.fetchAdminOverview(adminKey);
-  }
-  throw new Error("دالة جلب بيانات الإدارة غير متوفرة");
+  return fetchAdminOverview(adminKey);
 }
 
 async function callReviewDeposit(adminKey, id, action, adminNote) {
-  await helpersReady;
   const svc = resolveService();
   if (typeof svc?.reviewDeposit === "function") {
     return svc.reviewDeposit(adminKey, id, action, adminNote);
   }
-  if (typeof optionalApi.reviewDeposit === "function") {
-    return optionalApi.reviewDeposit(adminKey, id, action, adminNote);
-  }
-  throw new Error("دالة مراجعة الإيداع غير متوفرة");
+  return reviewDeposit(adminKey, id, action, adminNote);
 }
 
 async function callUpdateWithdrawalStep(adminKey, id, payload) {
-  await helpersReady;
   const svc = resolveService();
   if (typeof svc?.updateWithdrawalStep === "function") {
     return svc.updateWithdrawalStep(adminKey, id, payload);
   }
-  if (typeof optionalApi.updateWithdrawalStep === "function") {
-    return optionalApi.updateWithdrawalStep(adminKey, id, payload);
-  }
-  throw new Error("دالة تحديث مرحلة السحب غير متوفرة");
+  return updateWithdrawalStep(adminKey, id, payload);
 }
 
 async function callFetchPendingAdminChannels(adminId) {
-  await helpersReady;
-  if (typeof optionalApi.fetchPendingAdminChannels === "function") {
-    return optionalApi.fetchPendingAdminChannels(adminId);
-  }
   const svc = resolveService();
   if (typeof svc?.getPendingAdminChannels === "function") {
     return svc.getPendingAdminChannels(adminId);
   }
-  throw new Error("دالة جلب القنوات المعلقة غير متوفرة");
+  return fetchPendingAdminChannels(adminId);
 }
 
 async function callDecidePendingChannel(channelId, adminId, decision) {
-  await helpersReady;
-  if (typeof optionalApi.decidePendingChannel === "function") {
-    return optionalApi.decidePendingChannel(channelId, adminId, decision);
-  }
   const svc = resolveService();
   if (typeof svc?.decideChannel === "function") {
     return svc.decideChannel(channelId, adminId, decision);
   }
-  throw new Error("دالة اتخاذ القرار بشأن القناة غير متوفرة");
+  return decidePendingChannel(channelId, adminId, decision);
 }
 
 function formatMoney(amount) {
-  if (typeof optionalUi.formatUsd === "function") {
-    return optionalUi.formatUsd(amount);
+  if (typeof formatUsd === "function") {
+    return formatUsd(amount);
   }
   const num = Number(amount || 0);
   return `$${Number.isFinite(num) ? num.toFixed(2) : "0.00"}`;
 }
 
 function formatTimestamp(dateVal) {
-  if (typeof optionalUi.formatDate === "function" && dateVal) {
-    return optionalUi.formatDate(dateVal);
-  }
   if (!dateVal) return "";
+  if (typeof formatDate === "function") {
+    return formatDate(dateVal);
+  }
   try {
     return new Date(dateVal).toLocaleString();
   } catch {
@@ -268,6 +345,9 @@ export async function loadAndRenderAdminPending(adminId) {
   if (!listEl || !actorId) return [];
 
   try {
+    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: false });
+    if (!authorized) return [];
+
     const data = await callFetchPendingAdminChannels(actorId);
     const pending = Array.isArray(data?.channels) ? data.channels : [];
     renderPendingChannelsListElement(listEl, pending);
@@ -279,18 +359,26 @@ export async function loadAndRenderAdminPending(adminId) {
 }
 
 export async function loadAdminPanel({ silentMissingKey = false } = {}) {
-  const adminKey = getAdminKey();
-  if (!adminKey) {
-    if (!silentMissingKey) {
-      notify("يرجى إدخال مفتاح الإدارة أولاً", "error");
+  try {
+    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: !silentMissingKey });
+    if (!authorized) return null;
+
+    const adminKey = getAdminKey();
+    if (!adminKey) {
+      if (!silentMissingKey) {
+        notify("يرجى إدخال مفتاح الإدارة أولاً", "error");
+      }
+      return null;
     }
+
+    const data = await callFetchAdminOverview(adminKey);
+    renderAdminDeposits(data?.deposits || []);
+    renderAdminWithdrawals(data?.withdrawals || []);
+    return data;
+  } catch (err) {
+    notify(err?.message || "تعذر تحميل بيانات الإدارة", "error");
     return null;
   }
-
-  const data = await callFetchAdminOverview(adminKey);
-  renderAdminDeposits(data?.deposits || []);
-  renderAdminWithdrawals(data?.withdrawals || []);
-  return data;
 }
 
 function renderAdminDeposits(deposits) {
@@ -379,39 +467,40 @@ function renderAdminWithdrawals(withdrawals) {
 }
 
 export async function renderAdminPanel() {
-  const actorId = resolveActorId();
-  const container = document.getElementById("admin-container");
-  if (!container) {
-    if (actorId) {
-      await loadAndRenderAdminPending(actorId).catch(() => {});
+  try {
+    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+    if (!authorized) return;
+
+    const actorId = resolveActorId();
+    const container = document.getElementById("admin-container");
+    if (!container) {
+      if (actorId) {
+        await loadAndRenderAdminPending(actorId);
+      }
+      return;
     }
-    return;
-  }
 
-  openAdminPanel("pending-channels");
+    openAdminPanel("pending-channels");
 
-  await helpersReady;
-  const svc = resolveService();
+    const svc = resolveService();
+    if (typeof svc?.getPendingAdminChannels !== "function" && typeof fetchPendingAdminChannels !== "function") {
+      container.innerHTML = `
+        <div class="item-card">
+          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
+          <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً.</p>
+        </div>
+      `;
+      return;
+    }
 
-  if (typeof svc?.getPendingAdminChannels !== "function") {
     container.innerHTML = `
       <div class="item-card">
         ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-        <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً.</p>
+        <p class="hint-text">جاري تحميل القنوات المعلقة...</p>
       </div>
     `;
-    return;
-  }
 
-  container.innerHTML = `
-    <div class="item-card">
-      ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-      <p class="hint-text">جاري تحميل القنوات المعلقة...</p>
-    </div>
-  `;
-
-  try {
-    const res = await svc.getPendingAdminChannels(actorId);
+    const res = await callFetchPendingAdminChannels(actorId);
     const pendingList = Array.isArray(res?.channels) ? res.channels : [];
     renderPendingChannelsListElement(document.getElementById("admin-pending-list"), pendingList);
 
@@ -443,11 +532,13 @@ export async function renderAdminPanel() {
       if (btn.dataset.bound) return;
       btn.dataset.bound = "true";
       btn.addEventListener("click", async () => {
-        const id = btn.getAttribute("data-id");
-        const decision = btn.getAttribute("data-decision");
-        if (typeof svc?.decideChannel !== "function") return;
         try {
-          await svc.decideChannel(id, actorId, decision);
+          const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!ok) return;
+
+          const id = btn.getAttribute("data-id");
+          const decision = btn.getAttribute("data-decision");
+          await callDecidePendingChannel(id, actorId, decision);
           notify(
             decision === "approve" ? "تمت الموافقة ونشر إعلان المنصة المجاني" : "تم رفض القناة",
             "success"
@@ -459,12 +550,15 @@ export async function renderAdminPanel() {
       });
     });
   } catch (err) {
-    container.innerHTML = `
-      <div class="item-card">
-        ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-        <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات الإدارة")}</p>
-      </div>
-    `;
+    const container = document.getElementById("admin-container");
+    if (container && serverVerifiedAdmin) {
+      container.innerHTML = `
+        <div class="item-card">
+          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
+          <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات الإدارة")}</p>
+        </div>
+      `;
+    }
     notify(err?.message || "تعذر تحميل بيانات الإدارة", "error");
   }
 }
@@ -483,6 +577,9 @@ function bindPendingChannelsList() {
 
     const decision = approveBtn ? "approve" : "reject";
     try {
+      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+      if (!ok) return;
+
       await callDecidePendingChannel(targetBtn.dataset.id, actorId, decision);
       await loadAndRenderAdminPending(actorId);
       showToast(decision === "approve" ? "تمت الموافقة على القناة" : "تم رفض القناة");
@@ -542,6 +639,9 @@ export function bindAdminEvents(onWalletRefresh) {
     const rejectWdBtn = target.closest(".wd-reject-btn");
 
     if (!approveBtn && !rejectDepBtn && !updateWdBtn && !rejectWdBtn) return;
+
+    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+    if (!authorized) return;
 
     const adminKey = getAdminKey();
     if (!adminKey) {
@@ -610,9 +710,7 @@ export function bindAdminEvents(onWalletRefresh) {
   });
 }
 
-export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
-  bindPendingChannelsList();
-
+export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, options = {}) {
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -620,36 +718,35 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
     !("fetchAdminOverview" in apiServiceOrCtx);
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
-  const isOwner = isContextObj ? Boolean(apiServiceOrCtx.isOwner) : Boolean(isOwnerArg);
-  currentUserId = isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : "";
+  currentUserId =
+    isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : resolveActorId();
 
   currentApiService = apiService || null;
   if (typeof options.onWalletRefresh === "function") {
     currentWalletRefresh = options.onWalletRefresh;
   }
 
-  const adminSection = document.getElementById("section-admin");
-  const adminNavBtn = document.getElementById("nav-admin-btn");
-  const workspace = document.getElementById("admin-dynamic-workspace");
-
-  if (!isOwner) {
-    adminSection?.remove();
-    adminNavBtn?.remove();
-    return { renderAdminPanel, loadAndRenderAdminPending };
-  }
-
-  adminSection?.classList.add("owner-unlocked");
-  adminNavBtn?.classList.add("owner-unlocked");
   hideAllAdminPanels(null);
   activeAdminPanel = null;
 
+  const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
+  if (!isAuthorized) {
+    lockAdminSurface();
+    return { renderAdminPanel, loadAndRenderAdminPending };
+  }
+
+  unlockAdminSurface();
+  bindPendingChannelsList();
   bindAdminEvents(currentWalletRefresh);
 
-  // عند فتح تبويب الإدارة لا يتم تحميل أو إظهار أي شيء تلقائياً
+  const workspace = document.getElementById("admin-dynamic-workspace");
+
   const adminNavTrigger = document.querySelector('[data-target="section-admin"]');
   if (adminNavTrigger && !adminNavTrigger.dataset.bound) {
     adminNavTrigger.dataset.bound = "true";
-    adminNavTrigger.addEventListener("click", () => {
+    adminNavTrigger.addEventListener("click", async () => {
+      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
+      if (!ok) return;
       hideAllAdminPanels(null);
       activeAdminPanel = null;
     });
@@ -659,15 +756,17 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (statsBtn && !statsBtn.dataset.bound) {
     statsBtn.dataset.bound = "true";
     statsBtn.addEventListener("click", async () => {
-      if (!workspace) return;
-      const opened = openAdminPanel("workspace", { toggleIfSame: true });
-      if (!opened) return;
-
-      workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Loading live telemetry...</p>`;
       try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok || !workspace) return;
+
+        const opened = openAdminPanel("workspace", { toggleIfSame: true });
+        if (!opened) return;
+
+        workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Loading live telemetry...</p>`;
         const svc = resolveService();
         if (typeof svc?.getAdminStats !== "function") {
-          throw new Error("Missing getAdminStats");
+          throw new Error("دالة الإحصائيات غير متوفرة");
         }
         const data = await svc.getAdminStats();
         workspace.innerHTML = `
@@ -691,8 +790,11 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
             </div>
           </div>
         `;
-      } catch {
-        workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Stats synchronized with server.</p>`;
+      } catch (err) {
+        if (workspace && serverVerifiedAdmin) {
+          workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
+        }
+        notify(err?.message || "تعذر تحميل الإحصائيات", "error");
       }
     });
   }
@@ -700,51 +802,67 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   const broadcastBtn = document.querySelector('[data-action="admin-broadcast"]');
   if (broadcastBtn && !broadcastBtn.dataset.bound) {
     broadcastBtn.dataset.bound = "true";
-    broadcastBtn.addEventListener("click", () => {
-      if (!workspace) return;
-      const opened = openAdminPanel("workspace", { toggleIfSame: true });
-      if (!opened) return;
+    broadcastBtn.addEventListener("click", async () => {
+      try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok || !workspace) return;
 
-      workspace.innerHTML = `
-        ${renderWorkspaceHeader("إرسال رسالة جماعية")}
-        <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all users..."></textarea>
-        <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
-      `;
+        const opened = openAdminPanel("workspace", { toggleIfSame: true });
+        if (!opened) return;
 
-      document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
-        const msg = document.getElementById("broadcast-msg-input")?.value.trim();
-        if (!msg) return;
-        try {
-          const svc = resolveService();
-          if (typeof svc?.sendAdminBroadcast !== "function") {
-            throw new Error("دالة الإرسال الجماعي غير متوفرة");
+        workspace.innerHTML = `
+          ${renderWorkspaceHeader("إرسال رسالة جماعية")}
+          <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all users..."></textarea>
+          <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
+        `;
+
+        document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
+          try {
+            const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+            if (!allowed) return;
+
+            const msg = document.getElementById("broadcast-msg-input")?.value.trim();
+            if (!msg) return;
+
+            const svc = resolveService();
+            if (typeof svc?.sendAdminBroadcast !== "function") {
+              throw new Error("دالة الإرسال الجماعي غير متوفرة");
+            }
+            await svc.sendAdminBroadcast(msg);
+            notify("Broadcast dispatched!", "success");
+            hideAllAdminPanels(null);
+            activeAdminPanel = null;
+          } catch (err) {
+            notify(err?.message || "Failed to send broadcast", "error");
           }
-          await svc.sendAdminBroadcast(msg);
-          notify("Broadcast dispatched!", "success");
-          hideAllAdminPanels(null);
-          activeAdminPanel = null;
-        } catch (err) {
-          notify(err?.message || "Failed to send broadcast", "error");
-        }
-      });
+        });
+      } catch (err) {
+        notify(err?.message || "تعذر فتح نافذة الرسائل الجماعية", "error");
+      }
     });
   }
 
   const securityBtn = document.querySelector('[data-action="admin-security"]');
   if (securityBtn && !securityBtn.dataset.bound) {
     securityBtn.dataset.bound = "true";
-    securityBtn.addEventListener("click", () => {
-      if (!workspace) return;
-      const opened = openAdminPanel("workspace", { toggleIfSame: true });
-      if (!opened) return;
+    securityBtn.addEventListener("click", async () => {
+      try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok || !workspace) return;
 
-      workspace.innerHTML = `
-        ${renderWorkspaceHeader("سجل الأمان والحماية")}
-        <div style="font-size:0.88rem;color:var(--accent-secondary);">
-          🛡️ Anti-Bot Shield: ACTIVE<br/>
-          🔒 Telegram HMAC Signature Verification: ENFORCED
-        </div>
-      `;
+        const opened = openAdminPanel("workspace", { toggleIfSame: true });
+        if (!opened) return;
+
+        workspace.innerHTML = `
+          ${renderWorkspaceHeader("سجل الأمان والحماية")}
+          <div style="font-size:0.88rem;color:var(--accent-secondary);">
+            🛡️ Anti-Bot Shield: ACTIVE<br/>
+            🔒 Telegram HMAC Signature Verification: ENFORCED
+          </div>
+        `;
+      } catch (err) {
+        notify(err?.message || "تعذر عرض سجل الأمان", "error");
+      }
     });
   }
 
@@ -752,12 +870,19 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (pendingChannelsBtn && !pendingChannelsBtn.dataset.bound) {
     pendingChannelsBtn.dataset.bound = "true";
     pendingChannelsBtn.addEventListener("click", async () => {
-      if (activeAdminPanel === "pending-channels") {
-        hideAllAdminPanels(null);
-        activeAdminPanel = null;
-        return;
+      try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok) return;
+
+        if (activeAdminPanel === "pending-channels") {
+          hideAllAdminPanels(null);
+          activeAdminPanel = null;
+          return;
+        }
+        await renderAdminPanel();
+      } catch (err) {
+        notify(err?.message || "تعذر عرض القنوات المعلقة", "error");
       }
-      await renderAdminPanel();
     });
   }
 
@@ -765,12 +890,14 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (healthBtn && !healthBtn.dataset.bound) {
     healthBtn.dataset.bound = "true";
     healthBtn.addEventListener("click", async () => {
-      if (!workspace) return;
-      const opened = openAdminPanel("workspace", { toggleIfSame: true });
-      if (!opened) return;
-
-      workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>Checking status...</p>`;
       try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok || !workspace) return;
+
+        const opened = openAdminPanel("workspace", { toggleIfSame: true });
+        if (!opened) return;
+
+        workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>Checking status...</p>`;
         const svc = resolveService();
         if (typeof svc?.getAdminHealth !== "function") {
           throw new Error("دالة فحص الحالة غير متوفرة");
@@ -784,7 +911,9 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
           </div>
         `;
       } catch (err) {
-        workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
+        if (workspace && serverVerifiedAdmin) {
+          workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
+        }
         notify(err?.message || "تعذر فحص الحالة", "error");
       }
     });
@@ -794,28 +923,37 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (backupBtn && !backupBtn.dataset.bound) {
     backupBtn.dataset.bound = "true";
     backupBtn.addEventListener("click", async () => {
-      if (!workspace) return;
-      const opened = openAdminPanel("workspace", { toggleIfSame: true });
-      if (!opened) return;
+      try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok || !workspace) return;
 
-      workspace.innerHTML = `
-        ${renderWorkspaceHeader("نسخ احتياطي لقاعدة البيانات")}
-        <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
-        <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
-      `;
+        const opened = openAdminPanel("workspace", { toggleIfSame: true });
+        if (!opened) return;
 
-      document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
-        try {
-          const svc = resolveService();
-          if (typeof svc?.createBackup !== "function") {
-            throw new Error("دالة النسخ الاحتياطي غير متوفرة");
+        workspace.innerHTML = `
+          ${renderWorkspaceHeader("نسخ احتياطي لقاعدة البيانات")}
+          <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
+          <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
+        `;
+
+        document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
+          try {
+            const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+            if (!allowed) return;
+
+            const svc = resolveService();
+            if (typeof svc?.createBackup !== "function") {
+              throw new Error("دالة النسخ الاحتياطي غير متوفرة");
+            }
+            await svc.createBackup(resolveActorId());
+            notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
+          } catch (err) {
+            notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
           }
-          await svc.createBackup(resolveActorId());
-          notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
-        } catch (err) {
-          notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
-        }
-      });
+        });
+      } catch (err) {
+        notify(err?.message || "تعذر فتح أداة النسخ الاحتياطي", "error");
+      }
     });
   }
 
@@ -823,12 +961,19 @@ export function initAdminModule(apiServiceOrCtx, isOwnerArg, options = {}) {
   if (financeBtn && !financeBtn.dataset.bound) {
     financeBtn.dataset.bound = "true";
     financeBtn.addEventListener("click", async () => {
-      const opened = openAdminPanel("finance", { toggleIfSame: true });
-      if (!opened) return;
+      try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok) return;
 
-      const key = getAdminKey();
-      if (key) {
-        await loadAdminPanel({ silentMissingKey: true }).catch(() => {});
+        const opened = openAdminPanel("finance", { toggleIfSame: true });
+        if (!opened) return;
+
+        const key = getAdminKey();
+        if (key) {
+          await loadAdminPanel({ silentMissingKey: true });
+        }
+      } catch (err) {
+        notify(err?.message || "تعذر فتح لوحة المالية", "error");
       }
     });
   }
