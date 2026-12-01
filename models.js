@@ -57,10 +57,12 @@ export const Collections = {
   DRAFTS: "campaign_drafts",
   POST_LOGS: "post_logs",
   TRANSACTIONS: "transactions",
+  DEPOSITS: "deposits",
   WITHDRAWALS: "withdrawals",
   EARNING_HOLDS: "earning_holds",
   NOTIFICATIONS: "notifications",
   SYSTEM_HEALTH: "system_health",
+  SYSTEM_STATE: "system_state",
   BACKUPS: "database_backups",
   TICKETS: "support_tickets",
   AUDIT_LOGS: "security_audit_logs"
@@ -76,8 +78,8 @@ export const CollectionRefs = Object.fromEntries(
 
 // الثوابت والقواعد المعتمدة في النظام والمحفظة
 export const CONFIG = {
-  BOT_USERNAME: "adTelega_bot",
-  BOT_LINK: "https://t.me/adTelega_bot",
+  BOT_USERNAME: (process.env.BOT_USERNAME || "adTelega_bot").trim().replace(/^@/, ""),
+  BOT_LINK: `https://t.me/${(process.env.BOT_USERNAME || "adTelega_bot").trim().replace(/^@/, "")}`,
   MIN_CPM_PRICE: 1.0,
   MAX_CPM_PRICE: 3.0,
   AUTO_APPROVE_SUBSCRIBERS: 1000,
@@ -86,19 +88,27 @@ export const CONFIG = {
   MIN_DEPOSIT: 10.0,
   MIN_WITHDRAWAL: 30.0,
   WITHDRAWAL_FEE: 3.0,
-  CHANNEL_POLL_INTERVAL_MS: 3000
+  CHANNEL_POLL_INTERVAL_MS: 3000,
+  INIT_DATA_MAX_AGE_SECONDS: 86400
 };
 
 export const WALLET_CONSTANTS = {
   DEPOSIT_NETWORK: "USDT - BEP20",
   WITHDRAWAL_NETWORK: "USDT - TRC20",
-  DEPOSIT_ADDRESS: "0xf9278f55585a0e6e35f12299493134056f2f19b0",
+  DEPOSIT_ADDRESS: (
+    process.env.DEPOSIT_WALLET_BEP20 || "0xf9278f55585a0e6e35f12299493134056f2f19b0"
+  ).trim(),
   MIN_DEPOSIT_USD: CONFIG.MIN_DEPOSIT,
   MIN_WITHDRAWAL_USD: CONFIG.MIN_WITHDRAWAL,
   WITHDRAWAL_FEE_USD: CONFIG.WITHDRAWAL_FEE,
   EARNINGS_HOLD_HOURS: 24,
   REFERRAL_COMMISSION_RATE: CONFIG.REFERRAL_COMMISSION_RATE,
   RECENT_TRANSACTIONS_LIMIT: 10
+};
+
+export const USER_ROLES = {
+  USER: "user",
+  ADMIN: "admin"
 };
 
 export const TRANSACTION_TYPES = {
@@ -157,7 +167,8 @@ export const CAMPAIGN_STATUS = {
   SCHEDULED: "scheduled",
   ACTIVE: "active",
   PAUSED: "paused",
-  COMPLETED: "completed"
+  COMPLETED: "completed",
+  ENDED: "ended"
 };
 
 // اللغات الـ 19 المعتمدة
@@ -232,11 +243,14 @@ export function isValidTxid(txid) {
   );
 }
 
-// نموذج بيانات المستخدم الموحّد (الحساب + المحفظة + الإحالات + المفضلة)
+// نموذج بيانات المستخدم الموحّد (مرتبط بـ telegram_user_id ومفصول الصلاحيات)
 export function createUserRecord(uid, data = {}) {
   const nowIso = new Date().toISOString();
-  const safeUid = String(uid ?? "").trim();
+  const safeUid = String(data.telegram_user_id ?? data.telegramId ?? uid ?? "").trim();
   const fullName = [data.firstName, data.lastName].filter(Boolean).join(" ").trim();
+
+  const isAdmin = Boolean(data.isAdmin === true || data.role === USER_ROLES.ADMIN);
+  const role = isAdmin ? USER_ROLES.ADMIN : USER_ROLES.USER;
 
   const balanceUsd = roundMoney(data.balanceUsd ?? data.advertiserBalance ?? 0);
   const availableEarningsUsd = roundMoney(
@@ -248,36 +262,41 @@ export function createUserRecord(uid, data = {}) {
   const referralEarningsUsd = roundMoney(
     data.referralEarningsUsd ?? data.totalReferralEarnings ?? 0
   );
+
+  const rawReferrer = data.referredByPublisherId ?? data.referredBy;
   const referrerRef =
-    typeof (data.referredByPublisherId ?? data.referredBy) === "string" &&
-    (data.referredByPublisherId ?? data.referredBy).trim()
-      ? String(data.referredByPublisherId ?? data.referredBy)
-          .trim()
-          .replace(/^ref_/i, "")
+    typeof rawReferrer === "string" && rawReferrer.trim()
+      ? rawReferrer.trim().replace(/^ref_/i, "")
       : null;
 
   return {
     uid: safeUid,
-    telegramId: data.telegramId ? String(data.telegramId) : safeUid,
-    username: data.username || "",
-    firstName: data.firstName || "",
-    lastName: data.lastName || "",
-    languageCode: data.languageCode || "en",
-    email: data.email || "",
-    name: data.name || fullName || data.firstName || "مستخدم",
-    role: data.role === "admin" ? "admin" : "user",
+    telegram_user_id: safeUid,
+    telegramId: safeUid,
+    username: String(data.username || "").trim(),
+    firstName: String(data.firstName || "").trim(),
+    lastName: String(data.lastName || "").trim(),
+    languageCode: String(data.languageCode || "en").trim(),
+    email: String(data.email || "").trim(),
+    name: String(data.name || fullName || data.firstName || "مستخدم").trim(),
+    role,
+    isAdmin,
     balanceUsd,
+    advertiserBalance: balanceUsd,
     pendingEarningsUsd,
     availableEarningsUsd,
+    publisherBalance: availableEarningsUsd,
     totalSpentUsd: roundMoney(data.totalSpentUsd ?? 0),
     totalEarnedUsd: roundMoney(data.totalEarnedUsd ?? 0),
     referralEarningsUsd,
     referredByPublisherId: referrerRef,
+    referredBy: referrerRef,
     trc20WalletAddress:
       typeof data.trc20WalletAddress === "string" ? data.trc20WalletAddress.trim() : "",
-    referralCode: data.referralCode || safeUid,
-    referredBy: referrerRef,
-    favoriteChannels: Array.isArray(data.favoriteChannels) ? data.favoriteChannels : [],
+    referralCode: String(data.referralCode || safeUid).trim(),
+    favoriteChannels: Array.isArray(data.favoriteChannels)
+      ? data.favoriteChannels.map((id) => String(id))
+      : [],
     createdAt: data.createdAt || nowIso,
     updatedAt: data.updatedAt || nowIso
   };
@@ -288,6 +307,7 @@ export function createUserSchema(telegramUser, referrerId = null) {
   const uid = String(telegramUser?.id ?? "").trim();
   const cleanRef = referrerId ? String(referrerId).trim().replace(/^ref_/i, "") : null;
   return createUserRecord(uid, {
+    telegram_user_id: uid,
     telegramId: uid,
     username: telegramUser?.username || "",
     firstName: telegramUser?.first_name || "User",
@@ -307,22 +327,21 @@ export function createDetectedChannelRecord(input = {}) {
   const ownerId = String(
     input.discoveredByUserId ?? input.ownerId ?? input.ownerTelegramId ?? input.actorUserId ?? ""
   ).trim();
+  const hasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
 
   return {
-    id:
-      input.id ||
-      (chatId ? `${ownerId || "anon"}_${chatId}` : ""),
+    id: input.id || (chatId ? `${ownerId || "anon"}_${chatId}` : ""),
     chatId,
     username: cleanUsername,
     title: String(input.title || cleanUsername || chatId || ""),
-    photoUrl: input.photoUrl || "",
+    photoUrl: String(input.photoUrl || ""),
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     ownerId,
     ownerTelegramId: ownerId,
     discoveredByUserId: ownerId,
-    botHasAdmin: Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true),
-    botIsAdmin: Boolean(input.botIsAdmin ?? input.botHasAdmin ?? true),
-    permissionsVerified: Boolean(input.permissionsVerified ?? input.botHasAdmin ?? true),
+    botHasAdmin: hasAdmin,
+    botIsAdmin: hasAdmin,
+    permissionsVerified: Boolean(input.permissionsVerified ?? hasAdmin),
     discoveryStatus: input.discoveryStatus || CHANNEL_DISCOVERY_STATUS.DETECTED,
     currentStep: Number(input.currentStep || CHANNEL_ONBOARDING_STEPS.CONFIGURE_CHANNEL),
     detectedAt: input.detectedAt ?? now,
@@ -375,10 +394,10 @@ export function createChannelSchema(input = {}) {
   );
 
   return {
-    chatId: String(input.chatId ?? ""),
+    chatId: String(input.chatId ?? "").trim(),
     username: String(input.username || "").replace(/^@/, "").trim(),
-    title: String(input.title || ""),
-    photoUrl: input.photoUrl || "",
+    title: String(input.title || "").trim(),
+    photoUrl: String(input.photoUrl || ""),
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     ownerId,
     ownerTelegramId: ownerId,
@@ -405,10 +424,12 @@ export function createChannelSchema(input = {}) {
 
 // نموذج بيانات الحملة الإعلانية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
 export function createCampaignSchema(input = {}) {
-  const cleanBudget = roundMoney(input.budget ?? input.totalBudget ?? 0);
-  const spentBudget = roundMoney(input.spentBudget ?? input.spentAmount ?? 0);
+  const cleanBudget = roundMoney(input.budgetUsd ?? input.budget ?? input.totalBudget ?? 0);
+  const spentBudget = roundMoney(input.spentUsd ?? input.spentBudget ?? input.spentAmount ?? 0);
   const remainingBudget = roundMoney(
-    input.remainingBudget ?? Math.max(0, cleanBudget - spentBudget)
+    input.remainingBudgetUsd ??
+      input.remainingBudget ??
+      Math.max(0, cleanBudget - spentBudget)
   );
   const openTargeting = Boolean(
     (input.targeting?.openTargeting ?? input.openTargeting) &&
@@ -427,16 +448,22 @@ export function createCampaignSchema(input = {}) {
   return {
     advertiserId,
     advertiserTelegramId: advertiserId,
-    title: String(input.title || ""),
+    title: String(input.title || "").trim(),
     adText,
     postText: adText,
-    mediaUrl: input.mediaUrl || "",
-    mediaType: input.mediaType || "none",
+    content: adText,
+    mediaUrl: String(input.mediaUrl || ""),
+    mediaType: String(input.mediaType || "none"),
     buttonText: String(input.buttonText || "Open"),
     buttonUrl: String(input.buttonUrl || ""),
+    budget: cleanBudget,
+    budgetUsd: cleanBudget,
     totalBudget: cleanBudget,
     remainingBudget,
+    remainingBudgetUsd: remainingBudget,
     spentBudget,
+    spentUsd: spentBudget,
+    spentAmount: spentBudget,
     targeting: {
       minPrice: Number(
         input.targeting?.minPrice ??
@@ -465,9 +492,10 @@ export function createCampaignSchema(input = {}) {
       openTargeting,
       specificChannelIds
     },
-    scheduleType: input.scheduleType || "immediate",
+    scheduleType: String(input.scheduleType || "immediate"),
     scheduledAt: input.scheduledAt ?? input.scheduleAt ?? null,
-    status: input.status || CAMPAIGN_STATUS.ACTIVE,
+    status: String(input.status || CAMPAIGN_STATUS.ACTIVE),
+    totalViews: Number(input.stats?.totalViews ?? input.totalViews ?? 0),
     stats: {
       totalViews: Number(input.stats?.totalViews ?? input.totalViews ?? 0),
       channelsPublished: Number(input.stats?.channelsPublished ?? 0),
@@ -490,16 +518,16 @@ export function createEarningHoldRecord(data = {}) {
   );
 
   return {
-    id: data.id || "",
-    userId: String(data.userId ?? ""),
-    sourceType: data.sourceType || "ad_payout",
-    sourceId: data.sourceId || "",
+    id: String(data.id || ""),
+    userId: String(data.userId ?? "").trim(),
+    sourceType: String(data.sourceType || "ad_payout"),
+    sourceId: String(data.sourceId || ""),
     grossAmountUsd: roundMoney(data.grossAmountUsd),
     commissionPaidUsd: roundMoney(data.commissionPaidUsd ?? 0),
     netAmountUsd: roundMoney(data.netAmountUsd),
     released: Boolean(data.released ?? false),
     earnedAt: safeEarnedAt.toISOString(),
-    releaseAt: releaseAtDate.toISOString(),
+    releaseAt: data.releaseAt || releaseAtDate.toISOString(),
     releasedAt: data.releasedAt || null
   };
 }
@@ -508,12 +536,15 @@ export function createEarningHoldRecord(data = {}) {
 export function createTransactionRecord(data = {}) {
   const nowIso = new Date().toISOString();
   const amountUsd = roundMoney(data.amountUsd ?? data.amount ?? 0);
+  const uid = String(data.userId ?? data.userTelegramId ?? "").trim();
 
   return {
-    id: data.id || "",
-    userId: String(data.userId ?? data.userTelegramId ?? ""),
-    type: data.type || TRANSACTION_TYPES.EARNING,
-    status: data.status || TRANSACTION_STATUS.PENDING,
+    id: String(data.id || ""),
+    userId: uid,
+    userTelegramId: uid,
+    walletType: String(data.walletType || "publisher"),
+    type: String(data.type || TRANSACTION_TYPES.EARNING),
+    status: String(data.status || TRANSACTION_STATUS.PENDING),
     amountUsd,
     feeUsd: roundMoney(data.feeUsd ?? 0),
     netAmountUsd: roundMoney(data.netAmountUsd ?? amountUsd),
@@ -522,7 +553,7 @@ export function createTransactionRecord(data = {}) {
     txid: data.txid || data.referenceId || null,
     campaignId: data.campaignId || null,
     fromUserId: data.fromUserId || null,
-    notes: data.notes || "",
+    notes: String(data.notes || ""),
     createdAt: data.createdAt || nowIso,
     updatedAt: data.updatedAt || nowIso
   };
@@ -533,20 +564,20 @@ export function createWithdrawalRequestRecord(data = {}) {
   const nowIso = new Date().toISOString();
   const amountUsd = roundMoney(data.amountUsd);
   const feeUsd = roundMoney(data.feeUsd ?? WALLET_CONSTANTS.WITHDRAWAL_FEE_USD);
-  const netAmountUsd = roundMoney(Math.max(0, amountUsd - feeUsd));
+  const netAmountUsd = roundMoney(data.netAmountUsd ?? Math.max(0, amountUsd - feeUsd));
   const step = WITHDRAWAL_STEPS.includes(data.step) ? data.step : "submitted";
   const cleanAddress =
     typeof data.trc20Address === "string" ? data.trc20Address.trim() : "";
 
   return {
-    id: data.id || "",
-    userId: String(data.userId ?? ""),
+    id: String(data.id || ""),
+    userId: String(data.userId ?? "").trim(),
     amountUsd,
     feeUsd,
     netAmountUsd,
     network: WALLET_CONSTANTS.WITHDRAWAL_NETWORK,
     trc20Address: cleanAddress,
-    status: data.status || TRANSACTION_STATUS.PENDING,
+    status: String(data.status || TRANSACTION_STATUS.PENDING),
     step,
     stepHistory: Array.isArray(data.stepHistory)
       ? data.stepHistory
@@ -558,10 +589,25 @@ export function createWithdrawalRequestRecord(data = {}) {
           }
         ],
     txHash: data.txHash || null,
-    adminNote: data.adminNote || "",
+    adminNote: String(data.adminNote || ""),
     createdAt: data.createdAt || nowIso,
     updatedAt: data.updatedAt || nowIso
   };
+}
+
+// جلب سجل المستخدم بواسطة telegram_user_id بشكل آمن
+export async function getUserByTelegramId(telegramUserId) {
+  try {
+    const uid = String(telegramUserId ?? "").trim();
+    if (!uid) return null;
+
+    const snap = await db.collection(Collections.USERS).doc(uid).get();
+    if (!snap.exists) return null;
+    return snap.data() || null;
+  } catch (error) {
+    console.error("[Firestore getUserByTelegramId Error]:", error);
+    return null;
+  }
 }
 
 // إنشاء أو تحديث مستخدم تيليجرام في Firestore
@@ -579,16 +625,17 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
     const uid = String(tgUser.id).trim();
     const userRef = db.collection(Collections.USERS).doc(uid);
     const snapshot = await userRef.get();
-    const serverNow = FieldValue.serverTimestamp();
+    const nowIso = new Date().toISOString();
 
     const profileUpdates = {
       uid,
+      telegram_user_id: uid,
       telegramId: uid,
       username: tgUser.username || "",
       firstName: tgUser.first_name || "",
       lastName: tgUser.last_name || "",
       languageCode: tgUser.language_code || "en",
-      updatedAt: serverNow
+      updatedAt: nowIso
     };
 
     if (tgUser.first_name || tgUser.last_name) {
@@ -601,37 +648,40 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
     if (!snapshot.exists) {
       const baseRecord = createUserRecord(uid, {
         ...extraData,
+        telegram_user_id: uid,
         telegramId: uid,
         username: tgUser.username || "",
         firstName: tgUser.first_name || "",
         lastName: tgUser.last_name || "",
-        languageCode: tgUser.language_code || "en"
+        languageCode: tgUser.language_code || "en",
+        createdAt: nowIso,
+        updatedAt: nowIso
       });
 
-      await userRef.set({
-        ...baseRecord,
-        createdAt: serverNow,
-        updatedAt: serverNow
-      });
-
+      await userRef.set(baseRecord);
       return baseRecord;
     }
 
     await userRef.update(profileUpdates);
     const updatedSnap = await userRef.get();
-    return updatedSnap.data() || { uid, ...profileUpdates };
+    return updatedSnap.data() || { ...snapshot.data(), ...profileUpdates };
   } catch (error) {
     console.error("[Firestore upsertTelegramUser Error]:", error);
     throw error;
   }
 }
 
-// تسجيل الأحداث الأمنية في Firestore
+// تسجيل الأحداث الأمنية والإدارية في Firestore
 export async function logSecurityEvent(eventType, details = {}) {
   try {
+    const actorId = details?.userId ?? details?.adminId ?? details?.telegram_user_id ?? null;
     await db.collection(Collections.AUDIT_LOGS).add({
-      eventType: String(eventType || "unknown_event"),
+      eventType: String(eventType || "UNKNOWN_EVENT"),
+      actorTelegramId: actorId ? String(actorId).trim() : null,
+      ip: details?.ip ? String(details.ip) : null,
+      path: details?.path ? String(details.path) : null,
       details: details ?? {},
+      createdAt: new Date().toISOString(),
       timestamp: FieldValue.serverTimestamp()
     });
   } catch (error) {
