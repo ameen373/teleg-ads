@@ -148,6 +148,7 @@ export const CHANNEL_STATUS = {
   PENDING_ADMIN: "pending_admin",
   APPROVED: "approved",
   REJECTED: "rejected",
+  PERMISSION_LOST: "permission_lost",
   BOT_REMOVED: "bot_removed"
 };
 
@@ -250,7 +251,9 @@ export function createUserRecord(uid, data = {}) {
   const referrerRef =
     typeof (data.referredByPublisherId ?? data.referredBy) === "string" &&
     (data.referredByPublisherId ?? data.referredBy).trim()
-      ? String(data.referredByPublisherId ?? data.referredBy).trim()
+      ? String(data.referredByPublisherId ?? data.referredBy)
+          .trim()
+          .replace(/^ref_/i, "")
       : null;
 
   return {
@@ -283,7 +286,7 @@ export function createUserRecord(uid, data = {}) {
 // دالة متوافقة مع الاستدعاء القديم createUserSchema(telegramUser, referrerId)
 export function createUserSchema(telegramUser, referrerId = null) {
   const uid = String(telegramUser?.id ?? "").trim();
-  const cleanRef = referrerId ? String(referrerId).trim() : null;
+  const cleanRef = referrerId ? String(referrerId).trim().replace(/^ref_/i, "") : null;
   return createUserRecord(uid, {
     telegramId: uid,
     username: telegramUser?.username || "",
@@ -301,18 +304,24 @@ export function createDetectedChannelRecord(input = {}) {
   const subscribers = Number(input.subscribers ?? input.memberCount ?? 0);
   const chatId = String(input.chatId ?? input.chat_id ?? "").trim();
   const cleanUsername = String(input.username || "").replace(/^@/, "").trim();
+  const ownerId = String(
+    input.discoveredByUserId ?? input.ownerId ?? input.ownerTelegramId ?? input.actorUserId ?? ""
+  ).trim();
 
   return {
-    id: input.id || (chatId ? `${String(input.discoveredByUserId || input.ownerId || "anon")}_${chatId}` : ""),
+    id:
+      input.id ||
+      (chatId ? `${ownerId || "anon"}_${chatId}` : ""),
     chatId,
     username: cleanUsername,
     title: String(input.title || cleanUsername || chatId || ""),
     photoUrl: input.photoUrl || "",
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
-    discoveredByUserId: String(
-      input.discoveredByUserId ?? input.ownerId ?? input.actorUserId ?? ""
-    ).trim(),
+    ownerId,
+    ownerTelegramId: ownerId,
+    discoveredByUserId: ownerId,
     botHasAdmin: Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true),
+    botIsAdmin: Boolean(input.botIsAdmin ?? input.botHasAdmin ?? true),
     permissionsVerified: Boolean(input.permissionsVerified ?? input.botHasAdmin ?? true),
     discoveryStatus: input.discoveryStatus || CHANNEL_DISCOVERY_STATUS.DETECTED,
     currentStep: Number(input.currentStep || CHANNEL_ONBOARDING_STEPS.CONFIGURE_CHANNEL),
@@ -339,23 +348,25 @@ export function createChannelSchema(input = {}) {
 
   const matchedLanguage =
     SUPPORTED_LANGUAGES.find(
-      (l) => l.name === input.language || l.code === input.language
-    )?.name ||
+      (l) =>
+        l.code === input.language ||
+        l.name.toLowerCase() === String(input.language || "").toLowerCase()
+    )?.code ||
     (typeof input.language === "string" && input.language.trim()
       ? input.language.trim()
-      : "Arabic");
+      : "ar");
 
   const matchedCategory =
     CHANNEL_CATEGORIES.find(
       (c) =>
-        c.name === input.category ||
         c.id === input.category ||
+        c.name === input.category ||
         c.ar === input.category ||
         c.en === input.category
-    )?.name ||
+    )?.id ||
     (typeof input.category === "string" && input.category.trim()
       ? input.category.trim()
-      : "أخرى");
+      : "other");
 
   const botHasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
   const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
@@ -370,6 +381,7 @@ export function createChannelSchema(input = {}) {
     photoUrl: input.photoUrl || "",
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     ownerId,
+    ownerTelegramId: ownerId,
     cpmPrice,
     language: matchedLanguage,
     category: matchedCategory,
@@ -378,9 +390,11 @@ export function createChannelSchema(input = {}) {
       (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN),
     onboardingStep,
     botHasAdmin,
+    botIsAdmin: botHasAdmin,
     permissionsVerified: Boolean(input.permissionsVerified ?? botHasAdmin),
     discoveredViaEvent: Boolean(input.discoveredViaEvent ?? false),
     promoPostSent,
+    welcomePostSent: promoPostSent,
     promoMessageId: input.promoMessageId ?? null,
     totalViewsDelivered: Number(input.totalViewsDelivered || 0),
     totalEarned: roundMoney(input.totalEarned ?? 0),
@@ -403,17 +417,19 @@ export function createCampaignSchema(input = {}) {
   const advertiserId = String(
     input.advertiserId ?? input.advertiserTelegramId ?? ""
   ).trim();
-  const adText = String(input.adText ?? input.postText ?? "");
+  const adText = String(input.adText ?? input.postText ?? input.content ?? "");
   const specificChannelIds = Array.isArray(input.targeting?.specificChannelIds)
     ? input.targeting.specificChannelIds
     : Array.isArray(input.selectedChannelIds)
-    ? input.selectedChannelIds
-    : [];
+      ? input.selectedChannelIds
+      : [];
 
   return {
     advertiserId,
+    advertiserTelegramId: advertiserId,
     title: String(input.title || ""),
     adText,
+    postText: adText,
     mediaUrl: input.mediaUrl || "",
     mediaType: input.mediaType || "none",
     buttonText: String(input.buttonText || "Open"),
@@ -434,14 +450,18 @@ export function createCampaignSchema(input = {}) {
       ),
       languages: Array.isArray(input.targeting?.languages)
         ? input.targeting.languages
-        : input.targetLanguage && input.targetLanguage !== "ALL"
-        ? [input.targetLanguage]
-        : [],
+        : input.targetLanguage &&
+            input.targetLanguage !== "ALL" &&
+            input.targetLanguage !== "all"
+          ? [input.targetLanguage]
+          : [],
       categories: Array.isArray(input.targeting?.categories)
         ? input.targeting.categories
-        : input.targetCategory && input.targetCategory !== "ALL"
-        ? [input.targetCategory]
-        : [],
+        : input.targetCategory &&
+            input.targetCategory !== "ALL" &&
+            input.targetCategory !== "all"
+          ? [input.targetCategory]
+          : [],
       openTargeting,
       specificChannelIds
     },
