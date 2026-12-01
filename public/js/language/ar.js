@@ -14,6 +14,7 @@ export const ar = {
   emptyHistory: "لا توجد سجلات لعرضها.",
   noDepositsHistory: "لا توجد سجلات إيداع حتى الآن.",
   noWithdrawalsHistory: "لا توجد سجلات سحب حتى الآن.",
+  soon: "قريباً",
 
   // الأزرار العامة والروابط
   btn_language: "تغيير اللغة",
@@ -55,8 +56,15 @@ export const ar = {
   btnPrev: "السابق",
   btn_share_ref_link: "مشاركة رابط الإحالة",
   copyAddress: "نسخ العنوان",
-  saveAddressBtn: "حفظ / تعديل العنوان",
   copied: "تم النسخ",
+  saveAddressBtn: "حفظ / تعديل العنوان",
+  submitDeposit: "إرسال طلب الإيداع للمراجعة",
+  btnDeposit: "تأكيد الإيداع",
+  submitWithdraw: "تأكيد طلب السحب",
+  btnWithdraw: "طلب سحب",
+  loadAdminBtn: "تحميل طلبات المراجعة",
+  btn_send_support: "إرسال للدعم الفني",
+  btn_open_bot_support: "المراسلة عبر البوت",
   lang_not_ready: "سيتم تفعيل هذه اللغة قريباً. تم ضبط الإنجليزية افتراضياً.",
 
   // التنقل والقوائم
@@ -164,8 +172,6 @@ export const ar = {
   placeholder_ad_text: "نص الرسالة الإعلانية...",
   placeholder_budget: "الميزانية (USDT)",
   placeholder_support_msg: "اكتب رسالتك لفريق الدعم هنا...",
-  btn_send_support: "إرسال للدعم الفني",
-  btn_open_bot_support: "المراسلة عبر البوت",
   support_sent: "تم إرسال رسالتك إلى فريق الدعم بنجاح!",
   empty_channels: "لم تقم بإضافة أي قنوات بعد.",
   empty_campaigns: "لا توجد حملات ترويجية نشطة حالياً.",
@@ -241,8 +247,6 @@ export const ar = {
   minDepositNote: "الحد الأدنى للإيداع: $10.00 عبر شبكة USDT - BEP20 فقط.",
   depositAmountLabel: "المبلغ (USD) - الحد الأدنى $10.00",
   txidLabel: "رقم المعاملة (TXID)",
-  submitDeposit: "إرسال طلب الإيداع للمراجعة",
-  btnDeposit: "تأكيد الإيداع",
 
   // السحب (USDT - TRC20)
   withdrawTitle: "سحب الأرباح عبر USDT - TRC20",
@@ -253,8 +257,6 @@ export const ar = {
   withdrawAmountLabel: "مبلغ السحب (USD) - الحد الأدنى $30.00",
   withdrawalFeeLabel: "رسوم السحب:",
   netReceiveLabel: "الصافي المستلم:",
-  submitWithdraw: "تأكيد طلب السحب",
-  btnWithdraw: "طلب سحب",
   withdrawalTrackerTitle: "تتبع دورة طلب السحب خطوة بخطوة",
 
   // السجلات وأعمدة الجداول
@@ -269,6 +271,8 @@ export const ar = {
   colDate: "التاريخ",
   colNet: "الصافي",
   colAddress: "العنوان",
+  colFriendUid: "معرف الصديق",
+  colFriendEarned: "إجمالي أرباح الصديق",
 
   // الإحالة
   referralTitle: "قسم الإحالة",
@@ -279,8 +283,6 @@ export const ar = {
   referredFriendsCount: "عدد الأصدقاء المحالين",
   totalReferralCommission: "إجمالي عمولات الإحالة (10%)",
   referredUsersTitle: "الأصدقاء المحالون",
-  colFriendUid: "معرف الصديق",
-  colFriendEarned: "إجمالي أرباح الصديق",
 
   // لوحة الإدارة (العرض عند الطلب فقط)
   adminTitle: "لوحة الإدارة",
@@ -288,7 +290,6 @@ export const ar = {
   adminPendingTitle: "قنوات بانتظار الموافقة أو الرفض (أقل من 1000 مشترك)",
   adminNoPendingChannels: "لا توجد قنوات بانتظار الموافقة حالياً.",
   adminLoadingSection: "جاري تحميل بيانات القسم المطلوب...",
-  loadAdminBtn: "تحميل طلبات المراجعة",
   adminDepositsTitle: "طلبات الإيداع بانتظار المراجعة",
   adminWithdrawalsTitle: "طلبات السحب ومتابعة مراحلها",
   admin_live_stats: "إحصائيات المنصة المباشرة",
