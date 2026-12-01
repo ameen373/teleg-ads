@@ -1,17 +1,15 @@
 {
   "version": 2,
-  "rewrites": [
+  "builds": [
     {
-      "source": "/api/(.*)",
-      "destination": "/server.js"
-    },
+      "src": "server.js",
+      "use": "@vercel/node"
+    }
+  ],
+  "routes": [
     {
-      "source": "/webhook/(.*)",
-      "destination": "/server.js"
-    },
-    {
-      "source": "/((?!api/|webhook/|css/|js/|.*\\..*).*)",
-      "destination": "/public/index.html"
+      "src": "/(.*)",
+      "dest": "/server.js"
     }
   ]
 }
