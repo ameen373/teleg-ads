@@ -39,6 +39,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 
 app.set("etag", false);
+app.set("trust proxy", 1);
 
 app.use(
   helmet({
@@ -48,7 +49,7 @@ app.use(
 app.use(cors());
 app.use(express.json({ limit: "25mb" }));
 
-// منع التخزين المؤقت نهائياً لجميع مسارات API
+// منع التخزين المؤقت نهائياً لجميع مسارات API لمنع تسرب حالة المالك عبر Vercel Edge Cache
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.setHeader("Pragma", "no-cache");
@@ -121,7 +122,8 @@ const config = {
     process.env.REFERRAL_COMMISSION_RATE,
     WALLET_CONSTANTS.REFERRAL_COMMISSION_RATE
   ),
-  adminApiKey: (process.env.ADMIN_API_KEY || "").trim()
+  adminApiKey: (process.env.ADMIN_API_KEY || "").trim(),
+  webhookSecret: (process.env.TELEGRAM_WEBHOOK_SECRET || "").trim()
 };
 
 const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
@@ -129,6 +131,7 @@ const BOT_USERNAME = (process.env.BOT_USERNAME || CONFIG.BOT_USERNAME || "adTele
   .trim()
   .replace(/^@/, "");
 
+// عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام
 const OWNER_ID = sanitizeEnvId(
   process.env.OWNER_TELEGRAM_ID || process.env.ADMIN_TELEGRAM_ID || ""
 );
@@ -140,14 +143,34 @@ const EXTRA_ADMIN_IDS = (process.env.ADMIN_TELEGRAM_IDS || "")
 
 const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
 
-const bot = BOT_TOKEN && TelegramBot ? new TelegramBot(BOT_TOKEN, { polling: false }) : null;
+// تحديد وضع التشغيل: Webhook على Vercel أو عند وجود WEBHOOK_URL، وإلا Polling محلياً
+const PUBLIC_BASE_URL = (
+  process.env.WEBHOOK_URL ||
+  process.env.APP_URL ||
+  (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "")
+)
+  .trim()
+  .replace(/\/+$/, "");
+
+const USE_POLLING = Boolean(BOT_TOKEN && TelegramBot && !process.env.VERCEL && !PUBLIC_BASE_URL);
+
+const bot =
+  BOT_TOKEN && TelegramBot
+    ? new TelegramBot(BOT_TOKEN, {
+        polling: USE_POLLING
+          ? {
+              autoStart: true,
+              params: {
+                allowed_updates: ["message", "my_chat_member", "inline_query", "callback_query"]
+              }
+            }
+          : false
+      })
+    : null;
 
 const collections = {
   users: CollectionRefs?.USERS || db.collection(Collections.USERS || "users"),
   channels: CollectionRefs?.CHANNELS || db.collection(Collections.CHANNELS || "channels"),
-  detectedChannels:
-    CollectionRefs?.DETECTED_CHANNELS ||
-    db.collection(Collections.DETECTED_CHANNELS || "detected_channels"),
   campaigns: CollectionRefs?.CAMPAIGNS || db.collection(Collections.CAMPAIGNS || "campaigns"),
   drafts: CollectionRefs?.DRAFTS || db.collection(Collections.DRAFTS || "campaign_drafts"),
   postLogs: CollectionRefs?.POST_LOGS || db.collection(Collections.POST_LOGS || "post_logs"),
@@ -211,7 +234,19 @@ function escapeHtmlText(value) {
     .replace(/>/g, "&gt;");
 }
 
+function hasBotPublishPermission(member) {
+  if (!member || !member.status) return false;
+  if (member.status === "creator") return true;
+  if (member.status === "administrator") {
+    // في القنوات يكون can_post_messages محدداً؛ إذا كان غير معرف نعتبره متاحاً ما لم يكن false صراحة
+    return member.can_post_messages !== false;
+  }
+  return false;
+}
+
 // ==================== استدعاء Telegram Bot API مباشرة ====================
+
+let cachedBotInfo = null;
 
 async function telegramApi(method, body = {}) {
   if (!BOT_TOKEN) {
@@ -229,61 +264,35 @@ async function telegramApi(method, body = {}) {
   return data.result;
 }
 
-// ضمان ضبط Webhook مع تفعيل my_chat_member في allowed_updates
-let webhookCheckedInMemory = false;
+async function getBotSelf() {
+  if (cachedBotInfo?.id) return cachedBotInfo;
+  cachedBotInfo = await telegramApi("getMe");
+  return cachedBotInfo;
+}
 
-async function ensureTelegramWebhookConfigured(baseUrl = "") {
-  if (!BOT_TOKEN) {
-    return { ok: false, reason: "BOT_TOKEN_MISSING" };
+async function ensureTelegramWebhookConfigured(baseUrl = PUBLIC_BASE_URL) {
+  if (!BOT_TOKEN || !baseUrl || USE_POLLING) return null;
+  const webhookEndpoint = `${baseUrl}/api/bot/webhook`;
+  try {
+    const info = await telegramApi("getWebhookInfo");
+    const allowedUpdates = ["message", "my_chat_member", "inline_query", "callback_query"];
+    const needsUpdate =
+      info.url !== webhookEndpoint ||
+      !Array.isArray(info.allowed_updates) ||
+      !info.allowed_updates.includes("my_chat_member");
+
+    if (needsUpdate) {
+      await telegramApi("setWebhook", {
+        url: webhookEndpoint,
+        allowed_updates: allowedUpdates,
+        ...(config.webhookSecret ? { secret_token: config.webhookSecret } : {})
+      });
+    }
+    return { ok: true, url: webhookEndpoint, allowed_updates: allowedUpdates };
+  } catch (err) {
+    console.error("[Webhook Setup Error]:", err.message);
+    return { ok: false, error: err.message };
   }
-
-  const resolvedOrigin =
-    baseUrl ||
-    (process.env.APP_URL ? process.env.APP_URL.trim().replace(/\/+$/, "") : "") ||
-    (process.env.VERCEL_PROJECT_PRODUCTION_URL
-      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
-      : "") ||
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL.trim()}` : "");
-
-  if (!resolvedOrigin) {
-    return { ok: false, reason: "NO_PUBLIC_URL" };
-  }
-
-  const webhookUrl = `${resolvedOrigin}/api/bot/webhook`;
-  const allowedUpdates = [
-    "message",
-    "edited_message",
-    "channel_post",
-    "callback_query",
-    "inline_query",
-    "my_chat_member",
-    "chat_member"
-  ];
-
-  const currentInfo = await telegramApi("getWebhookInfo").catch(() => null);
-  const currentAllowed = Array.isArray(currentInfo?.allowed_updates)
-    ? currentInfo.allowed_updates
-    : [];
-
-  const needsUpdate =
-    currentInfo?.url !== webhookUrl || !currentAllowed.includes("my_chat_member");
-
-  if (needsUpdate) {
-    await telegramApi("setWebhook", {
-      url: webhookUrl,
-      allowed_updates: allowedUpdates,
-      drop_pending_updates: false
-    });
-  }
-
-  const updatedInfo = await telegramApi("getWebhookInfo").catch(() => currentInfo);
-  webhookCheckedInMemory = true;
-  return {
-    ok: true,
-    webhookUrl,
-    updated: needsUpdate,
-    info: updatedInfo
-  };
 }
 
 // ==================== التحقق الأمني من جلسة تيليجرام وصلاحيات المالك ====================
@@ -391,6 +400,7 @@ async function ensureUserDoc(uid, extra = {}) {
     if (extra.username && !existing.username) updates.username = extra.username;
     if (extra.firstName && !existing.firstName) updates.firstName = extra.firstName;
 
+    // ضمان عدم بقاء أي مستخدم عادي بدور admin إذا لم يكن في ADMIN_IDS
     const targetRole = shouldBeAdmin ? "admin" : "user";
     if (existing.role !== targetRole) {
       updates.role = targetRole;
@@ -483,7 +493,7 @@ async function releaseMatureEarningsForUser(uid) {
 
 async function sendSystemNotification(userId, title, message, type = "info") {
   if (!userId) return;
-  const targetStr = String(userId);
+  const targetStr = String(userId).trim();
   const notifRef = collections.notifications.doc();
   await notifRef.set({
     id: notifRef.id,
@@ -496,19 +506,13 @@ async function sendSystemNotification(userId, title, message, type = "info") {
     createdAt: Date.now()
   });
 
-  if (BOT_TOKEN && targetStr !== "ADMIN" && /^\d+$/.test(targetStr)) {
+  if (BOT_TOKEN && targetStr !== "ADMIN" && /^-?\d+$/.test(targetStr)) {
     try {
-      if (bot) {
-        await bot.sendMessage(targetStr, `🔔 *${title}*\n\n${message}`, {
-          parse_mode: "Markdown"
-        });
-      } else {
-        await telegramApi("sendMessage", {
-          chat_id: targetStr,
-          text: `🔔 *${title}*\n\n${message}`,
-          parse_mode: "Markdown"
-        });
-      }
+      await telegramApi("sendMessage", {
+        chat_id: targetStr,
+        text: `🔔 <b>${escapeHtmlText(title)}</b>\n\n${escapeHtmlText(message)}`,
+        parse_mode: "HTML"
+      });
     } catch {
       // تجاهل إذا لم يبدأ المستخدم محادثة خاصة مع البوت بعد
     }
@@ -604,6 +608,36 @@ function formatAdvertiserPost(campaign, publisherId) {
 
 // ==================== منطق البوت الذكي ومزامنة القنوات ====================
 
+async function findChannelDocByChatId(chatId) {
+  const channelDocId = String(chatId).trim();
+  const directRef = collections.channels.doc(channelDocId);
+  const directSnap = await directRef.get();
+  if (directSnap.exists) {
+    return directSnap;
+  }
+
+  const strQuery = await collections.channels
+    .where("chatId", "==", channelDocId)
+    .limit(1)
+    .get();
+  if (!strQuery.empty) {
+    return strQuery.docs[0];
+  }
+
+  const numChatId = Number(channelDocId);
+  if (Number.isFinite(numChatId)) {
+    const numQuery = await collections.channels
+      .where("chatId", "==", numChatId)
+      .limit(1)
+      .get();
+    if (!numQuery.empty) {
+      return numQuery.docs[0];
+    }
+  }
+
+  return null;
+}
+
 async function publishPlatformFreePromo(channelRef, channelData) {
   const alreadySent = Boolean(channelData.promoPostSent || channelData.welcomePostSent);
   const hasAdmin = Boolean(channelData.botHasAdmin ?? channelData.botIsAdmin);
@@ -613,7 +647,7 @@ async function publishPlatformFreePromo(channelRef, channelData) {
     const ownerId = channelData.ownerId || channelData.ownerTelegramId || "";
     const channelLang = channelData.language || "ar";
     const sentMsg = await telegramApi("sendMessage", {
-      chat_id: channelData.chatId,
+      chat_id: String(channelData.chatId),
       text: buildPlatformPromoText(ownerId, channelLang),
       parse_mode: "HTML",
       disable_web_page_preview: false,
@@ -633,29 +667,28 @@ async function publishPlatformFreePromo(channelRef, channelData) {
 }
 
 async function syncChannelFromTelegram(channelDocId, channelData) {
-  const chat = await telegramApi("getChat", { chat_id: channelData.chatId });
+  const targetChatId = String(channelData.chatId || channelDocId).trim();
+  const chat = await telegramApi("getChat", { chat_id: targetChatId });
 
-  if (chat.type !== "channel") {
+  if (chat.type !== "channel" || !chat.username) {
     await collections.channels.doc(channelDocId).update({
       status: "rejected",
       botHasAdmin: false,
       botIsAdmin: false,
-      rejectionReason: "not_a_channel",
+      rejectionReason: "private_or_non_public_channel",
       updatedAt: Date.now()
     });
-    return { valid: false, reason: "not_a_channel" };
+    return { valid: false, reason: "private_or_non_public_channel" };
   }
 
-  const count = await telegramApi("getChatMemberCount", { chat_id: channelData.chatId });
-  const me = await telegramApi("getMe");
+  const count = await telegramApi("getChatMemberCount", { chat_id: targetChatId });
+  const me = await getBotSelf();
   const member = await telegramApi("getChatMember", {
-    chat_id: channelData.chatId,
+    chat_id: targetChatId,
     user_id: me.id
   });
 
-  const isAdmin =
-    (member.status === "administrator" && Boolean(member.can_post_messages ?? true)) ||
-    member.status === "creator";
+  const isAdmin = hasBotPublishPermission(member);
 
   let photoUrl = channelData.photoUrl || "";
   if (chat.photo && chat.photo.big_file_id) {
@@ -665,7 +698,7 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
         photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
       }
     } catch {
-      // الإبقاء على الصورة السابقة
+      // الإبقاء على الصورة السابقة عند تعذر جلبها
     }
   }
 
@@ -682,8 +715,9 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
   }
 
   const updatedFields = {
+    chatId: String(chat.id),
     title: chat.title || channelData.title,
-    username: chat.username || channelData.username || "",
+    username: chat.username,
     photoUrl,
     subscribers,
     botHasAdmin: isAdmin,
@@ -713,36 +747,41 @@ export async function handleBotMyChatMemberUpdate(update) {
 
   const chat = update.chat;
   const actor = update.from;
-  const newStatus = update.new_chat_member?.status;
+  const newMember = update.new_chat_member || {};
+  const newStatus = newMember.status;
 
   if (chat.type !== "channel") return;
 
   const channelDocId = String(chat.id);
-  const channelRef = collections.channels.doc(channelDocId);
-  let existingSnap = await channelRef.get();
-
-  if (!existingSnap.exists) {
-    const querySnap = await collections.channels
-      .where("chatId", "==", channelDocId)
-      .limit(1)
-      .get();
-    if (!querySnap.empty) {
-      existingSnap = querySnap.docs[0];
-    }
-  }
+  const existingSnap = await findChannelDocByChatId(channelDocId);
 
   const isAdminNow = newStatus === "administrator" || newStatus === "creator";
-  const canPostMessages =
-    newStatus === "creator" || Boolean(update.new_chat_member?.can_post_messages ?? true);
+  const canPostMessages = hasBotPublishPermission(newMember);
+
+  // رفض القنوات الخاصة التي لا تملك معرفاً عاماً (@username)
+  if (!chat.username) {
+    if (isAdminNow && actor?.id) {
+      await sendSystemNotification(
+        String(actor.id),
+        "تم رفض القناة الخاصة",
+        `❌ يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في @${BOT_USERNAME}. يرجى جعل القناة عامة ثم إعادة المحاولة.`,
+        "warning"
+      );
+      try {
+        await telegramApi("leaveChat", { chat_id: channelDocId });
+      } catch {}
+    }
+    return;
+  }
 
   let chatInfo = chat;
-  let subscribersCount = existingSnap.exists ? existingSnap.data().subscribers || 0 : 0;
+  let subscribersCount = existingSnap ? existingSnap.data().subscribers || 0 : 0;
   try {
-    chatInfo = await telegramApi("getChat", { chat_id: chat.id });
-    subscribersCount = Number(await telegramApi("getChatMemberCount", { chat_id: chat.id }));
+    chatInfo = await telegramApi("getChat", { chat_id: channelDocId });
+    subscribersCount = Number(await telegramApi("getChatMemberCount", { chat_id: channelDocId }));
   } catch {}
 
-  let photoUrl = existingSnap.exists ? existingSnap.data().photoUrl || "" : "";
+  let photoUrl = existingSnap ? existingSnap.data().photoUrl || "" : "";
   if (chatInfo.photo?.big_file_id) {
     try {
       const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
@@ -752,89 +791,75 @@ export async function handleBotMyChatMemberUpdate(update) {
     } catch {}
   }
 
-  const resolvedUsername = chatInfo.username || chat.username || "";
-  const resolvedTitle = chatInfo.title || chat.title || resolvedUsername || channelDocId;
-
-  if (!existingSnap.exists) {
+  // حالة إضافة البوت لأول مرة إلى القناة
+  if (!existingSnap) {
     if (!isAdminNow) return;
 
-    const ownerId = actor?.id ? String(actor.id).trim() : "";
+    const ownerId = actor?.id ? String(actor.id) : "";
     if (ownerId) {
       await ensureUserDoc(ownerId, {
         telegramId: ownerId,
         username: actor.username || "",
         firstName: actor.first_name || "",
         lastName: actor.last_name || "",
-        languageCode: actor.language_code || "en"
+        languageCode: actor.language_code || "ar"
       });
     }
 
     const newChannel = createChannelSchema({
       chatId: channelDocId,
-      username: resolvedUsername,
-      title: resolvedTitle,
+      username: chat.username,
+      title: chatInfo.title || chat.title,
       photoUrl,
       subscribers: subscribersCount,
       ownerId,
       ownerTelegramId: ownerId,
       cpmPrice: CONFIG.MIN_CPM_PRICE,
       language: "ar",
-      category: "other",
-      discoveredViaEvent: true
+      category: "other"
     });
 
+    newChannel.chatId = channelDocId;
     newChannel.botHasAdmin = isAdminNow && canPostMessages;
     newChannel.botIsAdmin = newChannel.botHasAdmin;
     newChannel.status = newChannel.botHasAdmin ? "awaiting_setup" : "permission_lost";
-    await channelRef.set(newChannel);
+
+    await collections.channels.doc(channelDocId).set(newChannel);
 
     if (ownerId) {
-      await collections.detectedChannels
-        .doc(`${ownerId}_${channelDocId}`)
-        .set(
-          {
-            id: `${ownerId}_${channelDocId}`,
-            channelDocId,
-            chatId: channelDocId,
-            username: resolvedUsername,
-            title: resolvedTitle,
-            photoUrl,
-            subscribers: subscribersCount,
-            discoveredByUserId: ownerId,
-            botHasAdmin: newChannel.botHasAdmin,
-            discoveryStatus: "detected",
-            detectedAt: Date.now(),
-            updatedAt: Date.now()
-          },
-          { merge: true }
+      if (newChannel.botHasAdmin) {
+        await sendSystemNotification(
+          ownerId,
+          "تم التعرف على إضافتك للبوت",
+          `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
+          "channel_detected"
         );
-
-      await sendSystemNotification(
-        ownerId,
-        "تم التعرف على إضافتك للبوت",
-        `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${resolvedTitle}". افتح قسم "قنواتي" لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
-        "channel_detected"
-      );
+      } else {
+        await sendSystemNotification(
+          ownerId,
+          "صلاحية النشر مطلوبة",
+          `تمت إضافة البوت @${BOT_USERNAME} إلى القناة "${newChannel.title}" ولكن بدون صلاحية نشر الرسائل (Post Messages). يرجى تفعيل الصلاحية من إعدادات مشرفي القناة.`,
+          "permission_warning"
+        );
+      }
     }
     return;
   }
 
+  // حالة تحديث صلاحيات البوت في قناة مسجلة مسبقاً
   const prev = existingSnap.data();
   const targetRef = existingSnap.ref;
-  const ownerId = actor?.id
-    ? String(actor.id).trim()
-    : String(prev.ownerId || prev.ownerTelegramId || "").trim();
-
+  const ownerId = actor?.id ? String(actor.id) : prev.ownerId || prev.ownerTelegramId || "";
   const updates = {
+    chatId: channelDocId,
     ownerId,
     ownerTelegramId: ownerId,
-    title: resolvedTitle || prev.title,
-    username: resolvedUsername || prev.username || "",
+    title: chatInfo.title || prev.title,
+    username: chat.username,
     photoUrl: photoUrl || prev.photoUrl,
     subscribers: subscribersCount,
     botHasAdmin: isAdminNow && canPostMessages,
     botIsAdmin: isAdminNow && canPostMessages,
-    discoveredViaEvent: true,
     updatedAt: Date.now()
   };
 
@@ -859,6 +884,157 @@ export async function handleBotMyChatMemberUpdate(update) {
   } else {
     await targetRef.update(updates);
   }
+}
+
+// ==================== المعالج الموحد لتحديثات البوت (Webhook + Polling) ====================
+
+async function processTelegramUpdate(update) {
+  if (!update || typeof update !== "object") return;
+
+  if (update.my_chat_member) {
+    await handleBotMyChatMemberUpdate(update.my_chat_member);
+  }
+
+  if (update.inline_query && BOT_TOKEN) {
+    const iq = update.inline_query;
+    const rawQuery = String(iq.query || "").trim();
+    const refCode = rawQuery.startsWith("ref_")
+      ? normalizeReferralCode(rawQuery)
+      : String(iq.from.id);
+    const userLang = iq.from.language_code || "ar";
+
+    await telegramApi("answerInlineQuery", {
+      inline_query_id: iq.id,
+      cache_time: 5,
+      is_personal: true,
+      results: [
+        {
+          type: "article",
+          id: `invite_${refCode}`,
+          title: userLang.startsWith("en")
+            ? "Share Telega.ads Invite"
+            : "مشاركة دعوة Telega.ads",
+          description: userLang.startsWith("en")
+            ? "Send formatted invite with Open button"
+            : "إرسال دعوة منسّقة مع زر Open",
+          input_message_content: {
+            message_text: buildPlatformPromoText(refCode, userLang),
+            parse_mode: "HTML",
+            disable_web_page_preview: false
+          },
+          reply_markup: buildOpenButtonMarkup(refCode)
+        }
+      ]
+    });
+  }
+
+  if (update.message?.text && BOT_TOKEN) {
+    const msg = update.message;
+    const chatId = msg.chat.id;
+    const text = msg.text.trim();
+    const userId = String(msg.from.id);
+    const userLang = msg.from.language_code || "ar";
+
+    if (text.startsWith("/start")) {
+      const parts = text.split(/\s+/);
+      let referrerId = null;
+      if (parts[1] && parts[1].startsWith("ref_")) {
+        referrerId = normalizeReferralCode(parts[1]);
+      }
+
+      const userRef = collections.users.doc(userId);
+      const userSnap = await userRef.get();
+
+      if (!userSnap.exists) {
+        let validReferrerId = null;
+        if (referrerId && referrerId !== userId) {
+          const pubChannelSnap = await collections.channels
+            .where("ownerId", "==", referrerId)
+            .limit(1)
+            .get();
+          const refUserSnap = await collections.users.doc(referrerId).get();
+          if (!pubChannelSnap.empty || refUserSnap.exists) {
+            validReferrerId = referrerId;
+          }
+        }
+
+        await ensureUserDoc(userId, {
+          telegramId: userId,
+          username: msg.from.username || "",
+          firstName: msg.from.first_name || "User",
+          lastName: msg.from.last_name || "",
+          languageCode: userLang,
+          referredBy: validReferrerId
+        });
+
+        if (validReferrerId) {
+          await sendSystemNotification(
+            validReferrerId,
+            "إحالة جديدة عبر رابطك",
+            "انضم مستخدم جديد إلى المنصة عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
+            "referral"
+          );
+        }
+      }
+
+      await telegramApi("sendMessage", {
+        chat_id: chatId,
+        text: buildPlatformPromoText(userId, userLang),
+        parse_mode: "HTML",
+        disable_web_page_preview: false,
+        reply_markup: buildOpenButtonMarkup(userId)
+      });
+    } else if (text.startsWith("/channels") || text.startsWith("/mychannels")) {
+      const snap = await collections.channels.where("ownerId", "==", userId).get();
+      if (snap.empty) {
+        await telegramApi("sendMessage", {
+          chat_id: chatId,
+          text:
+            "📢 لا توجد قنوات مسجلة باسمك بعد.\n\n" +
+            `أضف البوت @${BOT_USERNAME} كمشرف في قناتك العامة مع صلاحية نشر الرسائل، وسيتم التعرف عليها تلقائياً فوراً.`,
+          reply_markup: buildOpenButtonMarkup(userId)
+        });
+      } else {
+        const lines = snap.docs.map((d, idx) => {
+          const c = d.data();
+          return `${idx + 1}. <b>${escapeHtmlText(c.title)}</b> (@${escapeHtmlText(c.username)}) — الحالة: <code>${escapeHtmlText(c.status)}</code>`;
+        });
+        await telegramApi("sendMessage", {
+          chat_id: chatId,
+          text: `📊 <b>قنواتك المسجلة (${snap.size}):</b>\n\n${lines.join("\n")}`,
+          parse_mode: "HTML",
+          reply_markup: buildOpenButtonMarkup(userId)
+        });
+      }
+    }
+  }
+}
+
+// ربط أحداث Polling في البيئة المحلية إن كان مفعلاً
+if (bot && USE_POLLING) {
+  bot.on("my_chat_member", async (update) => {
+    try {
+      await handleBotMyChatMemberUpdate(update);
+    } catch (err) {
+      console.error("[Polling my_chat_member Error]:", err.message);
+    }
+  });
+
+  bot.on("message", async (msg) => {
+    try {
+      await processTelegramUpdate({ message: msg });
+    } catch (err) {
+      console.error("[Polling message Error]:", err.message);
+    }
+  });
+
+  bot.on("inline_query", async (iq) => {
+    try {
+      await processTelegramUpdate({ inline_query: iq });
+    } catch (err) {
+      console.error("[Polling inline_query Error]:", err.message);
+    }
+  });
 }
 
 // ==================== منطق نشر الحملات وجلب المشاهدات والخصم الذري ====================
@@ -923,7 +1099,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
   let sentMessage;
   if (campaign.mediaType === "photo" && campaign.mediaUrl) {
     sentMessage = await telegramApi("sendPhoto", {
-      chat_id: channel.chatId,
+      chat_id: String(channel.chatId),
       photo: campaign.mediaUrl,
       caption: formattedText,
       parse_mode: "HTML",
@@ -932,7 +1108,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     });
   } else if (campaign.mediaType === "video" && campaign.mediaUrl) {
     sentMessage = await telegramApi("sendVideo", {
-      chat_id: channel.chatId,
+      chat_id: String(channel.chatId),
       video: campaign.mediaUrl,
       caption: formattedText,
       parse_mode: "HTML",
@@ -941,7 +1117,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     });
   } else {
     sentMessage = await telegramApi("sendMessage", {
-      chat_id: channel.chatId,
+      chat_id: String(channel.chatId),
       text: formattedText,
       parse_mode: "HTML",
       disable_web_page_preview: false,
@@ -954,7 +1130,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     id: logId,
     campaignId: campaignDoc.id,
     channelId: channelDoc.id,
-    chatId: channel.chatId,
+    chatId: String(channel.chatId),
     advertiserId,
     advertiserTelegramId: advertiserId,
     publisherId,
@@ -1062,28 +1238,38 @@ async function syncViewsAndSettle() {
     const campaignRemaining = Number(
       campaign.remainingBudgetUsd ?? campaign.remainingBudget ?? 0
     );
-    if (!isCampaignActive || campaignRemaining <= 0) continue;
+    if (!isCampaignActive || campaign.settled || campaignRemaining <= 0) continue;
 
     let currentViews = Number(log.countedViews ?? log.trackedViews ?? 0);
-    const forwardTargetChatId =
-      channel.ownerId || channel.ownerTelegramId || campaign.advertiserId || channel.chatId;
+    const forwardCandidates = [
+      OWNER_ID,
+      channel.ownerId,
+      channel.ownerTelegramId,
+      campaign.advertiserId
+    ].filter((id) => id && /^-?\d+$/.test(String(id)));
 
-    try {
-      const forwarded = await telegramApi("forwardMessage", {
-        chat_id: forwardTargetChatId,
-        from_chat_id: channel.chatId,
-        message_id: log.messageId
-      });
-      if (typeof forwarded.views === "number" && forwarded.views > currentViews) {
-        currentViews = forwarded.views;
+    for (const targetChatId of forwardCandidates) {
+      try {
+        const forwarded = await telegramApi("forwardMessage", {
+          chat_id: String(targetChatId),
+          from_chat_id: String(channel.chatId),
+          message_id: log.messageId,
+          disable_notification: true
+        });
+        if (typeof forwarded.views === "number" && forwarded.views > currentViews) {
+          currentViews = forwarded.views;
+        }
+        if (forwarded.message_id) {
+          await telegramApi("deleteMessage", {
+            chat_id: String(targetChatId),
+            message_id: forwarded.message_id
+          }).catch(() => {});
+        }
+        break;
+      } catch {
+        // تجربة الهدف التالي إذا لم يبدأ المستخدم الأول محادثة مع البوت
       }
-      if (forwarded.message_id) {
-        await telegramApi("deleteMessage", {
-          chat_id: forwardTargetChatId,
-          message_id: forwarded.message_id
-        }).catch(() => {});
-      }
-    } catch {}
+    }
 
     const prevCounted = Number(log.countedViews ?? log.trackedViews ?? 0);
     const newViews = Math.max(0, currentViews - prevCounted);
@@ -1125,14 +1311,14 @@ async function syncViewsAndSettle() {
         freshChannel.data().ownerId || freshChannel.data().ownerTelegramId || ""
       );
       const publisherRef = collections.users.doc(publisherId);
-      const publisherSnap = await tx.get(publisherRef);
+      const publisherSnap = publisherId ? await tx.get(publisherRef) : null;
 
       let referralCommission = 0;
       let referrerId = null;
       let referrerRef = null;
       let referrerSnap = null;
 
-      if (publisherSnap.exists) {
+      if (publisherSnap?.exists) {
         const pubData = publisherSnap.data() || {};
         const refCandidate = pubData.referredBy || pubData.referredByPublisherId;
         if (refCandidate && String(refCandidate) !== publisherId) {
@@ -1181,7 +1367,7 @@ async function syncViewsAndSettle() {
         updatedAt: Date.now()
       });
 
-      if (publisherSnap.exists && netPublisherEarnings > 0) {
+      if (publisherSnap?.exists && netPublisherEarnings > 0) {
         const pubData = publisherSnap.data() || {};
         const nextPending = roundMoney((pubData.pendingEarningsUsd || 0) + netPublisherEarnings);
         const nextTotalEarned = roundMoney((pubData.totalEarnedUsd || 0) + netPublisherEarnings);
@@ -1295,24 +1481,24 @@ async function syncViewsAndSettle() {
 async function monitorAllChannelsPermissions() {
   if (!BOT_TOKEN) return;
   const snap = await collections.channels.get();
-  const botInfo = await telegramApi("getMe");
+  const botInfo = await getBotSelf();
 
   for (const doc of snap.docs) {
     const ch = doc.data();
-    if (!ch.chatId) continue;
+    const targetChatId = String(ch.chatId || doc.id).trim();
+    if (!targetChatId) continue;
+
     try {
       const member = await telegramApi("getChatMember", {
-        chat_id: ch.chatId,
+        chat_id: targetChatId,
         user_id: botInfo.id
       });
-      const chatInfo = await telegramApi("getChat", { chat_id: ch.chatId });
+      const chatInfo = await telegramApi("getChat", { chat_id: targetChatId });
       const subsCount = Number(
-        await telegramApi("getChatMemberCount", { chat_id: ch.chatId })
+        await telegramApi("getChatMemberCount", { chat_id: targetChatId })
       );
 
-      const hasAdmin =
-        member.status === "creator" ||
-        (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
+      const hasAdmin = hasBotPublishPermission(member);
 
       const nextStatus = !hasAdmin
         ? "permission_lost"
@@ -1323,6 +1509,7 @@ async function monitorAllChannelsPermissions() {
           : ch.status;
 
       await doc.ref.update({
+        chatId: String(chatInfo.id || targetChatId),
         title: chatInfo.title || ch.title,
         subscribers: subsCount,
         botHasAdmin: hasAdmin,
@@ -1377,7 +1564,7 @@ async function runFullMonitoringCycle() {
   return syncViewsAndSettle();
 }
 
-// ==================== المزامنة التلقائية الذكية ====================
+// ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
 
 const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 let inMemoryLastSyncAt = 0;
@@ -1420,7 +1607,7 @@ async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false
   }
 }
 
-// ==================== بروكسي آمن لملفات تيليجرام ====================
+// ==================== بروكسي آمن لملفات تيليجرام بدون تسريب التوكن ====================
 
 app.get(
   "/api/telegram/file",
@@ -1443,126 +1630,44 @@ app.get(
   })
 );
 
-// ==================== ضبط وفحص Webhook تيليجرام ====================
-
-const setupWebhookHandler = asyncHandler(async (req, res) => {
-  const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-  const host = req.headers["x-forwarded-host"] || req.get("host") || "";
-  const origin = host ? `${proto}://${host}` : "";
-  const result = await ensureTelegramWebhookConfigured(origin);
-  res.json(result);
-});
-
-app.get("/api/bot/setup-webhook", setupWebhookHandler);
-app.post("/api/bot/setup-webhook", setupWebhookHandler);
-
-// ==================== معالج Webhook المشترك لبوت تيليجرام ====================
+// ==================== مسار Webhook لتيليجرام وتهيئته ====================
 
 const telegramWebhookHandler = asyncHandler(async (req, res) => {
-  const update = req.body || {};
-
-  if (update.my_chat_member) {
-    await handleBotMyChatMemberUpdate(update.my_chat_member);
-  }
-
-  if (update.inline_query && BOT_TOKEN) {
-    const iq = update.inline_query;
-    const rawQuery = String(iq.query || "").trim();
-    const refCode = rawQuery.startsWith("ref_")
-      ? normalizeReferralCode(rawQuery)
-      : String(iq.from.id);
-    const userLang = iq.from.language_code || "ar";
-
-    await telegramApi("answerInlineQuery", {
-      inline_query_id: iq.id,
-      cache_time: 5,
-      is_personal: true,
-      results: [
-        {
-          type: "article",
-          id: `invite_${refCode}`,
-          title: userLang.startsWith("en")
-            ? "Share Telega.ads Invite"
-            : "مشاركة دعوة Telega.ads",
-          description: userLang.startsWith("en")
-            ? "Send formatted invite with Open button"
-            : "إرسال دعوة منسّقة مع زر Open",
-          input_message_content: {
-            message_text: buildPlatformPromoText(refCode, userLang),
-            parse_mode: "HTML",
-            disable_web_page_preview: false
-          },
-          reply_markup: buildOpenButtonMarkup(refCode)
-        }
-      ]
-    });
-  }
-
-  if (update.message?.text && BOT_TOKEN) {
-    const msg = update.message;
-    const chatId = msg.chat.id;
-    const text = msg.text.trim();
-
-    if (text.startsWith("/start")) {
-      const parts = text.split(/\s+/);
-      let referrerId = null;
-      if (parts[1] && parts[1].startsWith("ref_")) {
-        referrerId = normalizeReferralCode(parts[1]);
-      }
-
-      const userId = String(msg.from.id);
-      const userRef = collections.users.doc(userId);
-      const userSnap = await userRef.get();
-
-      if (!userSnap.exists) {
-        let validReferrerId = null;
-        if (referrerId && referrerId !== userId) {
-          const pubChannelSnap = await collections.channels
-            .where("ownerId", "==", referrerId)
-            .limit(1)
-            .get();
-          const refUserSnap = await collections.users.doc(referrerId).get();
-          if (!pubChannelSnap.empty || refUserSnap.exists) {
-            validReferrerId = referrerId;
-          }
-        }
-
-        await ensureUserDoc(userId, {
-          telegramId: userId,
-          username: msg.from.username || "",
-          firstName: msg.from.first_name || "User",
-          lastName: msg.from.last_name || "",
-          languageCode: msg.from.language_code || "en",
-          referredBy: validReferrerId
-        });
-
-        if (validReferrerId) {
-          await sendSystemNotification(
-            validReferrerId,
-            "إحالة جديدة عبر رابطك",
-            "انضم مستخدم جديد إلى المنصة عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
-            "referral"
-          );
-        }
-      }
-
-      const userLang = msg.from.language_code || "ar";
-      await telegramApi("sendMessage", {
-        chat_id: chatId,
-        text: buildPlatformPromoText(userId, userLang),
-        parse_mode: "HTML",
-        disable_web_page_preview: false,
-        reply_markup: buildOpenButtonMarkup(userId)
-      });
+  if (config.webhookSecret) {
+    const incomingSecret = String(req.header("x-telegram-bot-api-secret-token") || "").trim();
+    if (incomingSecret !== config.webhookSecret) {
+      return res.status(401).json({ error: "Invalid webhook secret token" });
     }
   }
 
+  const update = req.body || {};
+  await processTelegramUpdate(update);
   await triggerPassiveMonitoringIfDue();
+
   res.status(200).json({ ok: true });
 });
 
 app.post("/api/bot/webhook", telegramWebhookHandler);
 app.post("/webhook/telegram", telegramWebhookHandler);
+
+app.post(
+  "/api/bot/setup-webhook",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (req, res) => {
+    const hostUrl =
+      (req.body?.baseUrl || "").trim().replace(/\/+$/, "") ||
+      PUBLIC_BASE_URL ||
+      `${req.protocol}://${req.get("host")}`;
+
+    const result = await ensureTelegramWebhookConfigured(hostUrl);
+    res.json({
+      success: Boolean(result?.ok),
+      mode: USE_POLLING ? "polling" : "webhook",
+      ...result
+    });
+  })
+);
 
 // ==================== مسارات الإعدادات والمصادقة والمستخدم ====================
 
@@ -1571,6 +1676,7 @@ app.get("/api/health", (_req, res) => {
     ok: true,
     service: "telega-ads",
     botUsername: BOT_USERNAME,
+    botMode: USE_POLLING ? "polling" : "webhook",
     timestamp: new Date().toISOString(),
     config: {
       depositAddress: config.depositAddress,
@@ -1606,14 +1712,6 @@ app.post(
   "/api/auth/sync",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    if (!webhookCheckedInMemory && BOT_TOKEN) {
-      const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-      const host = req.headers["x-forwarded-host"] || req.get("host") || "";
-      if (host) {
-        ensureTelegramWebhookConfigured(`${proto}://${host}`).catch(() => {});
-      }
-    }
-
     await triggerPassiveMonitoringIfDue();
     await upsertTelegramUser(req.tgUser);
     const fullName =
@@ -2169,231 +2267,132 @@ app.post(
 
 // ==================== مسارات القنوات (قنواتي + الاكتشاف التلقائي + السوق المعتمد) ====================
 
-async function getDetectedChannelsForUser(uid, channelHint = "") {
-  const cleanHint = String(channelHint || "")
-    .trim()
-    .replace(/^@/, "");
+app.get(
+  "/api/channels/detected",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const [ownerSnap, ownerTgSnap, awaitingSnap] = await Promise.all([
+      collections.channels.where("ownerId", "==", req.uid).get(),
+      collections.channels.where("ownerTelegramId", "==", req.uid).get(),
+      collections.channels.where("status", "==", "awaiting_setup").get()
+    ]);
 
-  if (BOT_TOKEN && cleanHint) {
-    const formattedHint = /^-?\d+$/.test(cleanHint) ? cleanHint : `@${cleanHint}`;
-    try {
-      const chat = await telegramApi("getChat", { chat_id: formattedHint });
-      if (chat && chat.type === "channel") {
-        const me = await telegramApi("getMe");
-        const member = await telegramApi("getChatMember", {
-          chat_id: chat.id,
-          user_id: me.id
-        });
-        const isBotAdmin =
-          member.status === "creator" ||
-          (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
-
-        let isUserAdminInChat = false;
-        try {
-          const userMember = await telegramApi("getChatMember", {
-            chat_id: chat.id,
-            user_id: uid
-          });
-          isUserAdminInChat =
-            userMember.status === "creator" || userMember.status === "administrator";
-        } catch {
-          isUserAdminInChat = isBotAdmin;
-        }
-
-        if (isBotAdmin && isUserAdminInChat) {
-          const docId = String(chat.id);
-          const docRef = collections.channels.doc(docId);
-          const snap = await docRef.get();
-          const subs = Number(
-            await telegramApi("getChatMemberCount", { chat_id: chat.id }).catch(() => 0)
-          );
-
-          if (!snap.exists) {
-            const created = createChannelSchema({
-              chatId: docId,
-              username: chat.username || "",
-              title: chat.title || chat.username || docId,
-              subscribers: subs,
-              ownerId: uid,
-              ownerTelegramId: uid,
-              cpmPrice: CONFIG.MIN_CPM_PRICE,
-              language: "ar",
-              category: "other",
-              discoveredViaEvent: true
-            });
-            created.status = "awaiting_setup";
-            created.botHasAdmin = true;
-            created.botIsAdmin = true;
-            await docRef.set(created);
-          } else {
-            await docRef.update({
-              ownerId: snap.data().ownerId || uid,
-              ownerTelegramId: snap.data().ownerTelegramId || uid,
-              title: chat.title || snap.data().title,
-              username: chat.username || snap.data().username || "",
-              subscribers: subs,
-              botHasAdmin: true,
-              botIsAdmin: true,
-              updatedAt: Date.now()
-            });
-          }
-        }
-      }
-    } catch {
-      // تجاهل أخطاء التلميح الاختياري
-    }
-  }
-
-  const [ownerSnap, ownerLegacySnap, awaitingSnap, detectedSnap] = await Promise.all([
-    collections.channels.where("ownerId", "==", uid).get(),
-    collections.channels.where("ownerTelegramId", "==", uid).get(),
-    collections.channels.where("status", "==", "awaiting_setup").get(),
-    collections.detectedChannels.where("discoveredByUserId", "==", uid).get()
-  ]);
-
-  const docMap = new Map();
-  for (const d of [...ownerSnap.docs, ...ownerLegacySnap.docs]) {
-    docMap.set(d.id, d);
-  }
-  for (const d of awaitingSnap.docs) {
-    const data = d.data() || {};
-    const ownerId = String(data.ownerId || data.ownerTelegramId || "");
-    if (!ownerId || ownerId === uid) {
+    const docMap = new Map();
+    for (const d of [...ownerSnap.docs, ...ownerTgSnap.docs]) {
       docMap.set(d.id, d);
     }
-  }
-  for (const detDoc of detectedSnap.docs) {
-    const det = detDoc.data() || {};
-    const targetId = String(det.channelDocId || det.chatId || "");
-    if (targetId && !docMap.has(targetId)) {
-      const chSnap = await collections.channels.doc(targetId).get();
-      if (chSnap.exists) {
-        docMap.set(chSnap.id, chSnap);
+    for (const d of awaitingSnap.docs) {
+      const data = d.data() || {};
+      const ownerId = String(data.ownerId || data.ownerTelegramId || "");
+      if (!ownerId || ownerId === req.uid) {
+        docMap.set(d.id, d);
       }
     }
-  }
 
-  const botInfo = BOT_TOKEN ? await telegramApi("getMe").catch(() => null) : null;
-  const detected = [];
+    const botInfo = BOT_TOKEN ? await getBotSelf().catch(() => null) : null;
+    const detected = [];
 
-  for (const [docId, docSnap] of docMap.entries()) {
-    const data = docSnap.data() || {};
-    const chatId = data.chatId || docId;
-    let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
-    let subscribers = Number(data.subscribers || 0);
-    let title = data.title || data.username || String(chatId);
-    let username = data.username || "";
-    let photoUrl = data.photoUrl || "";
+    for (const [docId, docSnap] of docMap.entries()) {
+      const data = docSnap.data() || {};
+      const chatId = String(data.chatId || docId).trim();
+      let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
+      let subscribers = Number(data.subscribers || 0);
+      let title = data.title || data.username || chatId;
+      let photoUrl = data.photoUrl || "";
 
-    if (BOT_TOKEN && botInfo?.id && chatId) {
-      try {
-        const member = await telegramApi("getChatMember", {
-          chat_id: chatId,
-          user_id: botInfo.id
-        });
-        const chatInfo = await telegramApi("getChat", { chat_id: chatId });
-        subscribers = Number(
-          await telegramApi("getChatMemberCount", { chat_id: chatId })
-        );
-        title = chatInfo.title || title;
-        username = chatInfo.username || username;
-        botHasAdmin =
-          member.status === "creator" ||
-          (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
+      if (BOT_TOKEN && botInfo?.id && chatId) {
+        try {
+          const member = await telegramApi("getChatMember", {
+            chat_id: chatId,
+            user_id: botInfo.id
+          });
+          const chatInfo = await telegramApi("getChat", { chat_id: chatId });
+          subscribers = Number(
+            await telegramApi("getChatMemberCount", { chat_id: chatId })
+          );
+          title = chatInfo.title || title;
+          botHasAdmin = hasBotPublishPermission(member);
 
-        if (chatInfo.photo?.big_file_id) {
-          const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
-          if (fileInfo?.file_path) {
-            photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
+          if (chatInfo.photo?.big_file_id) {
+            const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
+            if (fileInfo?.file_path) {
+              photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
+            }
           }
-        }
 
-        await docSnap.ref.update({
-          ownerId: data.ownerId || uid,
-          ownerTelegramId: data.ownerTelegramId || uid,
+          await docSnap.ref.update({
+            chatId: String(chatInfo.id || chatId),
+            ownerId: data.ownerId || req.uid,
+            ownerTelegramId: data.ownerTelegramId || req.uid,
+            title,
+            photoUrl,
+            subscribers,
+            botHasAdmin,
+            botIsAdmin: botHasAdmin,
+            updatedAt: Date.now()
+          });
+        } catch {}
+      }
+
+      if (botHasAdmin) {
+        detected.push({
+          id: docId,
+          chatId,
+          username: data.username || "",
           title,
-          username,
           photoUrl,
           subscribers,
-          botHasAdmin,
-          botIsAdmin: botHasAdmin,
-          updatedAt: Date.now()
+          cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
+          language: data.language || "ar",
+          category: data.category || "other",
+          status: data.status || "awaiting_setup",
+          botHasAdmin: true,
+          botIsAdmin: true
         });
-      } catch {}
+      }
     }
 
-    if (botHasAdmin) {
-      detected.push({
-        id: docId,
-        chatId,
-        username,
-        title,
-        photoUrl,
-        subscribers,
+    res.json({ channels: detected });
+  })
+);
+
+app.get(
+  "/api/channels",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const [ownerSnap, ownerTgSnap] = await Promise.all([
+      collections.channels.where("ownerId", "==", req.uid).get(),
+      collections.channels.where("ownerTelegramId", "==", req.uid).get()
+    ]);
+
+    const docMap = new Map();
+    for (const d of [...ownerSnap.docs, ...ownerTgSnap.docs]) {
+      docMap.set(d.id, d);
+    }
+
+    const channels = Array.from(docMap.values()).map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        chatId: String(data.chatId || d.id),
+        username: data.username || "",
+        title: data.title,
+        photoUrl: data.photoUrl || "",
+        subscribers: data.subscribers || 0,
         cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
         language: data.language || "ar",
         category: data.category || "other",
-        status: data.status || "awaiting_setup",
-        botHasAdmin: true,
-        botIsAdmin: true
-      });
-    }
-  }
-
-  return detected;
-}
-
-const detectedChannelsHandler = asyncHandler(async (req, res) => {
-  const hint = req.query?.channel || req.query?.username || "";
-  const detected = await getDetectedChannelsForUser(req.uid, hint);
-  res.json({
-    channels: detected,
-    detected: detected.length > 0,
-    channel: detected[0] || null
-  });
-});
-
-app.get("/api/channels/detected", telegramAuthMiddleware, detectedChannelsHandler);
-app.get("/api/channels/discovery", telegramAuthMiddleware, detectedChannelsHandler);
-app.get("/api/channels/discovery/check", telegramAuthMiddleware, detectedChannelsHandler);
-
-const myChannelsHandler = asyncHandler(async (req, res) => {
-  const [ownerSnap, legacySnap] = await Promise.all([
-    collections.channels.where("ownerId", "==", req.uid).get(),
-    collections.channels.where("ownerTelegramId", "==", req.uid).get()
-  ]);
-
-  const seen = new Set();
-  const channels = [];
-
-  for (const d of [...ownerSnap.docs, ...legacySnap.docs]) {
-    if (seen.has(d.id)) continue;
-    seen.add(d.id);
-    const data = d.data();
-    channels.push({
-      id: d.id,
-      chatId: data.chatId || d.id,
-      username: data.username || "",
-      title: data.title,
-      photoUrl: data.photoUrl || "",
-      subscribers: data.subscribers || 0,
-      cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
-      language: data.language || "ar",
-      category: data.category || "other",
-      status: data.status,
-      botHasAdmin: Boolean(data.botHasAdmin ?? data.botIsAdmin),
-      promoPostSent: Boolean(data.promoPostSent ?? data.welcomePostSent),
-      totalViewsDelivered: data.totalViewsDelivered || 0,
-      totalEarned: data.totalEarned || 0,
-      updatedAt: data.updatedAt
+        status: data.status,
+        botHasAdmin: Boolean(data.botHasAdmin ?? data.botIsAdmin),
+        promoPostSent: Boolean(data.promoPostSent ?? data.welcomePostSent),
+        totalViewsDelivered: data.totalViewsDelivered || 0,
+        totalEarned: data.totalEarned || 0,
+        updatedAt: data.updatedAt
+      };
     });
-  }
-
-  res.json({ channels });
-});
-
-app.get("/api/channels", telegramAuthMiddleware, myChannelsHandler);
-app.get("/api/channels/mine", telegramAuthMiddleware, myChannelsHandler);
+    res.json({ channels });
+  })
+);
 
 app.post(
   "/api/channels",
@@ -2413,8 +2412,10 @@ app.post(
     if (BOT_TOKEN) {
       try {
         const chat = await telegramApi("getChat", { chat_id: formattedChatId });
-        if (chat.type !== "channel") {
-          return res.status(400).json({ error: "المعرف المدخل ليس قناة تيليجرام" });
+        if (chat.type !== "channel" || !chat.username) {
+          return res
+            .status(400)
+            .json({ error: "يتم قبول القنوات العامة ذات المعرف (@username) فقط" });
         }
 
         const docId = String(chat.id);
@@ -2424,7 +2425,7 @@ app.post(
         if (!existingSnap.exists) {
           const channelData = createChannelSchema({
             chatId: docId,
-            username: chat.username || "",
+            username: chat.username,
             title: chat.title,
             ownerId: req.uid,
             ownerTelegramId: req.uid,
@@ -2432,9 +2433,11 @@ app.post(
             language: language || "ar",
             category: category || "other"
           });
+          channelData.chatId = docId;
           await docRef.set(channelData);
         } else {
           await docRef.update({
+            chatId: docId,
             ownerId: req.uid,
             ownerTelegramId: req.uid,
             ...(cpmPrice !== undefined
@@ -2454,13 +2457,13 @@ app.post(
         const freshSnap = await docRef.get();
         const syncResult = await syncChannelFromTelegram(docId, freshSnap.data());
         if (!syncResult.valid) {
-          return res.status(400).json({ error: "القناة غير مؤهلة" });
+          return res.status(400).json({ error: "القناة غير مؤهلة أو ليست عامة" });
         }
 
         if (syncResult.channel.status === "pending_admin") {
           await notifyAdmins(
             "قناة بانتظار المراجعة الإدارية",
-            `القناة ${syncResult.channel.username ? `@${syncResult.channel.username}` : syncResult.channel.title} (${syncResult.channel.subscribers} مشترك) بانتظار قرار الإدارة.`
+            `القناة @${syncResult.channel.username} (${syncResult.channel.subscribers} مشترك) بانتظار قرار الإدارة.`
           );
         }
 
@@ -2511,21 +2514,12 @@ app.post(
       return res.status(400).json({ error: "السعر يجب أن يكون بين 1$ و 3$" });
     }
 
-    const rawId = String(channelId).trim();
-    const normalizedDocId = rawId.includes("_") ? rawId.split("_").pop() : rawId;
-
-    let channelRef = collections.channels.doc(normalizedDocId);
-    let snap = await channelRef.get();
-
-    if (!snap.exists && normalizedDocId !== rawId) {
-      channelRef = collections.channels.doc(rawId);
-      snap = await channelRef.get();
-    }
-
+    const channelRef = collections.channels.doc(String(channelId));
+    const snap = await channelRef.get();
     if (!snap.exists) {
       return res
         .status(404)
-        .json({ error: "القناة غير موجودة؛ تأكد أولاً من إضافة البوت كمسؤول في القناة" });
+        .json({ error: "القناة غير موجودة؛ تأكد أولاً من إضافة البوت كمسؤول في قناة عامة" });
     }
 
     const data = snap.data();
@@ -2537,25 +2531,23 @@ app.post(
     let subscribers = data.subscribers || 0;
     let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
     let title = data.title;
-    let username = data.username || "";
     let photoUrl = data.photoUrl || "";
+    const targetChatId = String(data.chatId || channelId).trim();
 
-    if (BOT_TOKEN && data.chatId) {
+    if (BOT_TOKEN && targetChatId) {
       try {
-        const botInfo = await telegramApi("getMe");
+        const botInfo = await getBotSelf();
         const member = await telegramApi("getChatMember", {
-          chat_id: data.chatId,
+          chat_id: targetChatId,
           user_id: botInfo.id
         });
-        const chatInfo = await telegramApi("getChat", { chat_id: data.chatId });
+        const chatInfo = await telegramApi("getChat", { chat_id: targetChatId });
         subscribers = Number(
-          await telegramApi("getChatMemberCount", { chat_id: data.chatId })
+          await telegramApi("getChatMemberCount", { chat_id: targetChatId })
         );
         title = chatInfo.title || title;
-        username = chatInfo.username || username;
-        botHasAdmin =
-          member.status === "creator" ||
-          (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
+        botHasAdmin = hasBotPublishPermission(member);
+
         if (chatInfo.photo?.big_file_id) {
           const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
           if (fileInfo?.file_path) {
@@ -2567,6 +2559,7 @@ app.post(
 
     if (!botHasAdmin) {
       await channelRef.update({
+        chatId: targetChatId,
         ownerId: ownerId || req.uid,
         ownerTelegramId: ownerId || req.uid,
         cpmPrice: priceNum,
@@ -2579,7 +2572,7 @@ app.post(
         updatedAt: Date.now()
       });
       return res.status(400).json({
-        error: `يجب إضافة البوت @${BOT_USERNAME} كمسؤول بصلاحية النشر في القناة أولاً`
+        error: `يجب إضافة البوت @${BOT_USERNAME} كمسؤول بصلاحية النشر في القناة العامة أولاً`
       });
     }
 
@@ -2587,10 +2580,10 @@ app.post(
       subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
 
     await channelRef.update({
+      chatId: targetChatId,
       ownerId: ownerId || req.uid,
       ownerTelegramId: ownerId || req.uid,
       title,
-      username,
       photoUrl,
       subscribers,
       cpmPrice: priceNum,
@@ -2604,10 +2597,10 @@ app.post(
 
     const updatedData = {
       ...data,
+      chatId: targetChatId,
       ownerId: ownerId || req.uid,
       ownerTelegramId: ownerId || req.uid,
       title,
-      username,
       photoUrl,
       subscribers,
       cpmPrice: priceNum,
@@ -2634,7 +2627,7 @@ app.post(
       );
       await notifyAdmins(
         "قناة جديدة بانتظار المراجعة الإدارية",
-        `القناة ${username ? `@${username}` : title} (${subscribers} مشترك) بانتظار قرار الإدارة.`
+        `القناة @${data.username || title} (${subscribers} مشترك) بانتظار قرار الإدارة.`
       );
     }
 
@@ -3226,11 +3219,22 @@ app.get(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     await triggerPassiveMonitoringIfDue();
-    const snap = await collections.postLogs.orderBy("publishedAt", "desc").limit(50).get();
-    const logs = snap.docs
-      .map((d) => d.data())
-      .filter((l) => l.advertiserId === req.uid || l.publisherId === req.uid);
-    res.json({ logs });
+    const [advSnap, pubSnap] = await Promise.all([
+      collections.postLogs.where("advertiserId", "==", req.uid).get(),
+      collections.postLogs.where("publisherId", "==", req.uid).get()
+    ]);
+
+    const seen = new Set();
+    const logs = [];
+    for (const d of [...advSnap.docs, ...pubSnap.docs]) {
+      if (!seen.has(d.id)) {
+        seen.add(d.id);
+        logs.push(d.data());
+      }
+    }
+
+    logs.sort((a, b) => toTimeMs(b.publishedAt) - toTimeMs(a.publishedAt));
+    res.json({ logs: logs.slice(0, 50) });
   })
 );
 
@@ -3239,17 +3243,48 @@ app.get(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const snap = await collections.notifications.where("userId", "==", req.uid).get();
-    let notifications = snap.docs.map((d) => d.data());
+    const seen = new Set();
+    const notifications = [];
+
+    for (const d of snap.docs) {
+      seen.add(d.id);
+      notifications.push(d.data());
+    }
 
     if (req.isOwner) {
       const adminSnap = await collections.notifications
         .where("targetTelegramId", "==", "ADMIN")
         .get();
-      notifications = [...notifications, ...adminSnap.docs.map((d) => d.data())];
+      for (const d of adminSnap.docs) {
+        if (!seen.has(d.id)) {
+          seen.add(d.id);
+          notifications.push(d.data());
+        }
+      }
     }
 
     notifications.sort((a, b) => toTimeMs(b.createdAt) - toTimeMs(a.createdAt));
     res.json({ notifications });
+  })
+);
+
+app.post(
+  "/api/notifications/read",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const snap = await collections.notifications.where("userId", "==", req.uid).get();
+    const batch = db.batch();
+    let count = 0;
+    for (const d of snap.docs) {
+      if (d.data()?.read === false) {
+        batch.update(d.ref, { read: true });
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      await batch.commit();
+    }
+    res.json({ success: true, markedRead: count });
   })
 );
 
@@ -3262,15 +3297,21 @@ app.post(
       return res.status(400).json({ error: "Message is required" });
     }
 
-    await collections.tickets.add({
+    const cleanMsg = String(message).trim().slice(0, 2000);
+    const ticketRef = await collections.tickets.add({
       userId: req.uid,
       username: req.tgUser.username || "",
-      message: String(message).slice(0, 2000),
+      message: cleanMsg,
       status: "open",
       createdAt: new Date().toISOString()
     });
 
-    res.json({ success: true });
+    await notifyAdmins(
+      "تذكرة دعم فني جديدة",
+      `من المستخدم ${req.uid}${req.tgUser.username ? ` (@${req.tgUser.username})` : ""}:\n${cleanMsg}`
+    );
+
+    res.json({ success: true, ticketId: ticketRef.id });
   })
 );
 
@@ -3282,17 +3323,23 @@ app.get(
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
     await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
-    const [usersSnap, channelsSnap, campaignsSnap] = await Promise.all([
+    const [usersSnap, channelsSnap, campaignsSnap, depositsSnap] = await Promise.all([
       collections.users.count().get(),
       collections.channels.count().get(),
-      collections.campaigns.count().get()
+      collections.campaigns.count().get(),
+      collections.deposits.where("status", "==", TRANSACTION_STATUS.APPROVED).get()
     ]);
+
+    const totalVolume = depositsSnap.docs.reduce(
+      (sum, d) => roundMoney(sum + Number(d.data()?.amountUsd || 0)),
+      0
+    );
 
     res.json({
       totalUsers: usersSnap.data().count,
       totalChannels: channelsSnap.data().count,
       activeCampaigns: campaignsSnap.data().count,
-      totalVolume: 0
+      totalVolume
     });
   })
 );
@@ -3377,6 +3424,19 @@ app.post(
 );
 
 app.get(
+  "/api/admin/tickets",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (_req, res) => {
+    const snap = await collections.tickets.get();
+    const tickets = sortByCreatedAtDesc(
+      snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    ).slice(0, 50);
+    res.json({ tickets });
+  })
+);
+
+app.get(
   "/api/admin/health",
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
@@ -3386,10 +3446,12 @@ app.get(
     let webhookInfo = null;
     if (BOT_TOKEN) {
       try {
-        const me = await telegramApi("getMe");
+        const me = await getBotSelf();
         botOnline = Boolean(me?.id);
         botUsername = me?.username || botUsername;
-        webhookInfo = await telegramApi("getWebhookInfo").catch(() => null);
+        if (!USE_POLLING) {
+          webhookInfo = await telegramApi("getWebhookInfo").catch(() => null);
+        }
       } catch {
         botOnline = false;
       }
@@ -3398,8 +3460,9 @@ app.get(
     res.json({
       serverOnline: true,
       botOnline,
+      botMode: USE_POLLING ? "polling" : "webhook",
+      webhookUrl: webhookInfo?.url || null,
       botUsername,
-      webhookInfo,
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: Date.now()
     });
@@ -3450,14 +3513,37 @@ app.post(
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
     const { message } = req.body || {};
-    if (!message) return res.status(400).json({ error: "Broadcast message required" });
+    const cleanText = String(message || "").trim();
+    if (!cleanText) return res.status(400).json({ error: "Broadcast message required" });
+
+    const usersSnap = await collections.users.get();
+    let deliveredCount = 0;
+
+    if (BOT_TOKEN) {
+      for (const userDoc of usersSnap.docs) {
+        const targetId = String(userDoc.data()?.telegramId || userDoc.id || "").trim();
+        if (!/^-?\d+$/.test(targetId)) continue;
+        try {
+          await telegramApi("sendMessage", {
+            chat_id: targetId,
+            text: `📢 <b>إشعار من إدارة Telega.ads</b>\n\n${escapeHtmlText(cleanText)}`,
+            parse_mode: "HTML",
+            reply_markup: buildOpenButtonMarkup(targetId)
+          });
+          deliveredCount += 1;
+        } catch {
+          // تجاهل المستخدمين الذين حظروا البوت
+        }
+      }
+    }
 
     await logSecurityEvent("ADMIN_BROADCAST_SENT", {
       adminId: req.tgUser.id,
-      preview: String(message).slice(0, 80)
+      deliveredCount,
+      preview: cleanText.slice(0, 80)
     });
 
-    res.json({ success: true });
+    res.json({ success: true, deliveredCount, totalUsers: usersSnap.size });
   })
 );
 
@@ -3750,7 +3836,7 @@ app.post(
   })
 );
 
-// ==================== المزامنة الدورية ====================
+// ==================== المزامنة الدورية (اختياري عبر Cron خارجي) ====================
 
 const cronSyncHandler = asyncHandler(async (req, res) => {
   const bearerSecret = req.headers.authorization?.replace(/^Bearer\s+/i, "");
@@ -3786,9 +3872,15 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: "Internal Server Error" });
 });
 
+if (PUBLIC_BASE_URL && !USE_POLLING) {
+  ensureTelegramWebhookConfigured().catch(() => {});
+}
+
 if (!process.env.VERCEL) {
   app.listen(config.port, () => {
-    console.log(`Telega.ads server running securely on port ${config.port}`);
+    console.log(
+      `Telega.ads server running securely on port ${config.port} (bot mode: ${USE_POLLING ? "polling" : "webhook"})`
+    );
   });
 }
 
