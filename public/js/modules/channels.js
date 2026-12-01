@@ -456,7 +456,9 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   async function fetchDetectedFromServer() {
     try {
-      const resp = await fetch("/api/channels/detected", {
+      const hint = input?.value?.trim() || "";
+      const qs = hint ? `?channel=${encodeURIComponent(hint)}` : "";
+      const resp = await fetch(`/api/channels/detected${qs}`, {
         method: "GET",
         headers: getAuthHeaders()
       });
