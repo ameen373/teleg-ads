@@ -137,26 +137,27 @@ export class ApiService {
   }
 
   async initUser(userIdOrTelegramUser, extra = {}) {
-    if (userIdOrTelegramUser && typeof userIdOrTelegramUser === "object") {
-      const res = await this.request("/user/init", {
-        method: "POST",
-        body: JSON.stringify({
-          telegramUser: userIdOrTelegramUser,
-          startParam: extra
-        })
-      });
-      const resolvedId = res?.user?.id || res?.user?.telegramId || userIdOrTelegramUser?.id;
-      if (resolvedId) saveUserId(resolvedId);
-      return res;
-    }
+    const resolvedUserId =
+      userIdOrTelegramUser && typeof userIdOrTelegramUser === "object"
+        ? String(userIdOrTelegramUser?.id || this.defaultUserId || "").trim()
+        : String(userIdOrTelegramUser || this.defaultUserId || "").trim();
 
-    const resolvedUserId = String(userIdOrTelegramUser || this.defaultUserId || "").trim();
     if (resolvedUserId) saveUserId(resolvedUserId);
 
-    const payload = {
-      ...extra,
-      ...(resolvedUserId ? { userId: resolvedUserId } : {})
-    };
+    const payload =
+      userIdOrTelegramUser && typeof userIdOrTelegramUser === "object"
+        ? {
+            name:
+              [userIdOrTelegramUser.first_name, userIdOrTelegramUser.last_name]
+                .filter(Boolean)
+                .join(" ")
+                .trim() || userIdOrTelegramUser.username,
+            referredBy: typeof extra === "string" ? extra : extra?.referredBy
+          }
+        : {
+            ...extra,
+            ...(resolvedUserId ? { userId: resolvedUserId } : {})
+          };
 
     return this.request("/users/init", {
       method: "POST",
@@ -176,8 +177,15 @@ export class ApiService {
 
   getNotifications(userId = "") {
     const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    return this.request(`/notifications?userId=${encodeURIComponent(resolvedUserId)}`, {
+    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    return this.request(`/notifications${qs}`, {
       headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+    });
+  }
+
+  markNotificationsRead() {
+    return this.request("/notifications/read", {
+      method: "POST"
     });
   }
 
@@ -194,16 +202,21 @@ export class ApiService {
     return this.request("/channels");
   }
 
-  addChannel(username) {
+  addChannel(usernameOrPayload) {
+    const body =
+      usernameOrPayload && typeof usernameOrPayload === "object"
+        ? usernameOrPayload
+        : { username: usernameOrPayload };
     return this.request("/channels", {
       method: "POST",
-      body: JSON.stringify({ username })
+      body: JSON.stringify(body)
     });
   }
 
   getMyChannels(ownerId = "") {
     const resolvedOwnerId = String(ownerId || this.defaultUserId || "").trim();
-    return this.request(`/channels/mine?ownerId=${encodeURIComponent(resolvedOwnerId)}`, {
+    const qs = resolvedOwnerId ? `?ownerId=${encodeURIComponent(resolvedOwnerId)}` : "";
+    return this.request(`/channels${qs}`, {
       headers: resolvedOwnerId ? { "x-user-id": resolvedOwnerId } : {}
     });
   }
@@ -215,7 +228,7 @@ export class ApiService {
     if (channelHint) params.set("channel", String(channelHint).trim());
     const qs = params.toString();
 
-    return this.request(`/channels/discovery/check${qs ? `?${qs}` : ""}`, {
+    return this.request(`/channels/detected${qs ? `?${qs}` : ""}`, {
       headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
     });
   }
@@ -223,7 +236,7 @@ export class ApiService {
   getDetectedChannels(userId = "") {
     const resolvedUserId = String(userId || this.defaultUserId || "").trim();
     const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
-    return this.request(`/channels/discovery${qs}`, {
+    return this.request(`/channels/detected${qs}`, {
       headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
     });
   }
@@ -243,36 +256,23 @@ export class ApiService {
   }
 
   advanceChannelStep(payload = {}) {
-    const resolvedUserId = String(
-      payload?.ownerId || payload?.userId || this.defaultUserId || ""
-    ).trim();
-    return this.request("/channels/onboarding/step", {
-      method: "POST",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
-      body: JSON.stringify({
-        ...payload,
-        ...(resolvedUserId ? { ownerId: resolvedUserId, userId: resolvedUserId } : {})
-      })
-    });
+    return this.configureChannel(payload);
   }
 
   confirmChannelRegistration(payload = {}) {
-    const resolvedUserId = String(
-      payload?.ownerId || payload?.userId || this.defaultUserId || ""
-    ).trim();
-    return this.request("/channels/confirm", {
-      method: "POST",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
-      body: JSON.stringify({
-        ...payload,
-        ...(resolvedUserId ? { ownerId: resolvedUserId, userId: resolvedUserId } : {})
-      })
+    return this.configureChannel(payload);
+  }
+
+  updateChannel(channelId, payload = {}) {
+    return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload)
     });
   }
 
   getVerifiedChannels(params = {}) {
     const qs = new URLSearchParams(params).toString();
-    return this.request(`/channels/verified?${qs}`);
+    return this.request(`/channels/verified${qs ? `?${qs}` : ""}`);
   }
 
   // ==================== Campaigns & Media ====================
@@ -306,7 +306,8 @@ export class ApiService {
 
   getMyCampaigns(advertiserId = "") {
     const resolvedId = String(advertiserId || this.defaultUserId || "").trim();
-    return this.request(`/campaigns/mine?advertiserId=${encodeURIComponent(resolvedId)}`, {
+    const qs = resolvedId ? `?advertiserId=${encodeURIComponent(resolvedId)}` : "";
+    return this.request(`/campaigns${qs}`, {
       headers: resolvedId ? { "x-user-id": resolvedId } : {}
     });
   }
@@ -329,7 +330,8 @@ export class ApiService {
 
   getPublishLogs(userId = "") {
     const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    return this.request(`/logs/publications?userId=${encodeURIComponent(resolvedUserId)}`);
+    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    return this.request(`/logs/publications${qs}`);
   }
 
   // ==================== Wallet & Referrals ====================
@@ -353,34 +355,12 @@ export class ApiService {
   }
 
   async getDepositHistory(userId = "") {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
-    try {
-      const data = await this.request(`/wallet/deposits${qs}`, {
-        headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
-      });
-      if (Array.isArray(data)) return data;
-      if (Array.isArray(data?.deposits)) return data.deposits;
-    } catch {
-      // الرجوع إلى نظرة المحفظة في حال عدم وجود مسار مستقل
-    }
-    const overview = await this.fetchWalletOverview(resolvedUserId);
+    const overview = await this.fetchWalletOverview(userId);
     return Array.isArray(overview?.deposits) ? overview.deposits : [];
   }
 
   async getWithdrawalHistory(userId = "") {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
-    try {
-      const data = await this.request(`/wallet/withdrawals${qs}`, {
-        headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
-      });
-      if (Array.isArray(data)) return data;
-      if (Array.isArray(data?.withdrawals)) return data.withdrawals;
-    } catch {
-      // الرجوع إلى نظرة المحفظة في حال عدم وجود مسار مستقل
-    }
-    const overview = await this.fetchWalletOverview(resolvedUserId);
+    const overview = await this.fetchWalletOverview(userId);
     return Array.isArray(overview?.withdrawals) ? overview.withdrawals : [];
   }
 
@@ -473,7 +453,8 @@ export class ApiService {
 
   getPendingAdminChannels(adminId = "") {
     const resolvedAdminId = String(adminId || this.defaultUserId || "").trim();
-    return this.request(`/admin/channels/pending?adminId=${encodeURIComponent(resolvedAdminId)}`);
+    const qs = resolvedAdminId ? `?adminId=${encodeURIComponent(resolvedAdminId)}` : "";
+    return this.request(`/admin/channels/pending${qs}`);
   }
 
   decideChannel(channelId, adminId = "", decision = "") {
@@ -486,7 +467,8 @@ export class ApiService {
 
   getAdminHealth(adminId = "") {
     const resolvedAdminId = String(adminId || this.defaultUserId || "").trim();
-    return this.request(`/admin/health?adminId=${encodeURIComponent(resolvedAdminId)}`);
+    const qs = resolvedAdminId ? `?adminId=${encodeURIComponent(resolvedAdminId)}` : "";
+    return this.request(`/admin/health${qs}`);
   }
 
   createBackup(adminId = "") {
@@ -548,7 +530,7 @@ export function fetchMeta() {
 }
 
 export function syncUser(payload) {
-  return requestApi("/users/sync", {
+  return requestApi("/auth/sync", {
     method: "POST",
     body: JSON.stringify(payload)
   });
@@ -559,15 +541,11 @@ export function initUser(userId, extra = {}) {
 }
 
 export function fetchNotifications(telegramId) {
-  return requestApi(`/notifications/${encodeURIComponent(telegramId)}`, {
-    headers: telegramId ? { "x-user-id": String(telegramId) } : {}
-  });
+  return getSharedApiClient(telegramId).getNotifications(telegramId);
 }
 
 export function fetchMyChannels(ownerTelegramId) {
-  return requestApi(`/channels?ownerTelegramId=${encodeURIComponent(ownerTelegramId)}`, {
-    headers: ownerTelegramId ? { "x-user-id": String(ownerTelegramId) } : {}
-  });
+  return getSharedApiClient(ownerTelegramId).getMyChannels(ownerTelegramId);
 }
 
 export function fetchVerifiedChannels() {
@@ -618,10 +596,7 @@ export function toggleFavoriteChannel(userIdOrTelegramId, channelId) {
 }
 
 export function fetchCampaigns(advertiserTelegramId) {
-  return requestApi(
-    `/campaigns?advertiserTelegramId=${encodeURIComponent(advertiserTelegramId)}`,
-    { headers: advertiserTelegramId ? { "x-user-id": String(advertiserTelegramId) } : {} }
-  );
+  return getSharedApiClient(advertiserTelegramId).getMyCampaigns(advertiserTelegramId);
 }
 
 export function createCampaign(payload) {
@@ -643,14 +618,12 @@ export function updateCampaign(campaignId, payload) {
 }
 
 export function fetchWallet(telegramId) {
-  return requestApi(`/wallet/${encodeURIComponent(telegramId)}`, {
-    headers: telegramId ? { "x-user-id": String(telegramId) } : {}
-  });
+  return getSharedApiClient(telegramId).fetchWalletOverview(telegramId);
 }
 
 export function depositFunds(payload) {
   const uid = payload?.telegramId || payload?.userId;
-  return requestApi("/wallet/deposit", {
+  return requestApi("/wallet/deposits", {
     method: "POST",
     body: JSON.stringify(payload),
     headers: uid ? { "x-user-id": String(uid) } : {}
@@ -659,7 +632,7 @@ export function depositFunds(payload) {
 
 export function withdrawFunds(payload) {
   const uid = payload?.telegramId || payload?.userId;
-  return requestApi("/wallet/withdraw", {
+  return requestApi("/wallet/withdrawals", {
     method: "POST",
     body: JSON.stringify(payload),
     headers: uid ? { "x-user-id": String(uid) } : {}
@@ -695,10 +668,7 @@ export function fetchReferrals(userId) {
 }
 
 export function fetchPendingAdminChannels(adminTelegramId) {
-  return requestApi(
-    `/admin/channels/pending?adminTelegramId=${encodeURIComponent(adminTelegramId)}`,
-    { headers: adminTelegramId ? { "x-user-id": String(adminTelegramId) } : {} }
-  );
+  return getSharedApiClient(adminTelegramId).getPendingAdminChannels(adminTelegramId);
 }
 
 export function decidePendingChannel(channelId, adminTelegramId, decision) {
