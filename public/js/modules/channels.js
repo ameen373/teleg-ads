@@ -1,22 +1,19 @@
 import { t, getLang } from "/js/language/i18n.js";
 import { showToast, showOnlyPanel, activateSection } from "/js/modules/ui.js";
+import {
+  fetchMyChannels,
+  createOrLinkChannel,
+  updateChannelSettings
+} from "/js/modules/api.js";
 
-async function safeImport(path) {
-  try {
-    return await import(path);
-  } catch {
-    return {};
-  }
-}
-
-let optionalApi = {};
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
 const expandedChannelIds = new Set();
 
-const helpersReady = safeImport("/js/modules/api.js").then((mod) => {
-  optionalApi = mod || {};
-});
+let latestChannelsState = {
+  channels: [],
+  preselectedCampaignChannelIds: []
+};
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -31,7 +28,7 @@ function safeTranslate(key, fallback = "") {
   try {
     if (typeof t === "function") {
       const result = t(key);
-      if (typeof result === "string" && result.trim() !== "") {
+      if (typeof result === "string" && result.trim() !== "" && result !== key) {
         return result;
       }
     }
@@ -53,9 +50,18 @@ function getErrorMessage(err) {
 function getStatusBadge(status) {
   const map = {
     approved: { label: safeTranslate("statusApproved", "Approved"), cls: "status-approved" },
-    pending_admin: { label: safeTranslate("statusPendingAdmin", "Pending Admin"), cls: "status-pending_admin" },
-    awaiting_setup: { label: safeTranslate("statusAwaitingSetup", "Awaiting Setup"), cls: "status-awaiting_setup" },
-    permission_lost: { label: safeTranslate("statusPermissionLost", "Bot Permission Lost"), cls: "status-permission_lost" },
+    pending_admin: {
+      label: safeTranslate("statusPendingAdmin", "Pending Admin"),
+      cls: "status-pending_admin"
+    },
+    awaiting_setup: {
+      label: safeTranslate("statusAwaitingSetup", "Awaiting Setup"),
+      cls: "status-awaiting_setup"
+    },
+    permission_lost: {
+      label: safeTranslate("statusPermissionLost", "Bot Permission Lost"),
+      cls: "status-permission_lost"
+    },
     rejected: { label: safeTranslate("statusRejected", "Rejected"), cls: "status-rejected" }
   };
   return map[status] || { label: String(status || "Active"), cls: "status-pending_admin" };
@@ -64,7 +70,11 @@ function getStatusBadge(status) {
 function getCategoryLabel(categoryId) {
   const lang = typeof getLang === "function" ? getLang() : "ar";
   const found = (window.__TELEGA_META__?.categories || []).find(
-    (c) => c.id === categoryId || c.name === categoryId || c.ar === categoryId || c.en === categoryId
+    (c) =>
+      c.id === categoryId ||
+      c.name === categoryId ||
+      c.ar === categoryId ||
+      c.en === categoryId
   );
   if (!found) return String(categoryId ?? "");
   return lang === "ar" ? found.ar : found.en;
@@ -79,21 +89,17 @@ function getAuthHeaders(userId = "") {
   try {
     const initData = window.Telegram?.WebApp?.initData;
     if (initData) {
+      headers["X-Telegram-Init-Data"] = initData;
       headers["x-telegram-init-data"] = initData;
     }
     if (userId) {
-      headers["x-telegram-user-id"] = String(userId);
+      headers["x-user-id"] = String(userId);
     }
   } catch {
     // تجاهل أخطاء الوصول إلى Telegram WebApp
   }
   return headers;
 }
-
-let latestChannelsState = {
-  channels: [],
-  preselectedCampaignChannelIds: []
-};
 
 export function getActiveChannelsState() {
   return {
@@ -186,8 +192,12 @@ function renderMyChannelsListElement(container, channels) {
       const cpmPrice = Number.isFinite(Number(ch?.cpmPrice)) ? Number(ch.cpmPrice) : 0;
       const lang = escapeHtml(ch?.language || "");
       const category = escapeHtml(getCategoryLabel(ch?.category));
-      const views = Number.isFinite(Number(ch?.totalViewsDelivered)) ? Number(ch.totalViewsDelivered) : 0;
-      const earned = Number.isFinite(Number(ch?.totalEarned)) ? Number(ch.totalEarned).toFixed(2) : "0.00";
+      const views = Number.isFinite(Number(ch?.totalViewsDelivered))
+        ? Number(ch.totalViewsDelivered)
+        : 0;
+      const earned = Number.isFinite(Number(ch?.totalEarned))
+        ? Number(ch.totalEarned).toFixed(2)
+        : "0.00";
       const safeId = escapeHtml(chId);
       const botAdminOk = isBotAdminInChannel(ch);
       const canPublishHere = ch?.status === "approved" && botAdminOk;
@@ -245,12 +255,17 @@ function renderMyChannelsListElement(container, channels) {
 }
 
 export async function loadAndRenderMyChannels(userId) {
-  if (userId) activeUserId = String(userId);
-  await helpersReady;
-  if (typeof optionalApi.fetchMyChannels !== "function") return;
-  const data = await optionalApi.fetchMyChannels(activeUserId || userId);
-  latestChannelsState.channels = Array.isArray(data?.channels) ? data.channels : [];
-  renderMyChannelsListElement(document.getElementById("my-channels-list"), latestChannelsState.channels);
+  try {
+    if (userId) activeUserId = String(userId);
+    const data = await fetchMyChannels(activeUserId || userId);
+    latestChannelsState.channels = Array.isArray(data?.channels) ? data.channels : [];
+    renderMyChannelsListElement(
+      document.getElementById("my-channels-list"),
+      latestChannelsState.channels
+    );
+  } catch (err) {
+    showToast(getErrorMessage(err));
+  }
 }
 
 export function initChannelsModule(apiServiceOrCtx) {
@@ -380,9 +395,10 @@ export function initChannelsModule(apiServiceOrCtx) {
       const isOpen = !target.classList.contains("hidden");
       if (isOpen) {
         syncBotLinks();
-        goToStep(selectedDetectedChannel && isBotAdminInChannel(selectedDetectedChannel) ? 2 : 1, {
-          silent: true
-        });
+        goToStep(
+          selectedDetectedChannel && isBotAdminInChannel(selectedDetectedChannel) ? 2 : 1,
+          { silent: true }
+        );
       } else {
         stopPolling();
       }
@@ -407,7 +423,9 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
 
     const title = escapeHtml(ch.title || ch.username || ch.chatId || "");
-    const username = ch.username ? `@${escapeHtml(String(ch.username).replace(/^@/, ""))}` : "";
+    const username = ch.username
+      ? `@${escapeHtml(String(ch.username).replace(/^@/, ""))}`
+      : "";
     const subs = Number.isFinite(Number(ch.subscribers)) ? Number(ch.subscribers) : 0;
     const isAdmin = isBotAdminInChannel(ch);
 
@@ -476,6 +494,10 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   async function fetchDetectedFromServer(userId = "") {
     try {
+      if (typeof apiService?.getDetectedChannels === "function") {
+        const data = await apiService.getDetectedChannels(userId);
+        return Array.isArray(data?.channels) ? data.channels : [];
+      }
       const query = userId ? `?userId=${encodeURIComponent(String(userId))}` : "";
       const resp = await fetch(`/api/channels/detected${query}`, {
         method: "GET",
@@ -490,58 +512,62 @@ export function initChannelsModule(apiServiceOrCtx) {
   }
 
   async function loadDetectedChannels(selectElement, { autoAdvance = false } = {}) {
-    const userId = resolveUserId();
-    let fetched = [];
+    try {
+      const userId = resolveUserId();
+      let fetched = [];
 
-    const serverDetected = await fetchDetectedFromServer(userId);
-    if (Array.isArray(serverDetected)) {
-      fetched = serverDetected;
-    } else if (typeof apiService?.getMyChannels === "function" && userId) {
-      const res = await apiService.getMyChannels(userId);
-      fetched = Array.isArray(res?.channels) ? res.channels : moduleState.channels;
-    } else {
-      fetched = moduleState.channels.filter((c) => isBotAdminInChannel(c));
-    }
-
-    if (isContextObj) {
-      apiServiceOrCtx.myChannels = fetched;
-    }
-    detectedChannelsList = fetched;
-
-    const adminChannels = fetched.filter((c) => isBotAdminInChannel(c));
-    const candidate = adminChannels[0] || null;
-
-    if (candidate) {
-      selectedDetectedChannel = candidate;
-      if (input && !input.value.trim() && candidate.username) {
-        input.value = String(candidate.username).startsWith("@")
-          ? String(candidate.username)
-          : `@${candidate.username}`;
+      const serverDetected = await fetchDetectedFromServer(userId);
+      if (Array.isArray(serverDetected)) {
+        fetched = serverDetected;
+      } else if (typeof apiService?.getMyChannels === "function" && userId) {
+        const res = await apiService.getMyChannels(userId);
+        fetched = Array.isArray(res?.channels) ? res.channels : moduleState.channels;
+      } else {
+        fetched = moduleState.channels.filter((c) => isBotAdminInChannel(c));
       }
-    } else {
-      selectedDetectedChannel = null;
-    }
 
-    syncDetectedSelectOptions(fetched);
-    if (selectElement && candidate && !selectElement.value) {
-      selectElement.value = String(candidate.id ?? candidate.chatId ?? "");
-    }
-    renderDetectedChannelPreview(selectedDetectedChannel);
-
-    if (candidate && isBotAdminInChannel(candidate)) {
-      if (botDetectionStatusEl) {
-        botDetectionStatusEl.textContent = `تم التعرف على إضافة البوت كمسؤول في "${candidate.title || candidate.username}". جارٍ الانتقال للخطوة الثانية...`;
+      if (isContextObj) {
+        apiServiceOrCtx.myChannels = fetched;
       }
-      if (autoAdvance && currentStep === 1) {
-        goToStep(2);
-      }
-      return true;
-    }
+      detectedChannelsList = fetched;
 
-    if (botDetectionStatusEl && currentStep === 1) {
-      botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول بصلاحية النشر في القناة العامة...`;
+      const adminChannels = fetched.filter((c) => isBotAdminInChannel(c));
+      const candidate = adminChannels[0] || null;
+
+      if (candidate) {
+        selectedDetectedChannel = candidate;
+        if (input && !input.value.trim() && candidate.username) {
+          input.value = String(candidate.username).startsWith("@")
+            ? String(candidate.username)
+            : `@${candidate.username}`;
+        }
+      } else {
+        selectedDetectedChannel = null;
+      }
+
+      syncDetectedSelectOptions(fetched);
+      if (selectElement && candidate && !selectElement.value) {
+        selectElement.value = String(candidate.id ?? candidate.chatId ?? "");
+      }
+      renderDetectedChannelPreview(selectedDetectedChannel);
+
+      if (candidate && isBotAdminInChannel(candidate)) {
+        if (botDetectionStatusEl) {
+          botDetectionStatusEl.textContent = `تم التعرف على إضافة البوت كمسؤول في "${candidate.title || candidate.username}". جارٍ الانتقال للخطوة الثانية...`;
+        }
+        if (autoAdvance && currentStep === 1) {
+          goToStep(2);
+        }
+        return true;
+      }
+
+      if (botDetectionStatusEl && currentStep === 1) {
+        botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول بصلاحية النشر في القناة العامة...`;
+      }
+      return false;
+    } catch {
+      return false;
     }
-    return false;
   }
 
   function startPollingIfOpen() {
@@ -563,36 +589,36 @@ export function initChannelsModule(apiServiceOrCtx) {
   }
 
   async function loadChannels() {
-    if (typeof apiService?.getMyChannels === "function") {
-      const userId = resolveUserId();
-      if (userId) {
-        try {
-          const res = await apiService.getMyChannels(userId);
-          if (Array.isArray(res?.channels)) {
-            moduleState.channels = res.channels;
-            if (isContextObj) {
-              apiServiceOrCtx.myChannels = res.channels;
+    try {
+      if (typeof apiService?.getMyChannels === "function") {
+        const userId = resolveUserId();
+        if (userId) {
+          try {
+            const res = await apiService.getMyChannels(userId);
+            if (Array.isArray(res?.channels)) {
+              moduleState.channels = res.channels;
+              if (isContextObj) {
+                apiServiceOrCtx.myChannels = res.channels;
+              }
+              renderMyChannelsList();
             }
-            renderMyChannelsList();
+          } catch {
+            // الانتقال إلى جلب القنوات في حال عدم توفر getMyChannels للمستخدم
           }
-        } catch {
-          // الانتقال إلى جلب القنوات في حال عدم توفر getMyChannels للمستخدم
         }
       }
-    }
 
-    if (!listContainer) {
-      return { channels: [...moduleState.channels] };
-    }
-
-    if (!apiService || typeof apiService.getChannels !== "function") {
-      if (!moduleState.channels.length) {
-        renderEmptyState();
+      if (!listContainer) {
+        return { channels: [...moduleState.channels] };
       }
-      return { channels: [...moduleState.channels] };
-    }
 
-    try {
+      if (!apiService || typeof apiService.getChannels !== "function") {
+        if (!moduleState.channels.length) {
+          renderEmptyState();
+        }
+        return { channels: [...moduleState.channels] };
+      }
+
       const res = await apiService.getChannels();
       const channels = Array.isArray(res?.channels) ? res.channels : moduleState.channels;
       moduleState.channels = channels;
@@ -841,16 +867,13 @@ export function initChannelsModule(apiServiceOrCtx) {
       )?.value;
 
       try {
-        await helpersReady;
-        if (typeof optionalApi.createOrLinkChannel === "function") {
-          await optionalApi.createOrLinkChannel({
-            ownerTelegramId: uid,
-            chatId,
-            cpmPrice,
-            language,
-            category
-          });
-        }
+        await createOrLinkChannel({
+          ownerTelegramId: uid,
+          chatId,
+          cpmPrice,
+          language,
+          category
+        });
         e.target.reset();
         setPanelState("add-channel-wizard", false);
         await loadAndRenderMyChannels(uid);
@@ -880,10 +903,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         const cpmPrice = selectEl ? Number(selectEl.value) : 1;
         const uid = resolveUserId();
         try {
-          await helpersReady;
-          if (typeof optionalApi.updateChannelSettings === "function") {
-            await optionalApi.updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
-          }
+          await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
           await loadAndRenderMyChannels(uid);
           showToast("تم تحديث سعر القناة");
         } catch (err) {
