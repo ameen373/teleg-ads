@@ -32,12 +32,50 @@ const STORAGE_KEY = "telega_ads_lang";
 const FALLBACK_LANG = "ar";
 const dictionaries = { ar, en };
 
-let currentLang = readSavedLang() || FALLBACK_LANG;
+let currentLang = FALLBACK_LANG;
+
+function normalizeSupportedLang(code) {
+  try {
+    if (!code) return null;
+    const normalized = String(code).trim().toLowerCase().split(/[-_]/)[0];
+    return Object.prototype.hasOwnProperty.call(dictionaries, normalized) ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+function getTelegramWebAppLang() {
+  try {
+    const tgLang =
+      window?.Telegram?.WebApp?.initDataUnsafe?.user?.language_code ||
+      window?.Telegram?.WebApp?.initDataUnsafe?.user?.languageCode ||
+      "";
+    return normalizeSupportedLang(tgLang);
+  } catch {
+    return null;
+  }
+}
+
+function getBrowserLang() {
+  try {
+    const candidates = Array.isArray(navigator?.languages) && navigator.languages.length
+      ? navigator.languages
+      : [navigator?.language || ""];
+
+    for (const lang of candidates) {
+      const matched = normalizeSupportedLang(lang);
+      if (matched) return matched;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function readSavedLang() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return saved && dictionaries[saved] ? saved : null;
+    return normalizeSupportedLang(saved);
   } catch {
     return null;
   }
@@ -63,7 +101,7 @@ function lookupKey(dict, key) {
   if (Object.prototype.hasOwnProperty.call(dict, key)) {
     return dict[key];
   }
-  return key
+  return String(key)
     .split(".")
     .reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : undefined), dict);
 }
@@ -76,16 +114,20 @@ export function detectSmartLanguage(tgUserLangCode) {
   }
 
   try {
-    if (tgUserLangCode) {
-      const normalized = String(tgUserLangCode).toLowerCase().split("-")[0];
-      if (dictionaries[normalized]) {
-        currentLang = normalized;
-        return normalized;
-      }
+    const explicitTg = normalizeSupportedLang(tgUserLangCode);
+    if (explicitTg) {
+      currentLang = explicitTg;
+      return explicitTg;
     }
 
-    const browserLang = (navigator.language || "").toLowerCase().split("-")[0];
-    if (dictionaries[browserLang]) {
+    const webAppTg = getTelegramWebAppLang();
+    if (webAppTg) {
+      currentLang = webAppTg;
+      return webAppTg;
+    }
+
+    const browserLang = getBrowserLang();
+    if (browserLang) {
       currentLang = browserLang;
       return browserLang;
     }
@@ -102,7 +144,7 @@ export function detectInitialLanguage(tgLangCode) {
 }
 
 export function setLanguage(langCode) {
-  const target = dictionaries[langCode] ? langCode : FALLBACK_LANG;
+  const target = normalizeSupportedLang(langCode) || FALLBACK_LANG;
   currentLang = target;
   writeSavedLang(target);
   applyTranslations();
@@ -122,43 +164,66 @@ export function getLang() {
 }
 
 export function t(key) {
-  const activeDict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
-  const fallbackDict = dictionaries[FALLBACK_LANG];
-  return lookupKey(activeDict, key) ?? lookupKey(fallbackDict, key) ?? key;
+  try {
+    const activeDict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
+    const fallbackDict = dictionaries[FALLBACK_LANG];
+    const value = lookupKey(activeDict, key) ?? lookupKey(fallbackDict, key);
+    return value !== undefined ? value : key;
+  } catch {
+    return key;
+  }
 }
 
 export function applyTranslations() {
-  if (typeof document === "undefined") return;
+  try {
+    if (typeof document === "undefined") return;
 
-  const dict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
+    const dict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
 
-  document.documentElement.lang = currentLang;
-  document.documentElement.dir = resolveDir(currentLang, dict);
+    document.documentElement.lang = currentLang;
+    document.documentElement.dir = resolveDir(currentLang, dict);
 
-  const flagEl = document.getElementById("current-flag");
-  if (flagEl && dict.flag) {
-    flagEl.textContent = dict.flag;
+    const flagEl = document.getElementById("current-flag");
+    if (flagEl && dict.flag) {
+      flagEl.textContent = dict.flag;
+    }
+
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      try {
+        const key = el.getAttribute("data-i18n");
+        if (key) {
+          el.textContent = t(key);
+        }
+      } catch {
+        // تجاهل خطأ عنصر فردي دون تعطيل بقية العناصر
+      }
+    });
+
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+      try {
+        const key = el.getAttribute("data-i18n-placeholder");
+        if (key) {
+          el.setAttribute("placeholder", t(key));
+        }
+      } catch {
+        // تجاهل خطأ عنصر فردي دون تعطيل بقية العناصر
+      }
+    });
+
+    const toggleLabel = currentLang === "ar" ? "EN" : "AR";
+    ["langToggleBtn", "btn-toggle-lang"].forEach((id) => {
+      try {
+        const btn = document.getElementById(id);
+        if (btn) {
+          btn.textContent = toggleLabel;
+        }
+      } catch {
+        // تجاهل خطأ زر التبديل
+      }
+    });
+  } catch {
+    // تجاهل أي خطأ عام أثناء تطبيق الترجمة
   }
-
-  document.querySelectorAll("[data-i18n]").forEach((el) => {
-    const key = el.getAttribute("data-i18n");
-    if (key) {
-      el.textContent = t(key);
-    }
-  });
-
-  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
-    const key = el.getAttribute("data-i18n-placeholder");
-    if (key) {
-      el.setAttribute("placeholder", t(key));
-    }
-  });
-
-  const toggleLabel = currentLang === "ar" ? "EN" : "AR";
-  ["langToggleBtn", "btn-toggle-lang"].forEach((id) => {
-    const btn = document.getElementById(id);
-    if (btn) {
-      btn.textContent = toggleLabel;
-    }
-  });
 }
+
+currentLang = detectSmartLanguage();
