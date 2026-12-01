@@ -10,8 +10,8 @@
       "destination": "/server.js"
     },
     {
-      "source": "/(.*)",
-      "destination": "/server.js"
+      "source": "/((?!api/|webhook/|css/|js/|.*\\..*).*)",
+      "destination": "/public/index.html"
     }
   ]
 }
