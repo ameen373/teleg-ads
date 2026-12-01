@@ -82,8 +82,21 @@ html {
   overscroll-behavior-y: contain;
 }
 
+html[dir="rtl"] body,
+html[dir="rtl"] .viewport,
+html[dir="rtl"] .modal-sheet,
+html[dir="rtl"] .modal-card {
+  text-align: right;
+}
+
+html[dir="ltr"] body,
+html[dir="ltr"] .viewport,
+html[dir="ltr"] .modal-sheet,
+html[dir="ltr"] .modal-card {
+  text-align: left;
+}
+
 body {
-  margin: 0;
   background-color: var(--bg-primary);
   background-image:
     radial-gradient(ellipse 80% 50% at 85% -5%, rgba(42, 171, 238, 0.16), transparent 60%),
@@ -100,7 +113,6 @@ body {
   -webkit-user-select: none;
 }
 
-/* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -140,23 +152,27 @@ pre {
 .hidden,
 .collapsible-panel.hidden,
 .wallet-history-panel.hidden,
-.wallet-operation-panel.hidden {
+.wallet-operation-panel.hidden,
+.channel-step-box.hidden,
+.campaign-step-box.hidden,
+.modal.hidden,
+.modal-backdrop.hidden {
   display: none !important;
 }
 
-/* Admin elements stay hidden by default unless explicitly unlocked */
+/* Admin elements stay hidden by default unless server-verified */
 .hidden-admin,
-#section-admin:not(.owner-unlocked) {
+#section-admin:not(.owner-unlocked),
+#nav-admin-btn:not(.owner-unlocked) {
   display: none !important;
 }
 
-.hidden-admin.owner-unlocked {
-  display: flex !important;
-}
-
-section.hidden-admin.owner-unlocked,
 #section-admin.owner-unlocked {
   display: block !important;
+}
+
+#nav-admin-btn.owner-unlocked {
+  display: flex !important;
 }
 
 /* =========================================================
@@ -436,7 +452,7 @@ section.hidden-admin.owner-unlocked,
 }
 
 .nav-tab {
-  padding: 10px 10px;
+  padding: 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
@@ -495,7 +511,6 @@ section.hidden-admin.owner-unlocked,
 }
 
 .section-header h1 {
-  margin: 0;
   font-size: 1.5rem;
   font-weight: 800;
   letter-spacing: -0.02em;
@@ -506,7 +521,6 @@ section.hidden-admin.owner-unlocked,
   font-weight: 700;
 }
 
-/* Scoped exclusively to #section-admin */
 #section-admin .section-header {
   flex-direction: row;
   align-items: center;
@@ -550,7 +564,6 @@ section.hidden-admin.owner-unlocked,
 }
 
 .panel-header h3 {
-  margin: 0;
   font-size: 1rem;
   font-weight: 700;
 }
@@ -856,7 +869,6 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   flex-shrink: 0;
 }
 
-/* Compact Balance Mini-Icon Cards */
 .balance-value {
   display: block;
   font-size: 1.04rem;
@@ -931,6 +943,32 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   color: #fbbf24;
 }
 
+.budget-warning-text {
+  color: #ef4444;
+  margin-top: 6px;
+}
+
+.label-inline {
+  margin: 0;
+}
+
+.selectable-channels-box {
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.filter-scroll-row {
+  overflow-x: auto;
+}
+
+.form-group-reset {
+  margin-bottom: 0;
+}
+
+.btn-align-end {
+  align-self: flex-end;
+}
+
 .card,
 .progressive-box,
 .drawer-panel {
@@ -946,7 +984,6 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
 .card h2,
 .card h3,
 .card-title {
-  margin-top: 0;
   margin-bottom: 10px;
   font-weight: 700;
 }
@@ -1294,7 +1331,7 @@ select:focus {
 
 .wizard-steps {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   margin-bottom: 14px;
 }
@@ -2101,7 +2138,6 @@ select:focus {
 }
 
 .modal-header h3 {
-  margin: 0;
   font-weight: 800;
 }
 
