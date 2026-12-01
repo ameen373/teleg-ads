@@ -63,9 +63,15 @@ function getStatusBadge(status) {
 
 function getCategoryLabel(categoryId) {
   const lang = typeof getLang === "function" ? getLang() : "ar";
-  const found = (window.__TELEGA_META__?.categories || []).find((c) => c.id === categoryId);
+  const found = (window.__TELEGA_META__?.categories || []).find(
+    (c) => c.id === categoryId || c.name === categoryId || c.ar === categoryId || c.en === categoryId
+  );
   if (!found) return String(categoryId ?? "");
   return lang === "ar" ? found.ar : found.en;
+}
+
+function isBotAdminInChannel(ch) {
+  return Boolean(ch?.botHasAdmin ?? ch?.botIsAdmin);
 }
 
 function getAuthHeaders() {
@@ -129,7 +135,11 @@ export function populateChannelSelects(languages = [], categories = []) {
     const el = document.getElementById(id);
     if (el) {
       el.innerHTML = languages
-        .map((lang) => `<option value="${escapeHtml(lang)}">${escapeHtml(lang)}</option>`)
+        .map((lang) => {
+          const val = typeof lang === "string" ? lang : lang?.code || lang?.name || "";
+          const label = typeof lang === "string" ? lang : lang?.label || lang?.name || val;
+          return `<option value="${escapeHtml(val)}">${escapeHtml(label)}</option>`;
+        })
         .join("");
     }
   });
@@ -138,7 +148,11 @@ export function populateChannelSelects(languages = [], categories = []) {
     const el = document.getElementById(id);
     if (el) {
       el.innerHTML = categories
-        .map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`)
+        .map((cat) => {
+          const val = typeof cat === "string" ? cat : cat?.id || cat?.name || "";
+          const label = typeof cat === "string" ? cat : cat?.ar || cat?.name || val;
+          return `<option value="${escapeHtml(val)}">${escapeHtml(label)}</option>`;
+        })
         .join("");
     }
   });
@@ -172,7 +186,8 @@ function renderMyChannelsListElement(container, channels) {
       const views = Number.isFinite(Number(ch?.totalViewsDelivered)) ? Number(ch.totalViewsDelivered) : 0;
       const earned = Number.isFinite(Number(ch?.totalEarned)) ? Number(ch.totalEarned).toFixed(2) : "0.00";
       const safeId = escapeHtml(chId);
-      const canPublishHere = ch?.status === "approved";
+      const botAdminOk = isBotAdminInChannel(ch);
+      const canPublishHere = ch?.status === "approved" && botAdminOk;
 
       return `
         <div class="item-card" data-channel-id="${safeId}">
@@ -202,7 +217,7 @@ function renderMyChannelsListElement(container, channels) {
           <p class="hint-text">المشاهدات المحققة: ${views} | الأرباح: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
-            <div>Bot Admin: <strong>${ch?.botIsAdmin || ch?.botHasAdmin ? "Yes" : "No"}</strong></div>
+            <div>Bot Admin: <strong>${botAdminOk ? "Yes ✓" : "No ✕"}</strong></div>
             <div class="inline-two" style="margin-top:10px;">
               <label class="field">
                 <span>Price ($1 - $3)</span>
@@ -306,7 +321,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     ).replace(/^@/, "");
     activeBotUsername = cleanBot;
     if (addBotLinkEl) {
-      addBotLinkEl.href = `https://t.me/${cleanBot}?startchannel=admin`;
+      addBotLinkEl.href = `https://t.me/${cleanBot}?startchannel=true&admin=post_messages+edit_messages+delete_messages`;
       addBotLinkEl.textContent = `إضافة @${cleanBot} كمسؤول في القناة`;
     }
   }
@@ -362,7 +377,9 @@ export function initChannelsModule(apiServiceOrCtx) {
       const isOpen = !target.classList.contains("hidden");
       if (isOpen) {
         syncBotLinks();
-        goToStep(selectedDetectedChannel ? 2 : 1, { silent: true });
+        goToStep(selectedDetectedChannel && isBotAdminInChannel(selectedDetectedChannel) ? 2 : 1, {
+          silent: true
+        });
       } else {
         stopPolling();
       }
@@ -389,7 +406,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     const title = escapeHtml(ch.title || ch.username || ch.chatId || "");
     const username = ch.username ? `@${escapeHtml(String(ch.username).replace(/^@/, ""))}` : "";
     const subs = Number.isFinite(Number(ch.subscribers)) ? Number(ch.subscribers) : 0;
-    const isAdmin = Boolean(ch.botHasAdmin ?? ch.botIsAdmin);
+    const isAdmin = isBotAdminInChannel(ch);
 
     detectedChannelCardEl.innerHTML = `
       <div class="item-top">
@@ -456,9 +473,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   async function fetchDetectedFromServer() {
     try {
-      const hint = input?.value?.trim() || "";
-      const qs = hint ? `?channel=${encodeURIComponent(hint)}` : "";
-      const resp = await fetch(`/api/channels/detected${qs}`, {
+      const resp = await fetch("/api/channels/detected", {
         method: "GET",
         headers: getAuthHeaders()
       });
@@ -475,27 +490,22 @@ export function initChannelsModule(apiServiceOrCtx) {
     let fetched = [];
 
     const serverDetected = await fetchDetectedFromServer();
-    if (Array.isArray(serverDetected) && serverDetected.length > 0) {
+    if (Array.isArray(serverDetected)) {
       fetched = serverDetected;
     } else if (typeof apiService?.getMyChannels === "function" && userId) {
       const res = await apiService.getMyChannels(userId);
       fetched = Array.isArray(res?.channels) ? res.channels : moduleState.channels;
-    } else if (Array.isArray(serverDetected)) {
-      fetched = moduleState.channels.filter((c) => c?.botHasAdmin || c?.botIsAdmin);
     } else {
-      fetched = moduleState.channels;
+      fetched = moduleState.channels.filter((c) => isBotAdminInChannel(c));
     }
 
     if (isContextObj) {
       apiServiceOrCtx.myChannels = fetched;
     }
-    if (fetched.length > 0) {
-      moduleState.channels = fetched;
-    }
     detectedChannelsList = fetched;
 
-    const adminChannels = fetched.filter((c) => Boolean(c?.botHasAdmin ?? c?.botIsAdmin));
-    const candidate = adminChannels[0] || fetched[0] || null;
+    const adminChannels = fetched.filter((c) => isBotAdminInChannel(c));
+    const candidate = adminChannels[0] || null;
 
     if (candidate) {
       selectedDetectedChannel = candidate;
@@ -504,6 +514,8 @@ export function initChannelsModule(apiServiceOrCtx) {
           ? String(candidate.username)
           : `@${candidate.username}`;
       }
+    } else {
+      selectedDetectedChannel = null;
     }
 
     syncDetectedSelectOptions(fetched);
@@ -512,7 +524,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
     renderDetectedChannelPreview(selectedDetectedChannel);
 
-    if (candidate && Boolean(candidate.botHasAdmin ?? candidate.botIsAdmin)) {
+    if (candidate && isBotAdminInChannel(candidate)) {
       if (botDetectionStatusEl) {
         botDetectionStatusEl.textContent = `تم التعرف على إضافة البوت كمسؤول في "${candidate.title || candidate.username}". جارٍ الانتقال للخطوة الثانية...`;
       }
@@ -523,7 +535,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
 
     if (botDetectionStatusEl && currentStep === 1) {
-      botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول في القناة...`;
+      botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول بصلاحية النشر في القناة العامة...`;
     }
     return false;
   }
@@ -560,7 +572,7 @@ export function initChannelsModule(apiServiceOrCtx) {
             renderMyChannelsList();
           }
         } catch {
-          // الانتقال إلى جلب القنوات العامة في حال عدم توفر getMyChannels للمستخدم
+          // الانتقال إلى جلب القنوات في حال عدم توفر getMyChannels للمستخدم
         }
       }
     }
@@ -583,6 +595,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (isContextObj) {
         apiServiceOrCtx.myChannels = channels;
       }
+      renderMyChannelsList();
 
       if (channels.length === 0) {
         renderEmptyState();
@@ -599,7 +612,7 @@ export function initChannelsModule(apiServiceOrCtx) {
             ? Number(ch.subscribers)
             : 0;
           const status = escapeHtml(ch?.status || "Active");
-          const canPublishHere = ch?.status === "approved";
+          const canPublishHere = ch?.status === "approved" && isBotAdminInChannel(ch);
 
           return `
             <div class="glass-panel data-card">
