@@ -29,7 +29,10 @@ function canAccessAdminSection() {
   const adminSection = document.getElementById("section-admin");
   const adminNavBtn = document.getElementById("nav-admin-btn");
   if (!adminSection || !adminNavBtn) return false;
-  if (adminSection.classList.contains("hidden-admin") && !adminSection.classList.contains("owner-unlocked")) {
+  if (
+    adminSection.classList.contains("hidden-admin") &&
+    !adminSection.classList.contains("owner-unlocked")
+  ) {
     return false;
   }
   return true;
@@ -57,12 +60,14 @@ export function formatDate(isoString) {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return String(isoString);
   try {
-    return date.toLocaleString("ar-EG", {
+    const activeLang = typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "ar";
+    const locale = String(activeLang).toLowerCase().startsWith("en") ? "en-US" : "ar-EG";
+    return date.toLocaleString(locale, {
       year: "numeric",
       month: "short",
       day: "numeric",
       hour: "2-digit",
-      minute: "2-digit",
+      minute: "2-digit"
     });
   } catch {
     return date.toISOString();
@@ -77,22 +82,36 @@ export function getTransactionIcon(type) {
     referral_commission: "🤝",
     campaign_spend: "📢",
     campaign_refund: "↩️",
-    withdrawal_fee: "🧾",
+    withdrawal_fee: "🧾"
   };
   return map[type] || "💳";
 }
 
 export function getTransactionTypeLabel(type) {
-  const map = {
+  const keyMap = {
+    deposit: "tx_deposit",
+    withdrawal: "tx_withdrawal",
+    earning: "tx_earning",
+    referral_commission: "tx_referral_commission",
+    campaign_spend: "tx_campaign_spend",
+    campaign_refund: "tx_campaign_refund",
+    withdrawal_fee: "tx_withdrawal_fee"
+  };
+  const fallbackMap = {
     deposit: "إيداع USDT - BEP20",
     withdrawal: "سحب USDT - TRC20",
     earning: "ربح مكتسب",
     referral_commission: "عمولة إحالة (10%)",
     campaign_spend: "صرف حملة إعلانية",
     campaign_refund: "استرداد ميزانية حملة",
-    withdrawal_fee: "رسوم سحب",
+    withdrawal_fee: "رسوم سحب"
   };
-  return map[type] || String(type || "");
+  const i18nKey = keyMap[type];
+  if (i18nKey) {
+    const translated = safeT(i18nKey);
+    if (translated && translated !== i18nKey) return translated;
+  }
+  return fallbackMap[type] || String(type || "");
 }
 
 export async function copyToClipboard(text) {
@@ -275,7 +294,7 @@ export function openLanguageModal(onLanguageChanged) {
       ? isSelected
         ? "<span>✓</span>"
         : ""
-      : `<span class="badge-soon">Soon</span>`;
+      : `<span class="badge-soon">${escapeHtml(safeT("soon") || "Soon")}</span>`;
 
     btn.innerHTML = `<span>${safeFlag} &nbsp; ${safeLabel}</span>${rightBadge}`;
 
