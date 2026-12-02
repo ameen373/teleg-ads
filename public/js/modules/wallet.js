@@ -161,14 +161,14 @@ export function buildUnifiedReferralLink(userId, getBotUsername) {
 function buildReferralShareMessage(referralLink) {
   const headline = safeTranslate(
     "referralShareHeadline",
-    "🌟 انضم إلى شبكة Telega.ads وحقق نجاحك الإعلاني!"
+    "🌟 انضم إلى شبكة Telega Ads وحقق نجاحك الإعلاني!"
   );
   const subline = safeTranslate(
     "referralShareSubline",
     "🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة."
   );
 
-  const brandWord = "Telega.ads";
+  const brandWord = "Telega Ads";
   const formattedHeadline = headline.includes(brandWord)
     ? headline.replace(brandWord, `<a href="${escapeHtml(referralLink)}">${brandWord}</a>`)
     : `${escapeHtml(headline)} <a href="${escapeHtml(referralLink)}">${brandWord}</a>`;
