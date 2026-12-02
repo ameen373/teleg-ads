@@ -344,10 +344,14 @@ pre {
 /* =========================================================
    5. TOP BARS, NAVIGATION TABS & HEADER CONTROLS
    ========================================================= */
-.top-bar {
+.top-bar,
+.topbar {
   position: sticky;
   top: 0;
   z-index: var(--z-topbar);
+}
+
+.top-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -360,9 +364,6 @@ pre {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: var(--z-topbar);
 }
 
 .topbar-inner {
@@ -479,9 +480,13 @@ pre {
 /* =========================================================
    6. VIEW SECTIONS, PANELS & HEADERS
    ========================================================= */
-.view-section {
+.view-section,
+.tab-section {
   display: none;
   opacity: 0;
+}
+
+.view-section {
   transform: none;
 }
 
@@ -490,11 +495,6 @@ pre {
   opacity: 1;
   transform: none;
   animation: sectionEntrance 0.32s var(--transition-smooth);
-}
-
-.tab-section {
-  display: none;
-  opacity: 0;
 }
 
 .tab-section.active {
@@ -724,16 +724,18 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   margin-bottom: 16px;
 }
 
-.wallet-primary-actions {
+.wallet-primary-actions,
+.wallet-history-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
+}
+
+.wallet-primary-actions {
   gap: 12px;
   margin-bottom: 14px;
 }
 
 .wallet-history-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
   gap: 10px;
   margin-bottom: 18px;
 }
@@ -1757,26 +1759,55 @@ select:focus {
 
 .badge.approved,
 .badge.completed,
-.pill-approved {
+.pill-approved,
+.status-approved,
+.status-active,
+.status-completed {
   color: #34d399;
   background: var(--success-soft);
+}
+
+.badge.approved,
+.badge.completed,
+.pill-approved {
   border-color: rgba(16, 185, 129, 0.35);
 }
 
 .badge.pending,
 .badge.pending_review,
 .badge.processing,
-.pill-pending {
+.pill-pending,
+.status-pending,
+.status-pending_admin,
+.status-pending_review,
+.status-paused,
+.status-scheduled,
+.status-awaiting_setup,
+.status-discovered {
   color: #fbbf24;
   background: var(--warning-soft);
+}
+
+.badge.pending,
+.badge.pending_review,
+.badge.processing,
+.pill-pending {
   border-color: rgba(245, 158, 11, 0.35);
 }
 
 .badge.rejected,
 .badge.failed,
-.pill-rejected {
+.pill-rejected,
+.status-rejected,
+.status-permission_lost,
+.status-bot_removed {
   color: #f87171;
   background: var(--danger-soft);
+}
+
+.badge.rejected,
+.badge.failed,
+.pill-rejected {
   border-color: rgba(239, 68, 68, 0.35);
 }
 
@@ -1786,31 +1817,6 @@ select:focus {
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 700;
-}
-
-.status-approved,
-.status-active,
-.status-completed {
-  background: var(--success-soft);
-  color: #34d399;
-}
-
-.status-pending,
-.status-pending_admin,
-.status-pending_review,
-.status-paused,
-.status-scheduled,
-.status-awaiting_setup,
-.status-discovered {
-  background: var(--warning-soft);
-  color: #fbbf24;
-}
-
-.status-rejected,
-.status-permission_lost,
-.status-bot_removed {
-  background: var(--danger-soft);
-  color: #f87171;
 }
 
 .admin-badge {
