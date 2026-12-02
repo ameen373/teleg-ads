@@ -198,10 +198,14 @@ function hideAllAdminPanels(exceptPanel = null) {
   }
 }
 
+function closeAdminPanels() {
+  hideAllAdminPanels(null);
+  activeAdminPanel = null;
+}
+
 function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
   if (!serverVerifiedAdmin) {
-    hideAllAdminPanels(null);
-    activeAdminPanel = null;
+    closeAdminPanels();
     return false;
   }
 
@@ -210,8 +214,7 @@ function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
   const financePanel = document.getElementById("admin-finance-panel");
 
   if (toggleIfSame && activeAdminPanel === panelName) {
-    hideAllAdminPanels(null);
-    activeAdminPanel = null;
+    closeAdminPanels();
     return false;
   }
 
@@ -584,6 +587,24 @@ function bindPendingChannelsList() {
   });
 }
 
+async function runAdminFinanceAction({
+  actionFn,
+  successMessage,
+  errorMessage,
+  refreshWallet = false
+}) {
+  try {
+    await actionFn();
+    notify(successMessage, "success");
+    await loadAdminPanel({ silentMissingKey: true });
+    if (refreshWallet) {
+      await currentWalletRefresh();
+    }
+  } catch (err) {
+    notify(err?.message || errorMessage, "error");
+  }
+}
+
 export function bindAdminEvents(onWalletRefresh) {
   if (typeof onWalletRefresh === "function") {
     currentWalletRefresh = onWalletRefresh;
@@ -594,10 +615,7 @@ export function bindAdminEvents(onWalletRefresh) {
   const closeFinanceBtn = document.getElementById("btn-close-admin-finance");
   if (closeFinanceBtn && !closeFinanceBtn.dataset.bound) {
     closeFinanceBtn.dataset.bound = "true";
-    closeFinanceBtn.addEventListener("click", () => {
-      hideAllAdminPanels(null);
-      activeAdminPanel = null;
-    });
+    closeFinanceBtn.addEventListener("click", closeAdminPanels);
   }
 
   const loadBtn = document.getElementById("loadAdminDataBtn");
@@ -623,8 +641,7 @@ export function bindAdminEvents(onWalletRefresh) {
     if (!(target instanceof Element)) return;
 
     if (target.closest(".admin-close-workspace-btn")) {
-      hideAllAdminPanels(null);
-      activeAdminPanel = null;
+      closeAdminPanels();
       return;
     }
 
@@ -645,62 +662,76 @@ export function bindAdminEvents(onWalletRefresh) {
     }
 
     if (approveBtn) {
-      try {
-        const id = approveBtn.getAttribute("data-id");
-        await callReviewDeposit(adminKey, id, "approve", "تم التحقق من التحويل");
-        notify("تمت الموافقة على الإيداع وإضافة الرصيد", "success");
-        await loadAdminPanel({ silentMissingKey: true });
-        await currentWalletRefresh();
-      } catch (err) {
-        notify(err?.message || "تعذر اعتماد الإيداع", "error");
-      }
+      const id = approveBtn.getAttribute("data-id");
+      await runAdminFinanceAction({
+        actionFn: () => callReviewDeposit(adminKey, id, "approve", "تم التحقق من التحويل"),
+        successMessage: "تمت الموافقة على الإيداع وإضافة الرصيد",
+        errorMessage: "تعذر اعتماد الإيداع",
+        refreshWallet: true
+      });
       return;
     }
 
     if (rejectDepBtn) {
-      try {
-        const id = rejectDepBtn.getAttribute("data-id");
-        await callReviewDeposit(adminKey, id, "reject", "تعذر التحقق من المعاملة");
-        notify("تم رفض طلب الإيداع", "success");
-        await loadAdminPanel({ silentMissingKey: true });
-      } catch (err) {
-        notify(err?.message || "تعذر رفض الإيداع", "error");
-      }
+      const id = rejectDepBtn.getAttribute("data-id");
+      await runAdminFinanceAction({
+        actionFn: () => callReviewDeposit(adminKey, id, "reject", "تعذر التحقق من المعاملة"),
+        successMessage: "تم رفض طلب الإيداع",
+        errorMessage: "تعذر رفض الإيداع",
+        refreshWallet: false
+      });
       return;
     }
 
     if (updateWdBtn) {
-      try {
-        const id = updateWdBtn.getAttribute("data-id") || "";
-        const escapedId = escapeAttrSelector(id);
-        const selectEl = document.querySelector(`.wd-step-select[data-id="${escapedId}"]`);
-        const hashEl = document.querySelector(`.wd-txhash-input[data-id="${escapedId}"]`);
-        await callUpdateWithdrawalStep(adminKey, id, {
-          step: selectEl ? selectEl.value : "under_review",
-          txHash: hashEl ? hashEl.value.trim() : ""
-        });
-        notify("تم تحديث مرحلة طلب السحب", "success");
-        await loadAdminPanel({ silentMissingKey: true });
-        await currentWalletRefresh();
-      } catch (err) {
-        notify(err?.message || "تعذر تحديث مرحلة السحب", "error");
-      }
+      const id = updateWdBtn.getAttribute("data-id") || "";
+      const escapedId = escapeAttrSelector(id);
+      const selectEl = document.querySelector(`.wd-step-select[data-id="${escapedId}"]`);
+      const hashEl = document.querySelector(`.wd-txhash-input[data-id="${escapedId}"]`);
+      await runAdminFinanceAction({
+        actionFn: () =>
+          callUpdateWithdrawalStep(adminKey, id, {
+            step: selectEl ? selectEl.value : "under_review",
+            txHash: hashEl ? hashEl.value.trim() : ""
+          }),
+        successMessage: "تم تحديث مرحلة طلب السحب",
+        errorMessage: "تعذر تحديث مرحلة السحب",
+        refreshWallet: true
+      });
       return;
     }
 
     if (rejectWdBtn) {
-      try {
-        const id = rejectWdBtn.getAttribute("data-id");
-        await callUpdateWithdrawalStep(adminKey, id, {
-          reject: true,
-          adminNote: "تم رفض طلب السحب وإرجاع الرصيد"
-        });
-        notify("تم رفض السحب وإرجاع المبلغ للأرباح المتاحة", "success");
-        await loadAdminPanel({ silentMissingKey: true });
-        await currentWalletRefresh();
-      } catch (err) {
-        notify(err?.message || "تعذر رفض طلب السحب", "error");
-      }
+      const id = rejectWdBtn.getAttribute("data-id");
+      await runAdminFinanceAction({
+        actionFn: () =>
+          callUpdateWithdrawalStep(adminKey, id, {
+            reject: true,
+            adminNote: "تم رفض طلب السحب وإرجاع الرصيد"
+          }),
+        successMessage: "تم رفض السحب وإرجاع المبلغ للأرباح المتاحة",
+        errorMessage: "تعذر رفض طلب السحب",
+        refreshWallet: true
+      });
+    }
+  });
+}
+
+function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
+  const btn = document.querySelector(selector);
+  if (!btn || btn.dataset.bound) return;
+  btn.dataset.bound = "true";
+  btn.addEventListener("click", async () => {
+    try {
+      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+      if (!ok || !workspace) return;
+
+      const opened = openAdminPanel("workspace", { toggleIfSame: true });
+      if (!opened) return;
+
+      await handler(workspace);
+    } catch (err) {
+      notify(err?.message || errorFallback, "error");
     }
   });
 }
@@ -721,8 +752,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     currentWalletRefresh = options.onWalletRefresh;
   }
 
-  hideAllAdminPanels(null);
-  activeAdminPanel = null;
+  closeAdminPanels();
 
   const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
   if (!isAuthorized) {
@@ -742,29 +772,23 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     adminNavTrigger.addEventListener("click", async () => {
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
       if (!ok) return;
-      hideAllAdminPanels(null);
-      activeAdminPanel = null;
+      closeAdminPanels();
     });
   }
 
-  const statsBtn = document.querySelector('[data-action="admin-stats"]');
-  if (statsBtn && !statsBtn.dataset.bound) {
-    statsBtn.dataset.bound = "true";
-    statsBtn.addEventListener("click", async () => {
+  bindWorkspaceAction(
+    workspace,
+    '[data-action="admin-stats"]',
+    "تعذر تحميل الإحصائيات",
+    async (targetWorkspace) => {
+      targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Loading live telemetry...</p>`;
       try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok || !workspace) return;
-
-        const opened = openAdminPanel("workspace", { toggleIfSame: true });
-        if (!opened) return;
-
-        workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Loading live telemetry...</p>`;
         const svc = resolveService();
         if (typeof svc?.getAdminStats !== "function") {
           throw new Error("دالة الإحصائيات غير متوفرة");
         }
         const data = await svc.getAdminStats();
-        workspace.innerHTML = `
+        targetWorkspace.innerHTML = `
           ${renderWorkspaceHeader("إحصائيات المنصة الحية")}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
@@ -786,80 +810,61 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           </div>
         `;
       } catch (err) {
-        if (workspace && serverVerifiedAdmin) {
-          workspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
+        if (serverVerifiedAdmin) {
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
         }
-        notify(err?.message || "تعذر تحميل الإحصائيات", "error");
+        throw err;
       }
-    });
-  }
+    }
+  );
 
-  const broadcastBtn = document.querySelector('[data-action="admin-broadcast"]');
-  if (broadcastBtn && !broadcastBtn.dataset.bound) {
-    broadcastBtn.dataset.bound = "true";
-    broadcastBtn.addEventListener("click", async () => {
-      try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok || !workspace) return;
+  bindWorkspaceAction(
+    workspace,
+    '[data-action="admin-broadcast"]',
+    "تعذر فتح نافذة الرسائل الجماعية",
+    async (targetWorkspace) => {
+      targetWorkspace.innerHTML = `
+        ${renderWorkspaceHeader("إرسال رسالة جماعية")}
+        <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all users..."></textarea>
+        <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
+      `;
 
-        const opened = openAdminPanel("workspace", { toggleIfSame: true });
-        if (!opened) return;
+      document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
+        try {
+          const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!allowed) return;
 
-        workspace.innerHTML = `
-          ${renderWorkspaceHeader("إرسال رسالة جماعية")}
-          <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all users..."></textarea>
-          <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
-        `;
+          const msg = document.getElementById("broadcast-msg-input")?.value.trim();
+          if (!msg) return;
 
-        document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
-          try {
-            const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-            if (!allowed) return;
-
-            const msg = document.getElementById("broadcast-msg-input")?.value.trim();
-            if (!msg) return;
-
-            const svc = resolveService();
-            if (typeof svc?.sendAdminBroadcast !== "function") {
-              throw new Error("دالة الإرسال الجماعي غير متوفرة");
-            }
-            await svc.sendAdminBroadcast(msg);
-            notify("Broadcast dispatched!", "success");
-            hideAllAdminPanels(null);
-            activeAdminPanel = null;
-          } catch (err) {
-            notify(err?.message || "Failed to send broadcast", "error");
+          const svc = resolveService();
+          if (typeof svc?.sendAdminBroadcast !== "function") {
+            throw new Error("دالة الإرسال الجماعي غير متوفرة");
           }
-        });
-      } catch (err) {
-        notify(err?.message || "تعذر فتح نافذة الرسائل الجماعية", "error");
-      }
-    });
-  }
+          await svc.sendAdminBroadcast(msg);
+          notify("Broadcast dispatched!", "success");
+          closeAdminPanels();
+        } catch (err) {
+          notify(err?.message || "Failed to send broadcast", "error");
+        }
+      });
+    }
+  );
 
-  const securityBtn = document.querySelector('[data-action="admin-security"]');
-  if (securityBtn && !securityBtn.dataset.bound) {
-    securityBtn.dataset.bound = "true";
-    securityBtn.addEventListener("click", async () => {
-      try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok || !workspace) return;
-
-        const opened = openAdminPanel("workspace", { toggleIfSame: true });
-        if (!opened) return;
-
-        workspace.innerHTML = `
-          ${renderWorkspaceHeader("سجل الأمان والحماية")}
-          <div style="font-size:0.88rem;color:var(--accent-secondary);">
-            🛡️ Anti-Bot Shield: ACTIVE<br/>
-            🔒 Telegram HMAC Signature Verification: ENFORCED
-          </div>
-        `;
-      } catch (err) {
-        notify(err?.message || "تعذر عرض سجل الأمان", "error");
-      }
-    });
-  }
+  bindWorkspaceAction(
+    workspace,
+    '[data-action="admin-security"]',
+    "تعذر عرض سجل الأمان",
+    async (targetWorkspace) => {
+      targetWorkspace.innerHTML = `
+        ${renderWorkspaceHeader("سجل الأمان والحماية")}
+        <div style="font-size:0.88rem;color:var(--accent-secondary);">
+          🛡️ Anti-Bot Shield: ACTIVE<br/>
+          🔒 Telegram HMAC Signature Verification: ENFORCED
+        </div>
+      `;
+    }
+  );
 
   const pendingChannelsBtn = document.querySelector('[data-action="admin-pending-channels"]');
   if (pendingChannelsBtn && !pendingChannelsBtn.dataset.bound) {
@@ -870,8 +875,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         if (!ok) return;
 
         if (activeAdminPanel === "pending-channels") {
-          hideAllAdminPanels(null);
-          activeAdminPanel = null;
+          closeAdminPanels();
           return;
         }
         await renderAdminPanel();
@@ -881,24 +885,19 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     });
   }
 
-  const healthBtn = document.querySelector('[data-action="admin-health"]');
-  if (healthBtn && !healthBtn.dataset.bound) {
-    healthBtn.dataset.bound = "true";
-    healthBtn.addEventListener("click", async () => {
+  bindWorkspaceAction(
+    workspace,
+    '[data-action="admin-health"]',
+    "تعذر فحص الحالة",
+    async (targetWorkspace) => {
+      targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>Checking status...</p>`;
       try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok || !workspace) return;
-
-        const opened = openAdminPanel("workspace", { toggleIfSame: true });
-        if (!opened) return;
-
-        workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>Checking status...</p>`;
         const svc = resolveService();
         if (typeof svc?.getAdminHealth !== "function") {
           throw new Error("دالة فحص الحالة غير متوفرة");
         }
         const health = await svc.getAdminHealth(resolveActorId());
-        workspace.innerHTML = `
+        targetWorkspace.innerHTML = `
           ${renderWorkspaceHeader("صحة الخادم والبوت")}
           <div style="font-size:0.88rem;">
             Server: <strong>${health?.serverOnline ? "Online" : "Offline"}</strong><br/>
@@ -906,51 +905,42 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           </div>
         `;
       } catch (err) {
-        if (workspace && serverVerifiedAdmin) {
-          workspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
+        if (serverVerifiedAdmin) {
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
         }
-        notify(err?.message || "تعذر فحص الحالة", "error");
+        throw err;
       }
-    });
-  }
+    }
+  );
 
-  const backupBtn = document.querySelector('[data-action="admin-backup"]');
-  if (backupBtn && !backupBtn.dataset.bound) {
-    backupBtn.dataset.bound = "true";
-    backupBtn.addEventListener("click", async () => {
-      try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok || !workspace) return;
+  bindWorkspaceAction(
+    workspace,
+    '[data-action="admin-backup"]',
+    "تعذر فتح أداة النسخ الاحتياطي",
+    async (targetWorkspace) => {
+      targetWorkspace.innerHTML = `
+        ${renderWorkspaceHeader("نسخ احتياطي لقاعدة البيانات")}
+        <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
+        <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
+      `;
 
-        const opened = openAdminPanel("workspace", { toggleIfSame: true });
-        if (!opened) return;
+      document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
+        try {
+          const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!allowed) return;
 
-        workspace.innerHTML = `
-          ${renderWorkspaceHeader("نسخ احتياطي لقاعدة البيانات")}
-          <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
-          <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
-        `;
-
-        document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
-          try {
-            const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-            if (!allowed) return;
-
-            const svc = resolveService();
-            if (typeof svc?.createBackup !== "function") {
-              throw new Error("دالة النسخ الاحتياطي غير متوفرة");
-            }
-            await svc.createBackup(resolveActorId());
-            notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
-          } catch (err) {
-            notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
+          const svc = resolveService();
+          if (typeof svc?.createBackup !== "function") {
+            throw new Error("دالة النسخ الاحتياطي غير متوفرة");
           }
-        });
-      } catch (err) {
-        notify(err?.message || "تعذر فتح أداة النسخ الاحتياطي", "error");
-      }
-    });
-  }
+          await svc.createBackup(resolveActorId());
+          notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
+        } catch (err) {
+          notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
+        }
+      });
+    }
+  );
 
   const financeBtn = document.querySelector('[data-action="admin-finance"]');
   if (financeBtn && !financeBtn.dataset.bound) {
