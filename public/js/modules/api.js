@@ -24,6 +24,25 @@ function saveUserId(userId) {
   }
 }
 
+function normalizeUserId(value, fallback = "") {
+  return String(value || fallback || "").trim();
+}
+
+function buildUserIdHeader(userId) {
+  return userId ? { "x-user-id": String(userId) } : {};
+}
+
+function buildQueryString(paramsObj = {}) {
+  const params = new URLSearchParams();
+  Object.entries(paramsObj).forEach(([key, val]) => {
+    if (val !== undefined && val !== null && String(val).trim() !== "") {
+      params.set(key, String(val).trim());
+    }
+  });
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
 async function executeHttpRequest(url, options = {}, fallbackPrefix = "Request failed") {
   try {
     const isFormData = options.body instanceof FormData;
@@ -110,6 +129,10 @@ export class ApiService {
     return explicitInitData || getDefaultInitData() || this.initData || "";
   }
 
+  resolveUserId(explicitUserId = "") {
+    return normalizeUserId(explicitUserId, this.defaultUserId);
+  }
+
   async request(endpoint, options = {}) {
     const rawEndpoint = String(endpoint || "");
     const normalizedEndpoint = rawEndpoint.startsWith("/") ? rawEndpoint : `/${rawEndpoint}`;
@@ -121,7 +144,7 @@ export class ApiService {
         ...options,
         headers: {
           ...(effectiveInitData ? { "X-Telegram-Init-Data": effectiveInitData } : {}),
-          ...(this.defaultUserId ? { "x-user-id": this.defaultUserId } : {}),
+          ...buildUserIdHeader(this.defaultUserId),
           ...(options.headers || {})
         }
       };
@@ -148,50 +171,49 @@ export class ApiService {
   }
 
   async initUser(userIdOrTelegramUser, extra = {}) {
-    const resolvedUserId =
-      userIdOrTelegramUser && typeof userIdOrTelegramUser === "object"
-        ? String(userIdOrTelegramUser?.id || this.defaultUserId || "").trim()
-        : String(userIdOrTelegramUser || this.defaultUserId || "").trim();
+    const isTgObject = Boolean(userIdOrTelegramUser && typeof userIdOrTelegramUser === "object");
+    const resolvedUserId = this.resolveUserId(
+      isTgObject ? userIdOrTelegramUser?.id : userIdOrTelegramUser
+    );
 
     if (resolvedUserId) saveUserId(resolvedUserId);
 
-    const payload =
-      userIdOrTelegramUser && typeof userIdOrTelegramUser === "object"
-        ? {
-            name:
-              [userIdOrTelegramUser.first_name, userIdOrTelegramUser.last_name]
-                .filter(Boolean)
-                .join(" ")
-                .trim() || userIdOrTelegramUser.username,
-            referredBy: typeof extra === "string" ? extra : extra?.referredBy,
-            lang: typeof extra === "object" ? extra?.lang : undefined
-          }
-        : {
-            ...extra,
-            ...(resolvedUserId ? { userId: resolvedUserId } : {})
-          };
+    const payload = isTgObject
+      ? {
+          name:
+            [userIdOrTelegramUser.first_name, userIdOrTelegramUser.last_name]
+              .filter(Boolean)
+              .join(" ")
+              .trim() || userIdOrTelegramUser.username,
+          referredBy: typeof extra === "string" ? extra : extra?.referredBy,
+          lang: typeof extra === "object" ? extra?.lang : undefined
+        }
+      : {
+          ...extra,
+          ...(resolvedUserId ? { userId: resolvedUserId } : {})
+        };
 
     return this.request("/users/init", {
       method: "POST",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify(payload)
     });
   }
 
   toggleFavoriteChannel(userId, channelId) {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/user/favorites", {
       method: "POST",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({ userId: resolvedUserId || userId, channelId })
     });
   }
 
   getNotifications(userId = "") {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId });
     return this.request(`/notifications${qs}`, {
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
@@ -226,40 +248,35 @@ export class ApiService {
   }
 
   getMyChannels(ownerId = "") {
-    const resolvedOwnerId = String(ownerId || this.defaultUserId || "").trim();
-    const qs = resolvedOwnerId ? `?ownerId=${encodeURIComponent(resolvedOwnerId)}` : "";
+    const resolvedOwnerId = this.resolveUserId(ownerId);
+    const qs = buildQueryString({ ownerId: resolvedOwnerId });
     return this.request(`/channels${qs}`, {
-      headers: resolvedOwnerId ? { "x-user-id": resolvedOwnerId } : {}
+      headers: buildUserIdHeader(resolvedOwnerId)
     });
   }
 
   checkChannelDiscovery(userId = "", channelHint = "") {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const params = new URLSearchParams();
-    if (resolvedUserId) params.set("userId", resolvedUserId);
-    if (channelHint) params.set("channel", String(channelHint).trim());
-    const qs = params.toString();
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId, channel: channelHint });
 
-    return this.request(`/channels/detected${qs ? `?${qs}` : ""}`, {
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+    return this.request(`/channels/detected${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
   getDetectedChannels(userId = "") {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId });
     return this.request(`/channels/detected${qs}`, {
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
   configureChannel(payload = {}) {
-    const resolvedUserId = String(
-      payload?.ownerId || payload?.userId || this.defaultUserId || ""
-    ).trim();
+    const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.userId);
     return this.request("/channels/configure", {
       method: "POST",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...payload,
         ...(resolvedUserId ? { ownerId: resolvedUserId, userId: resolvedUserId } : {})
@@ -283,8 +300,8 @@ export class ApiService {
   }
 
   getVerifiedChannels(params = {}) {
-    const qs = new URLSearchParams(params).toString();
-    return this.request(`/channels/verified${qs ? `?${qs}` : ""}`);
+    const qs = buildQueryString(params);
+    return this.request(`/channels/verified${qs}`);
   }
 
   // ==================== Campaigns & Media ====================
@@ -317,15 +334,15 @@ export class ApiService {
   }
 
   getMyCampaigns(advertiserId = "") {
-    const resolvedId = String(advertiserId || this.defaultUserId || "").trim();
-    const qs = resolvedId ? `?advertiserId=${encodeURIComponent(resolvedId)}` : "";
+    const resolvedId = this.resolveUserId(advertiserId);
+    const qs = buildQueryString({ advertiserId: resolvedId });
     return this.request(`/campaigns${qs}`, {
-      headers: resolvedId ? { "x-user-id": resolvedId } : {}
+      headers: buildUserIdHeader(resolvedId)
     });
   }
 
   resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
-    const resolvedId = String(advertiserId || this.defaultUserId || "").trim();
+    const resolvedId = this.resolveUserId(advertiserId);
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/resume`, {
       method: "POST",
       body: JSON.stringify({ advertiserId: resolvedId || advertiserId, addBudget })
@@ -341,28 +358,19 @@ export class ApiService {
   }
 
   getPublishLogs(userId = "") {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const qs = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId });
     return this.request(`/logs/publications${qs}`);
   }
 
   // ==================== Wallet & Referrals ====================
 
   fetchWalletOverview(userId, referredBy = "") {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const query = new URLSearchParams();
-    if (resolvedUserId) {
-      query.set("userId", resolvedUserId);
-    }
-    if (referredBy) {
-      query.set("ref", String(referredBy));
-    }
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId, ref: referredBy });
 
-    const qs = query.toString();
-    const endpoint = qs ? `/wallet/overview?${qs}` : "/wallet/overview";
-
-    return this.request(endpoint, {
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+    return this.request(`/wallet/overview${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
@@ -377,10 +385,10 @@ export class ApiService {
   }
 
   updateTrc20Address(userId, trc20WalletAddress) {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/wallet/trc20-address", {
       method: "PUT",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...(resolvedUserId ? { userId: resolvedUserId } : {}),
         trc20WalletAddress
@@ -389,10 +397,10 @@ export class ApiService {
   }
 
   createDepositRequest(userId, amountUsd, txid) {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/wallet/deposits", {
       method: "POST",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...(resolvedUserId ? { userId: resolvedUserId } : {}),
         amountUsd,
@@ -402,10 +410,10 @@ export class ApiService {
   }
 
   createWithdrawalRequest(userId, amountUsd, trc20WalletAddress) {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/wallet/withdrawals", {
       method: "POST",
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+      headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...(resolvedUserId ? { userId: resolvedUserId } : {}),
         amountUsd,
@@ -415,11 +423,11 @@ export class ApiService {
   }
 
   fetchReferrals(userId) {
-    const resolvedUserId = String(userId || this.defaultUserId || "").trim();
-    const query = resolvedUserId ? `?userId=${encodeURIComponent(resolvedUserId)}` : "";
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId });
 
-    return this.request(`/referrals${query}`, {
-      headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {}
+    return this.request(`/referrals${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
@@ -464,13 +472,13 @@ export class ApiService {
   }
 
   getPendingAdminChannels(adminId = "") {
-    const resolvedAdminId = String(adminId || this.defaultUserId || "").trim();
-    const qs = resolvedAdminId ? `?adminId=${encodeURIComponent(resolvedAdminId)}` : "";
+    const resolvedAdminId = this.resolveUserId(adminId);
+    const qs = buildQueryString({ adminId: resolvedAdminId });
     return this.request(`/admin/channels/pending${qs}`);
   }
 
   decideChannel(channelId, adminId = "", decision = "") {
-    const resolvedAdminId = String(adminId || this.defaultUserId || "").trim();
+    const resolvedAdminId = this.resolveUserId(adminId);
     return this.request(`/admin/channels/${encodeURIComponent(String(channelId ?? ""))}/decision`, {
       method: "POST",
       body: JSON.stringify({ adminId: resolvedAdminId || adminId, decision })
@@ -478,13 +486,13 @@ export class ApiService {
   }
 
   getAdminHealth(adminId = "") {
-    const resolvedAdminId = String(adminId || this.defaultUserId || "").trim();
-    const qs = resolvedAdminId ? `?adminId=${encodeURIComponent(resolvedAdminId)}` : "";
+    const resolvedAdminId = this.resolveUserId(adminId);
+    const qs = buildQueryString({ adminId: resolvedAdminId });
     return this.request(`/admin/health${qs}`);
   }
 
   createBackup(adminId = "") {
-    const resolvedAdminId = String(adminId || this.defaultUserId || "").trim();
+    const resolvedAdminId = this.resolveUserId(adminId);
     return this.request("/admin/backup", {
       method: "POST",
       body: JSON.stringify({ adminId: resolvedAdminId || adminId })
@@ -585,7 +593,7 @@ export function createOrLinkChannel(payload) {
   return requestApi("/channels", {
     method: "POST",
     body: JSON.stringify(payload),
-    headers: ownerId ? { "x-user-id": String(ownerId) } : {}
+    headers: buildUserIdHeader(ownerId)
   });
 }
 
@@ -594,15 +602,15 @@ export function updateChannelSettings(channelId, payload) {
   return requestApi(`/channels/${encodeURIComponent(channelId)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
-    headers: ownerId ? { "x-user-id": String(ownerId) } : {}
+    headers: buildUserIdHeader(ownerId)
   });
 }
 
 export function toggleFavoriteChannel(userIdOrTelegramId, channelId) {
-  const resolvedUserId = String(userIdOrTelegramId || getSavedUserId() || "").trim();
+  const resolvedUserId = normalizeUserId(userIdOrTelegramId, getSavedUserId());
   return requestApi("/user/favorites", {
     method: "POST",
-    headers: resolvedUserId ? { "x-user-id": resolvedUserId } : {},
+    headers: buildUserIdHeader(resolvedUserId),
     body: JSON.stringify({ channelId, userId: resolvedUserId })
   });
 }
@@ -616,7 +624,7 @@ export function createCampaign(payload) {
   return requestApi("/campaigns", {
     method: "POST",
     body: JSON.stringify(payload),
-    headers: uid ? { "x-user-id": String(uid) } : {}
+    headers: buildUserIdHeader(uid)
   });
 }
 
@@ -625,7 +633,7 @@ export function updateCampaign(campaignId, payload) {
   return requestApi(`/campaigns/${encodeURIComponent(campaignId)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
-    headers: uid ? { "x-user-id": String(uid) } : {}
+    headers: buildUserIdHeader(uid)
   });
 }
 
@@ -638,7 +646,7 @@ export function depositFunds(payload) {
   return requestApi("/wallet/deposits", {
     method: "POST",
     body: JSON.stringify(payload),
-    headers: uid ? { "x-user-id": String(uid) } : {}
+    headers: buildUserIdHeader(uid)
   });
 }
 
@@ -647,7 +655,7 @@ export function withdrawFunds(payload) {
   return requestApi("/wallet/withdrawals", {
     method: "POST",
     body: JSON.stringify(payload),
-    headers: uid ? { "x-user-id": String(uid) } : {}
+    headers: buildUserIdHeader(uid)
   });
 }
 
@@ -686,7 +694,7 @@ export function fetchPendingAdminChannels(adminTelegramId) {
 export function decidePendingChannel(channelId, adminTelegramId, decision) {
   return requestApi(`/admin/channels/${encodeURIComponent(channelId)}/decision`, {
     method: "POST",
-    headers: adminTelegramId ? { "x-user-id": String(adminTelegramId) } : {},
+    headers: buildUserIdHeader(adminTelegramId),
     body: JSON.stringify({ adminTelegramId, decision })
   });
 }
