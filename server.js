@@ -17,6 +17,7 @@ import {
   USER_ROLES,
   TRANSACTION_TYPES,
   TRANSACTION_STATUS,
+  SUPPORT_TICKET_STATUS,
   WITHDRAWAL_STEPS,
   SUPPORTED_LANGUAGES,
   CHANNEL_CATEGORIES,
@@ -29,6 +30,7 @@ import {
   createEarningHoldRecord,
   createTransactionRecord,
   createWithdrawalRequestRecord,
+  createSupportTicketSchema,
   upsertTelegramUser,
   logSecurityEvent
 } from "./models.js";
@@ -3183,28 +3185,156 @@ app.get(
   })
 );
 
+app.get(
+  "/api/support",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const snap = await collections.tickets.where("userId", "==", req.uid).get();
+    const tickets = sortByCreatedAtDesc(
+      snap.docs.map((d) => createSupportTicketSchema({ id: d.id, ...d.data() }))
+    );
+    return res.json({ tickets });
+  })
+);
+
 app.post(
   "/api/support",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const { message } = req.body || {};
-    if (!message || !String(message).trim()) {
+    const rawMessage = req.body?.message;
+    if (!rawMessage || !String(rawMessage).trim()) {
       return res.status(400).json({ error: "Message is required" });
     }
 
-    await collections.tickets.add({
+    const nowIso = new Date().toISOString();
+    const ticketRef = collections.tickets.doc();
+    const fullName =
+      [req.tgUser?.first_name, req.tgUser?.last_name].filter(Boolean).join(" ").trim() ||
+      req.userRecord?.name ||
+      req.tgUser?.username ||
+      req.uid;
+
+    const ticket = createSupportTicketSchema({
+      id: ticketRef.id,
       userId: req.uid,
-      username: req.tgUser.username || "",
-      message: String(message).slice(0, 2000),
-      status: "open",
-      createdAt: new Date().toISOString()
+      username: req.tgUser?.username || req.userRecord?.username || "",
+      name: fullName,
+      message: String(rawMessage).trim().slice(0, 2000),
+      status: SUPPORT_TICKET_STATUS.OPEN,
+      adminReply: "",
+      replies: [],
+      createdAt: nowIso,
+      updatedAt: nowIso
     });
 
-    res.json({ success: true });
+    await ticketRef.set(ticket);
+
+    const displayUser = ticket.username ? `@${ticket.username} (${req.uid})` : req.uid;
+    await notifyAdmins(
+      "رسالة دعم جديدة من مستخدم",
+      `المستخدم ${displayUser} (${ticket.name}) أرسل رسالة دعم:\n"${ticket.message}"`
+    );
+
+    return res.status(201).json({
+      success: true,
+      id: ticket.id,
+      ticket
+    });
   })
 );
 
 // ==================== لوحة الإدارة الحصرية للمالك فقط ====================
+
+app.get(
+  "/api/admin/support",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (_req, res) => {
+    const snap = await collections.tickets.get();
+    const tickets = sortByCreatedAtDesc(
+      snap.docs.map((d) => createSupportTicketSchema({ id: d.id, ...d.data() }))
+    );
+    return res.json({ tickets });
+  })
+);
+
+app.post(
+  "/api/admin/support/:ticketId/reply",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (req, res) => {
+    const ticketId = String(req.params.ticketId || "").trim();
+    const replyText = String(req.body?.reply ?? req.body?.message ?? "").trim().slice(0, 2000);
+
+    if (!ticketId) {
+      return res.status(400).json({ error: "ticketId is required" });
+    }
+    if (!replyText) {
+      return res.status(400).json({ error: "Reply message is required" });
+    }
+
+    const ticketRef = collections.tickets.doc(ticketId);
+    const snap = await ticketRef.get();
+    if (!snap.exists) {
+      return res.status(404).json({ error: "Support ticket not found" });
+    }
+
+    const existing = createSupportTicketSchema({ id: snap.id, ...snap.data() });
+    const nowIso = new Date().toISOString();
+    const adminName =
+      [req.tgUser?.first_name, req.tgUser?.last_name].filter(Boolean).join(" ").trim() ||
+      req.tgUser?.username ||
+      "الإدارة";
+
+    const newReply = {
+      id: generateId("rep"),
+      sender: "admin",
+      senderId: req.uid,
+      senderName: adminName,
+      message: replyText,
+      createdAt: nowIso
+    };
+
+    const updatedTicket = createSupportTicketSchema({
+      ...existing,
+      id: ticketId,
+      status: SUPPORT_TICKET_STATUS.REPLIED,
+      adminReply: replyText,
+      replies: [...existing.replies, newReply],
+      createdAt: existing.createdAt,
+      updatedAt: nowIso
+    });
+
+    await ticketRef.update({
+      status: updatedTicket.status,
+      adminReply: updatedTicket.adminReply,
+      replies: updatedTicket.replies,
+      updatedAt: updatedTicket.updatedAt
+    });
+
+    await logSecurityEvent("ADMIN_SUPPORT_TICKET_REPLIED", {
+      adminId: req.uid,
+      ticketId,
+      targetUserId: updatedTicket.userId,
+      ip: req.ip,
+      path: req.path
+    });
+
+    if (updatedTicket.userId) {
+      await sendSystemNotification(
+        updatedTicket.userId,
+        "رد فريق الدعم الفني",
+        `تم الرد على رسالتك:\n"${replyText}"`,
+        "support_reply"
+      );
+    }
+
+    return res.json({
+      success: true,
+      ticket: updatedTicket
+    });
+  })
+);
 
 app.get(
   "/api/admin/stats",
