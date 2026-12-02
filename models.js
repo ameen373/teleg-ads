@@ -134,6 +134,11 @@ export const TRANSACTION_STATUS = {
   FAILED: "failed"
 };
 
+export const SUPPORT_TICKET_STATUS = {
+  OPEN: "open",
+  REPLIED: "replied"
+};
+
 export const WITHDRAWAL_STEPS = [
   "submitted",
   "under_review",
@@ -598,6 +603,70 @@ export function createWithdrawalRequestRecord(data = {}) {
     adminNote: String(data.adminNote || ""),
     createdAt: data.createdAt || nowIso,
     updatedAt: data.updatedAt || nowIso
+  };
+}
+
+// نموذج تذكرة الدعم الفني الموحد (support_tickets)
+export function createSupportTicketSchema(input = {}) {
+  const nowIso = new Date().toISOString();
+  const userId = String(input.userId ?? input.telegram_user_id ?? "").trim();
+  const cleanUsername = String(input.username || "").replace(/^@/, "").trim();
+  const cleanName = String(
+    input.name ||
+      [input.firstName, input.lastName].filter(Boolean).join(" ").trim() ||
+      cleanUsername ||
+      userId ||
+      "مستخدم"
+  ).trim();
+  const message = String(input.message ?? input.text ?? "").trim().slice(0, 2000);
+  const rawAdminReply =
+    typeof input.adminReply === "string" ? input.adminReply.trim().slice(0, 2000) : "";
+
+  const normalizedReplies = Array.isArray(input.replies)
+    ? input.replies
+        .filter((r) => r && typeof r === "object")
+        .map((r) => ({
+          id: String(r.id || `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+          sender: String(r.sender || r.senderRole || "admin").trim(),
+          senderId: r.senderId ? String(r.senderId).trim() : null,
+          senderName: String(r.senderName || "الإدارة").trim(),
+          message: String(r.message ?? r.text ?? "").trim().slice(0, 2000),
+          createdAt: r.createdAt || nowIso
+        }))
+        .filter((r) => r.message.length > 0)
+    : [];
+
+  if (rawAdminReply && normalizedReplies.length === 0) {
+    normalizedReplies.push({
+      id: `rep_${Date.now()}`,
+      sender: "admin",
+      senderId: input.repliedBy ? String(input.repliedBy).trim() : null,
+      senderName: String(input.repliedByName || "الإدارة").trim(),
+      message: rawAdminReply,
+      createdAt: input.repliedAt || input.updatedAt || nowIso
+    });
+  }
+
+  const hasReplies = normalizedReplies.length > 0 || Boolean(rawAdminReply);
+  const status =
+    input.status === SUPPORT_TICKET_STATUS.REPLIED ||
+    input.status === SUPPORT_TICKET_STATUS.OPEN
+      ? input.status
+      : hasReplies
+        ? SUPPORT_TICKET_STATUS.REPLIED
+        : SUPPORT_TICKET_STATUS.OPEN;
+
+  return {
+    id: String(input.id || "").trim(),
+    userId,
+    username: cleanUsername,
+    name: cleanName,
+    message,
+    status,
+    adminReply: rawAdminReply || normalizedReplies[normalizedReplies.length - 1]?.message || "",
+    replies: normalizedReplies,
+    createdAt: input.createdAt || nowIso,
+    updatedAt: input.updatedAt || nowIso
   };
 }
 
