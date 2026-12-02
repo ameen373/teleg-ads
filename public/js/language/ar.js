@@ -60,7 +60,7 @@ export const ar = {
   saveAddressBtn: "حفظ / تعديل العنوان",
   submitDeposit: "إرسال طلب الإيداع للمراجعة",
   btnDeposit: "تأكيد الإيداع",
-  submitWithdraw: "تأكيد طلب السحب",
+  submitWithdraw: "إرسال طلب السحب",
   btnWithdraw: "طلب سحب",
   loadAdminBtn: "تحميل طلبات المراجعة",
   btn_send_support: "إرسال للدعم الفني",
