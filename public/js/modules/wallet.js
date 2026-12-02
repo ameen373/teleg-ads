@@ -271,6 +271,27 @@ function notify(message, type = "info") {
   }
 }
 
+function setToggleButtonState(btn, expanded) {
+  if (!btn) return;
+  btn.classList.toggle("active", expanded);
+  btn.setAttribute("aria-expanded", String(expanded));
+}
+
+function bindOnceClick(el, onClick) {
+  if (!el || el.dataset.bound) return;
+  el.dataset.bound = "true";
+  el.addEventListener("click", onClick);
+}
+
+function bindDelegatedToggleButtons(selector, getTargetValue, onTrigger) {
+  document.querySelectorAll(selector).forEach((btn) => {
+    bindOnceClick(btn, () => {
+      const target = getTargetValue ? getTargetValue(btn) : null;
+      onTrigger(target);
+    });
+  });
+}
+
 /**
  * التحكم المنظم في فتح/إغلاق لوحتي الشحن والسحب دون تداخل بصري
  * @param {"deposit" | "withdraw" | null} targetPanel
@@ -287,9 +308,10 @@ export function openWalletActionPanel(targetPanel = null) {
   const isWithdrawCurrentlyOpen = !withdrawPanel.classList.contains("hidden");
 
   let nextState = targetPanel;
-  if (targetPanel === "deposit" && isDepositCurrentlyOpen) {
-    nextState = null;
-  } else if (targetPanel === "withdraw" && isWithdrawCurrentlyOpen) {
+  if (
+    (targetPanel === "deposit" && isDepositCurrentlyOpen) ||
+    (targetPanel === "withdraw" && isWithdrawCurrentlyOpen)
+  ) {
     nextState = null;
   }
 
@@ -299,20 +321,31 @@ export function openWalletActionPanel(targetPanel = null) {
   depositPanel.classList.toggle("hidden", !showDeposit);
   withdrawPanel.classList.toggle("hidden", !showWithdraw);
 
-  if (depositBtn) {
-    depositBtn.classList.toggle("active", showDeposit);
-    depositBtn.setAttribute("aria-expanded", String(showDeposit));
-  }
-  if (withdrawBtn) {
-    withdrawBtn.classList.toggle("active", showWithdraw);
-    withdrawBtn.setAttribute("aria-expanded", String(showWithdraw));
-  }
+  setToggleButtonState(depositBtn, showDeposit);
+  setToggleButtonState(withdrawBtn, showWithdraw);
 
   if (showDeposit) {
     depositPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   } else if (showWithdraw) {
     withdrawPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
+}
+
+function getHistoryElements(type) {
+  if (type === "deposits") {
+    return {
+      panel: document.getElementById("wallet-deposits-history-panel"),
+      btn: document.getElementById("btn-show-deposits-history"),
+      body: document.getElementById("depositsHistoryBody"),
+      emptyText: safeTranslate("noData", "لا توجد سجلات إيداع")
+    };
+  }
+  return {
+    panel: document.getElementById("wallet-withdrawals-history-panel"),
+    btn: document.getElementById("btn-show-withdrawals-history"),
+    body: document.getElementById("withdrawalsHistoryBody"),
+    emptyText: safeTranslate("noData", "لا توجد سجلات سحب")
+  };
 }
 
 function clearHistoryDomBodies() {
@@ -337,33 +370,29 @@ export function hideWalletHistoryPanels(options = {}) {
     hasLoadedWithdrawals = false;
   }
 
-  const depPanel = document.getElementById("wallet-deposits-history-panel");
-  const wdPanel = document.getElementById("wallet-withdrawals-history-panel");
-  const depBtn = document.getElementById("btn-show-deposits-history");
-  const wdBtn = document.getElementById("btn-show-withdrawals-history");
+  const dep = getHistoryElements("deposits");
+  const wd = getHistoryElements("withdrawals");
 
-  if (depPanel) depPanel.classList.add("hidden");
-  if (wdPanel) wdPanel.classList.add("hidden");
+  if (dep.panel) dep.panel.classList.add("hidden");
+  if (wd.panel) wd.panel.classList.add("hidden");
 
-  if (depBtn) {
-    depBtn.classList.remove("active");
-    depBtn.setAttribute("aria-expanded", "false");
-  }
-  if (wdBtn) {
-    wdBtn.classList.remove("active");
-    wdBtn.setAttribute("aria-expanded", "false");
-  }
+  setToggleButtonState(dep.btn, false);
+  setToggleButtonState(wd.btn, false);
 
   clearHistoryDomBodies();
 }
 
+function renderSingleTableRowMessage(tbody, message) {
+  if (!tbody) return;
+  tbody.innerHTML = `<tr><td colspan="4">${escapeHtml(message)}</td></tr>`;
+}
+
 function renderDepositsTableRows(deposits) {
-  const depBody = document.getElementById("depositsHistoryBody");
+  const { body: depBody, emptyText } = getHistoryElements("deposits");
   if (!depBody) return;
 
-  const noDataLabel = escapeHtml(safeTranslate("noData", "لا توجد سجلات إيداع"));
   if (!Array.isArray(deposits) || deposits.length === 0) {
-    depBody.innerHTML = `<tr><td colspan="4">${noDataLabel}</td></tr>`;
+    renderSingleTableRowMessage(depBody, emptyText);
     return;
   }
 
@@ -386,12 +415,11 @@ function renderDepositsTableRows(deposits) {
 }
 
 function renderWithdrawalsTableRows(withdrawals) {
-  const wdBody = document.getElementById("withdrawalsHistoryBody");
+  const { body: wdBody, emptyText } = getHistoryElements("withdrawals");
   if (!wdBody) return;
 
-  const noDataLabel = escapeHtml(safeTranslate("noData", "لا توجد سجلات سحب"));
   if (!Array.isArray(withdrawals) || withdrawals.length === 0) {
-    wdBody.innerHTML = `<tr><td colspan="4">${noDataLabel}</td></tr>`;
+    renderSingleTableRowMessage(wdBody, emptyText);
     return;
   }
 
@@ -414,41 +442,30 @@ function renderWithdrawalsTableRows(withdrawals) {
 }
 
 function renderHistoryLoading(type) {
-  const loadingText = escapeHtml(safeTranslate("loading", "جاري التحميل..."));
-  if (type === "deposits") {
-    const depBody = document.getElementById("depositsHistoryBody");
-    if (depBody) {
-      depBody.innerHTML = `<tr><td colspan="4">${loadingText}</td></tr>`;
-    }
-  } else if (type === "withdrawals") {
-    const wdBody = document.getElementById("withdrawalsHistoryBody");
-    if (wdBody) {
-      wdBody.innerHTML = `<tr><td colspan="4">${loadingText}</td></tr>`;
-    }
-  }
+  const loadingText = safeTranslate("loading", "جاري التحميل...");
+  const { body } = getHistoryElements(type);
+  renderSingleTableRowMessage(body, loadingText);
 }
 
-async function fetchUserDepositsOnDemand(userId, force = false) {
-  if (!force && hasLoadedDeposits) {
-    return cachedDeposits;
+async function fetchHistoryOnDemand(type, userId, force = false) {
+  const isDeposits = type === "deposits";
+  const loaded = isDeposits ? hasLoadedDeposits : hasLoadedWithdrawals;
+  const cache = isDeposits ? cachedDeposits : cachedWithdrawals;
+
+  if (!force && loaded) {
+    return cache;
   }
 
-  const res = await getDepositHistory(userId);
-  const list = Array.isArray(res) ? res : res?.deposits || [];
-  cachedDeposits = list;
-  hasLoadedDeposits = true;
-  return list;
-}
+  const res = isDeposits ? await getDepositHistory(userId) : await getWithdrawalHistory(userId);
+  const list = Array.isArray(res) ? res : res?.[type] || [];
 
-async function fetchUserWithdrawalsOnDemand(userId, force = false) {
-  if (!force && hasLoadedWithdrawals) {
-    return cachedWithdrawals;
+  if (isDeposits) {
+    cachedDeposits = list;
+    hasLoadedDeposits = true;
+  } else {
+    cachedWithdrawals = list;
+    hasLoadedWithdrawals = true;
   }
-
-  const res = await getWithdrawalHistory(userId);
-  const list = Array.isArray(res) ? res : res?.withdrawals || [];
-  cachedWithdrawals = list;
-  hasLoadedWithdrawals = true;
   return list;
 }
 
@@ -459,17 +476,8 @@ async function fetchUserWithdrawalsOnDemand(userId, force = false) {
  */
 export async function toggleWalletHistory(targetType, options = {}) {
   const { forceRefresh = false } = options;
-  const depPanel = document.getElementById("wallet-deposits-history-panel");
-  const wdPanel = document.getElementById("wallet-withdrawals-history-panel");
-  const depBtn = document.getElementById("btn-show-deposits-history");
-  const wdBtn = document.getElementById("btn-show-withdrawals-history");
 
-  if (!targetType) {
-    hideWalletHistoryPanels();
-    return;
-  }
-
-  if (!forceRefresh && activeHistoryTab === targetType) {
+  if (!targetType || (!forceRefresh && activeHistoryTab === targetType)) {
     hideWalletHistoryPanels();
     return;
   }
@@ -478,88 +486,66 @@ export async function toggleWalletHistory(targetType, options = {}) {
   const showDeposits = targetType === "deposits";
   const showWithdrawals = targetType === "withdrawals";
 
-  if (depPanel) depPanel.classList.toggle("hidden", !showDeposits);
-  if (wdPanel) wdPanel.classList.toggle("hidden", !showWithdrawals);
+  const dep = getHistoryElements("deposits");
+  const wd = getHistoryElements("withdrawals");
 
-  if (depBtn) {
-    depBtn.classList.toggle("active", showDeposits);
-    depBtn.setAttribute("aria-expanded", String(showDeposits));
-  }
-  if (wdBtn) {
-    wdBtn.classList.toggle("active", showWithdrawals);
-    wdBtn.setAttribute("aria-expanded", String(showWithdrawals));
-  }
+  if (dep.panel) dep.panel.classList.toggle("hidden", !showDeposits);
+  if (wd.panel) wd.panel.classList.toggle("hidden", !showWithdrawals);
+
+  setToggleButtonState(dep.btn, showDeposits);
+  setToggleButtonState(wd.btn, showWithdrawals);
+
+  const activeEl = showDeposits ? dep : wd;
+  const renderRows = showDeposits ? renderDepositsTableRows : renderWithdrawalsTableRows;
 
   const uid = activeUserId || "";
   if (!uid) {
-    if (showDeposits) renderDepositsTableRows([]);
-    if (showWithdrawals) renderWithdrawalsTableRows([]);
+    renderRows([]);
     return;
   }
 
   renderHistoryLoading(targetType);
 
   try {
-    if (showDeposits) {
-      const deposits = await fetchUserDepositsOnDemand(uid, forceRefresh);
-      if (activeHistoryTab === "deposits") {
-        renderDepositsTableRows(deposits);
-        depPanel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
-    } else if (showWithdrawals) {
-      const withdrawals = await fetchUserWithdrawalsOnDemand(uid, forceRefresh);
-      if (activeHistoryTab === "withdrawals") {
-        renderWithdrawalsTableRows(withdrawals);
-        wdPanel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
+    const items = await fetchHistoryOnDemand(targetType, uid, forceRefresh);
+    if (activeHistoryTab === targetType) {
+      renderRows(items);
+      activeEl.panel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   } catch (err) {
-    if (showDeposits) renderDepositsTableRows([]);
-    if (showWithdrawals) renderWithdrawalsTableRows([]);
+    renderRows([]);
     notify(err?.message || "تعذر تحميل السجلات", "error");
   }
 }
 
 function bindWalletHistoryButtons() {
-  const triggers = document.querySelectorAll("[data-wallet-history-trigger]");
-  triggers.forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-wallet-history-trigger");
+  bindDelegatedToggleButtons(
+    "[data-wallet-history-trigger]",
+    (btn) => btn.getAttribute("data-wallet-history-trigger"),
+    (target) => {
       toggleWalletHistory(target).catch(() => {});
-    });
-  });
+    }
+  );
 
-  const closers = document.querySelectorAll("[data-wallet-history-close]");
-  closers.forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", () => {
-      hideWalletHistoryPanels();
-    });
-  });
+  bindDelegatedToggleButtons(
+    "[data-wallet-history-close]",
+    null,
+    () => hideWalletHistoryPanels()
+  );
 }
 
 function bindWalletActionPanels() {
-  const triggers = document.querySelectorAll("[data-wallet-panel-trigger]");
-  triggers.forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-wallet-panel-trigger");
-      openWalletActionPanel(target);
-    });
-  });
+  bindDelegatedToggleButtons(
+    "[data-wallet-panel-trigger]",
+    (btn) => btn.getAttribute("data-wallet-panel-trigger"),
+    (target) => openWalletActionPanel(target)
+  );
 
-  const closers = document.querySelectorAll("[data-wallet-panel-close]");
-  closers.forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", () => {
-      openWalletActionPanel(null);
-    });
-  });
+  bindDelegatedToggleButtons(
+    "[data-wallet-panel-close]",
+    null,
+    () => openWalletActionPanel(null)
+  );
 }
 
 function bindFormSubmit(formId, handler) {
@@ -816,9 +802,7 @@ export function bindReferralEvents(getUserId, getBotUsername) {
   ].filter(Boolean);
 
   shareButtons.forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", async () => {
+    bindOnceClick(btn, async () => {
       const uid =
         (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
       await triggerReferralShare(uid, getBotUsername);
@@ -841,45 +825,32 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   bindWalletHistoryButtons();
   bindReferralEvents(resolveUserId, getBotUsername);
 
-  const refreshBtn = document.getElementById("refreshWalletBtn");
-  if (refreshBtn && !refreshBtn.dataset.bound) {
-    refreshBtn.dataset.bound = "true";
-    refreshBtn.addEventListener("click", () => {
-      triggerRefresh().catch(() => {});
-    });
-  }
+  bindOnceClick(document.getElementById("refreshWalletBtn"), () => {
+    triggerRefresh().catch(() => {});
+  });
 
-  const copyBtn = document.getElementById("copyDepositAddressBtn");
-  if (copyBtn && !copyBtn.dataset.bound) {
-    copyBtn.dataset.bound = "true";
-    copyBtn.addEventListener("click", async () => {
-      try {
-        const addr = document.getElementById("depositAddressInput")?.value || "";
-        if (!addr) return;
-        if (typeof copyToClipboard === "function") {
-          await copyToClipboard(addr);
-        } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-          await navigator.clipboard.writeText(addr);
-        }
-        notify(safeTranslate("copied", "Copied"), "success");
-      } catch (err) {
-        notify(err?.message || "تعذر نسخ العنوان", "error");
+  bindOnceClick(document.getElementById("copyDepositAddressBtn"), async () => {
+    try {
+      const addr = document.getElementById("depositAddressInput")?.value || "";
+      if (!addr) return;
+      if (typeof copyToClipboard === "function") {
+        await copyToClipboard(addr);
+      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(addr);
       }
-    });
-  }
+      notify(safeTranslate("copied", "Copied"), "success");
+    } catch (err) {
+      notify(err?.message || "تعذر نسخ العنوان", "error");
+    }
+  });
 
   const modal = document.getElementById("depositInstructionsModal");
   const openBtn = document.getElementById("openDepositInstructionsBtn");
   const closeBtn = document.getElementById("closeDepositInstructionsBtn");
 
-  if (openBtn && modal && !openBtn.dataset.bound) {
-    openBtn.dataset.bound = "true";
-    openBtn.addEventListener("click", () => modal.classList.remove("hidden"));
-  }
-
-  if (closeBtn && modal && !closeBtn.dataset.bound) {
-    closeBtn.dataset.bound = "true";
-    closeBtn.addEventListener("click", () => modal.classList.add("hidden"));
+  if (modal) {
+    bindOnceClick(openBtn, () => modal.classList.remove("hidden"));
+    bindOnceClick(closeBtn, () => modal.classList.add("hidden"));
   }
 
   const withdrawAmountInput = document.getElementById("withdrawAmountInput");
