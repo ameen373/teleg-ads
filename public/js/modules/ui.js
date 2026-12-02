@@ -50,6 +50,17 @@ function formatNotificationItemHtml(item) {
   `;
 }
 
+function setCountBadgeElement(el, count) {
+  if (!el) return;
+  const num = Number(count) || 0;
+  if (num > 0) {
+    el.textContent = num > 999 ? "999+" : String(num);
+    el.classList.remove("hidden");
+  } else {
+    el.classList.add("hidden");
+  }
+}
+
 export function formatUsd(amount) {
   const num = Number(amount);
   return `$${(Number.isFinite(num) ? num : 0).toFixed(2)}`;
@@ -218,19 +229,8 @@ export function renderNotificationsModal(notifications = []) {
   const drawerListEl = document.getElementById("notifications-drawer-list");
   const listEl = document.getElementById("notifications-list");
 
-  if (countEl) {
-    countEl.textContent = String(items.length);
-    countEl.classList.toggle("hidden", items.length === 0);
-  }
-
-  if (badgeEl) {
-    if (items.length > 0) {
-      badgeEl.textContent = String(items.length);
-      badgeEl.classList.remove("hidden");
-    } else {
-      badgeEl.classList.add("hidden");
-    }
-  }
+  setCountBadgeElement(countEl, items.length);
+  setCountBadgeElement(badgeEl, items.length);
 
   const emptyHtml = `<div class="item-card"><p class="hint-text">${escapeHtml(safeT("noData"))}</p></div>`;
   const renderedHtml = items.length ? items.map(formatNotificationItemHtml).join("") : emptyHtml;
@@ -404,17 +404,7 @@ export function updateActiveNavPill(targetBtn) {
 
 export function setNavBadge(sectionKey, count) {
   if (isAdminTarget(sectionKey) && !canAccessAdminSection()) return;
-
-  const badgeEl = document.getElementById(`badge-${sectionKey}`);
-  if (!badgeEl) return;
-
-  const num = Number(count) || 0;
-  if (num > 0) {
-    badgeEl.textContent = num > 999 ? "999+" : String(num);
-    badgeEl.classList.remove("hidden");
-  } else {
-    badgeEl.classList.add("hidden");
-  }
+  setCountBadgeElement(document.getElementById(`badge-${sectionKey}`), count);
 }
 
 export function activateSection(sectionName) {
@@ -468,10 +458,7 @@ export function initNavigation(onSectionChange) {
       updateActiveNavPill(btn);
 
       sections.forEach((sec) => {
-        sec.classList.remove("active-view");
-        if (sec.id === targetId) {
-          sec.classList.add("active-view");
-        }
+        sec.classList.toggle("active-view", sec.id === targetId);
       });
 
       if (typeof onSectionChange === "function") {
