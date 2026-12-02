@@ -51,6 +51,22 @@ function generateFallbackAvatar(name) {
   return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="%232aabee"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="white" font-size="52" font-family="sans-serif" font-weight="bold">${initial}</text></svg>`;
 }
 
+function bindFallbackAvatar(imgEl, photoUrl, fallbackSrc) {
+  if (!imgEl) return;
+  imgEl.src = photoUrl;
+  imgEl.onerror = () => {
+    imgEl.src = fallbackSrc;
+  };
+}
+
+function getUnifiedReferralLink(codeOrUserId, botUsername, explicitLink = "") {
+  if (explicitLink) return explicitLink;
+  if (typeof buildUnifiedReferralLink === "function") {
+    return buildUnifiedReferralLink(codeOrUserId, botUsername);
+  }
+  return `https://t.me/${botUsername}?start=ref_${encodeURIComponent(String(codeOrUserId ?? ""))}`;
+}
+
 function getReferralCodeFromUrl(tg) {
   try {
     const startParam = tg?.initDataUnsafe?.start_param;
@@ -187,6 +203,15 @@ function populateSelectOptions() {
   }
 }
 
+function applyMetaToSelects(meta, currentBotUsername) {
+  window.__TELEGA_META__ = meta;
+  const resolvedBot = meta?.botUsername
+    ? String(meta.botUsername).replace(/^@/, "")
+    : currentBotUsername;
+  populateSelectOptions();
+  return resolvedBot;
+}
+
 async function renderReferralSection(userId, botUsername = "adTelega_bot") {
   if (!userId) return;
   try {
@@ -201,11 +226,7 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
     }
 
     const refCode = String(data.referralCode || userId).replace(/^ref_/i, "");
-    const unifiedLink =
-      data.referralLink ||
-      (typeof buildUnifiedReferralLink === "function"
-        ? buildUnifiedReferralLink(refCode, botUsername)
-        : `https://t.me/${botUsername}?start=ref_${encodeURIComponent(refCode)}`);
+    const unifiedLink = getUnifiedReferralLink(refCode, botUsername, data.referralLink || "");
 
     const linkInput = document.getElementById("referralLinkInput");
     if (linkInput) {
@@ -288,6 +309,15 @@ async function refreshNotificationsSafe(userId) {
   }
 }
 
+function closeNotificationsSurfaces({ includeModal = false, includeDrawer = false } = {}) {
+  if (includeModal) {
+    document.getElementById("notifications-modal")?.classList.add("hidden");
+  }
+  if (includeDrawer && typeof togglePanelVisibility === "function") {
+    togglePanelVisibility("notifications-drawer", false);
+  }
+}
+
 export async function bootstrapApp() {
   const tg = window.Telegram?.WebApp;
   if (tg) {
@@ -330,23 +360,14 @@ export async function bootstrapApp() {
   const avatarEl = document.getElementById("user-avatar");
   const navAvatarEl = document.getElementById("nav-user-avatar");
   const badgeEl = document.getElementById("user-badge");
+  const fallbackAvatarSrc = generateFallbackAvatar(fullName);
 
   if (nameEl) nameEl.textContent = fullName;
   if (badgeEl) {
     badgeEl.textContent = secretUsername ? `@${secretUsername}` : `#${currentUserId}`;
   }
-  if (avatarEl) {
-    avatarEl.src = photoUrl;
-    avatarEl.onerror = () => {
-      avatarEl.src = generateFallbackAvatar(fullName);
-    };
-  }
-  if (navAvatarEl) {
-    navAvatarEl.src = photoUrl;
-    navAvatarEl.onerror = () => {
-      navAvatarEl.src = generateFallbackAvatar(fullName);
-    };
-  }
+  bindFallbackAvatar(avatarEl, photoUrl, fallbackAvatarSrc);
+  bindFallbackAvatar(navAvatarEl, photoUrl, fallbackAvatarSrc);
 
   const uidInput = document.getElementById("activeUserIdInput");
   if (uidInput) uidInput.value = currentUserId;
@@ -364,21 +385,15 @@ export async function bootstrapApp() {
 
   if (typeof fetchMeta === "function") {
     try {
-      window.__TELEGA_META__ = await fetchMeta();
-      if (window.__TELEGA_META__?.botUsername) {
-        botUsername = String(window.__TELEGA_META__.botUsername).replace(/^@/, "");
-      }
-      populateSelectOptions();
+      const meta = await fetchMeta();
+      botUsername = applyMetaToSelects(meta, botUsername);
     } catch {
       // عدم إيقاف التطبيق عند فشل جلب بيانات الميتا
     }
   } else if (typeof defaultApiClient?.getMeta === "function") {
     try {
-      window.__TELEGA_META__ = await defaultApiClient.getMeta();
-      if (window.__TELEGA_META__?.botUsername) {
-        botUsername = String(window.__TELEGA_META__.botUsername).replace(/^@/, "");
-      }
-      populateSelectOptions();
+      const meta = await defaultApiClient.getMeta();
+      botUsername = applyMetaToSelects(meta, botUsername);
     } catch {
       // تجاهل أخطاء جلب الميتا
     }
@@ -428,10 +443,7 @@ export async function bootstrapApp() {
   // حسم إظهار أو إزالة عناصر الإدارة فوراً بناءً على تحقق الخادم الصارم
   enforceAdminVisibility(isOwner);
 
-  const initialRefLink =
-    typeof buildUnifiedReferralLink === "function"
-      ? buildUnifiedReferralLink(currentUserId, botUsername)
-      : `https://t.me/${botUsername}?start=ref_${encodeURIComponent(currentUserId)}`;
+  const initialRefLink = getUnifiedReferralLink(currentUserId, botUsername);
   const inlineBrandLink = document.getElementById("referralInlineBrandLink");
   if (inlineBrandLink) {
     inlineBrandLink.href = initialRefLink;
@@ -614,9 +626,7 @@ export async function bootstrapApp() {
     copyRefBtn.addEventListener("click", async () => {
       const val =
         document.getElementById("referralLinkInput")?.value ||
-        (typeof buildUnifiedReferralLink === "function"
-          ? buildUnifiedReferralLink(currentUserId, botUsername)
-          : `https://t.me/${botUsername}?start=ref_${encodeURIComponent(currentUserId)}`);
+        getUnifiedReferralLink(currentUserId, botUsername);
       await copyToClipboard(val);
       if (typeof showAlert === "function") {
         const copiedMsg = typeof t === "function" ? t("copied") : "Copied";
@@ -653,9 +663,7 @@ export async function bootstrapApp() {
   });
 
   document.getElementById("btn-close-notifications-drawer")?.addEventListener("click", () => {
-    if (typeof togglePanelVisibility === "function") {
-      togglePanelVisibility("notifications-drawer", false);
-    }
+    closeNotificationsSurfaces({ includeDrawer: true });
   });
 
   document.getElementById("btn-notifications")?.addEventListener("click", async () => {
@@ -664,14 +672,11 @@ export async function bootstrapApp() {
   });
 
   document.getElementById("btn-close-notifications-modal")?.addEventListener("click", () => {
-    document.getElementById("notifications-modal")?.classList.add("hidden");
+    closeNotificationsSurfaces({ includeModal: true });
   });
 
   document.getElementById("btn-close-notifications")?.addEventListener("click", () => {
-    document.getElementById("notifications-modal")?.classList.add("hidden");
-    if (typeof togglePanelVisibility === "function") {
-      togglePanelVisibility("notifications-drawer", false);
-    }
+    closeNotificationsSurfaces({ includeModal: true, includeDrawer: true });
   });
 
   renderReferralSection(currentUserId, botUsername).catch(() => {});
