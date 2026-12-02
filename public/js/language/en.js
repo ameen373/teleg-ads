@@ -64,7 +64,6 @@ export const en = {
   btnWithdraw: "Request Withdrawal",
   loadAdminBtn: "Load Pending Requests",
   btn_send_support: "Send to Support",
-  btn_open_bot_support: "Open Support in Bot",
   lang_not_ready: "This language will be activated soon. English is active.",
 
   // Navigation
@@ -216,7 +215,7 @@ export const en = {
   modal_faq_title: "Frequently Asked Questions",
   modal_faq_empty: "No questions added yet.",
   modal_support_title: "Direct Support Team",
-  modal_support_desc: "Send your message directly to our support team via the app or official bot.",
+  modal_support_desc: "Send your message directly to our support team inside the app and view replies here.",
   instructionsModalTitle: "Deposit Instructions (USDT - BEP20)",
   step1: "Copy the deposit address above and select the BEP20 (BNB Smart Chain) network.",
   step2: "Send at least $10.00 in USDT over BEP20.",
@@ -299,6 +298,11 @@ export const en = {
   admin_health: "Server & Bot Health",
   admin_backup: "Database Backup",
   admin_finance_requests: "Deposits & Withdrawals",
+  admin_support_inbox: "User Messages",
+  admin_support_reply_placeholder: "Write admin reply here...",
+  admin_support_send_reply: "Send Reply",
+  admin_support_status_open: "Open",
+  admin_support_status_replied: "Replied",
   admin_run_backup_btn: "💾 Create Database Backup Now",
   admin_send_broadcast_btn: "Send Broadcast Now",
   admin_broadcast_placeholder: "Broadcast message to all users..."
