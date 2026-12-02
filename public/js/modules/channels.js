@@ -49,25 +49,26 @@ function getErrorMessage(err) {
 
 function getStatusBadge(status) {
   const map = {
-    approved: { label: safeTranslate("statusApproved", "Approved"), cls: "status-approved" },
+    approved: { label: safeTranslate("statusApproved", "معتمد"), cls: "status-approved" },
     pending_admin: {
-      label: safeTranslate("statusPendingAdmin", "Pending Admin"),
+      label: safeTranslate("statusPendingAdmin", "بانتظار المراجعة"),
       cls: "status-pending_admin"
     },
     awaiting_setup: {
-      label: safeTranslate("statusAwaitingSetup", "Awaiting Setup"),
+      label: safeTranslate("statusAwaitingSetup", "بانتظار الإعداد"),
       cls: "status-awaiting_setup"
     },
     permission_lost: {
-      label: safeTranslate("statusPermissionLost", "Bot Permission Lost"),
+      label: safeTranslate("statusPermissionLost", "فقدان صلاحية البوت"),
       cls: "status-permission_lost"
     },
-    rejected: { label: safeTranslate("statusRejected", "Rejected"), cls: "status-rejected" }
+    rejected: { label: safeTranslate("statusRejected", "مرفوض"), cls: "status-rejected" }
   };
-  return map[status] || { label: String(status || "Active"), cls: "status-pending_admin" };
+  return map[status] || { label: safeTranslate("statusActive", "نشط"), cls: "status-pending_admin" };
 }
 
 function getCategoryLabel(categoryId) {
+  if (!categoryId) return safeTranslate("notSpecified", "غير محدد");
   const lang = typeof getLang === "function" ? getLang() : "ar";
   const found = (window.__TELEGA_META__?.categories || []).find(
     (c) =>
@@ -77,7 +78,7 @@ function getCategoryLabel(categoryId) {
       c.en === categoryId
   );
   if (!found) return String(categoryId ?? "");
-  return lang === "ar" ? found.ar : found.en;
+  return lang === "ar" ? found.ar || found.name : found.en || found.name;
 }
 
 function isBotAdminInChannel(ch) {
@@ -98,6 +99,49 @@ function getChannelUsernameText(ch) {
 
 function getChannelSubscribersCount(ch) {
   return Number.isFinite(Number(ch?.subscribers)) ? Number(ch.subscribers) : 0;
+}
+
+function getValidChannelPhotoUrl(ch) {
+  const rawUrl = ch?.photoUrl || ch?.photo_url || ch?.avatar || ch?.image || "";
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!trimmed) return "";
+  if (/^(https?:\/\/|data:image\/)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return "";
+}
+
+function getChannelAvatarInitial(ch) {
+  const title = String(getChannelDisplayTitle(ch, false) || "").trim();
+  const cleanTitle = title.replace(/^@/, "");
+  if (cleanTitle) {
+    return Array.from(cleanTitle)[0].toUpperCase();
+  }
+  return "📺";
+}
+
+function renderChannelAvatarHtml(ch, titleText) {
+  const safeTitle = escapeHtml(titleText || safeTranslate("channelLabel", "قناة"));
+  const initial = escapeHtml(getChannelAvatarInitial(ch));
+  const photoUrl = getValidChannelPhotoUrl(ch);
+
+  if (!photoUrl) {
+    return `<div class="channel-avatar channel-avatar-fallback" aria-label="${safeTitle}">${initial}</div>`;
+  }
+
+  const safeSrc = escapeHtml(photoUrl);
+  return `
+    <div class="channel-avatar-wrap">
+      <img
+        src="${safeSrc}"
+        alt="${safeTitle}"
+        class="channel-avatar"
+        loading="lazy"
+        onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.style.display='flex';"
+      />
+      <div class="channel-avatar channel-avatar-fallback" style="display:none;" aria-hidden="true">${initial}</div>
+    </div>
+  `;
 }
 
 function buildPublishHereButtonHtml(ch, safeId, buttonClass) {
@@ -171,32 +215,83 @@ export function populateChannelSelects(languages = [], categories = []) {
   langSelectIds.forEach((id) => {
     const el = document.getElementById(id);
     if (el) {
-      el.innerHTML = languages
+      const placeholderLabel = escapeHtml(safeTranslate("selectLanguagePlaceholder", "اختر اللغة"));
+      const optionsHtml = languages
         .map((lang) => {
           const val = typeof lang === "string" ? lang : lang?.code || lang?.name || "";
           const label = typeof lang === "string" ? lang : lang?.label || lang?.name || val;
           return `<option value="${escapeHtml(val)}">${escapeHtml(label)}</option>`;
         })
         .join("");
+      el.innerHTML = `<option value="" selected disabled>${placeholderLabel}</option>${optionsHtml}`;
+      el.value = "";
     }
   });
 
   catSelectIds.forEach((id) => {
     const el = document.getElementById(id);
     if (el) {
-      el.innerHTML = categories
+      const placeholderLabel = escapeHtml(safeTranslate("selectCategoryPlaceholder", "اختر التصنيف"));
+      const optionsHtml = categories
         .map((cat) => {
           const val = typeof cat === "string" ? cat : cat?.id || cat?.name || "";
           const label = typeof cat === "string" ? cat : cat?.ar || cat?.name || val;
           return `<option value="${escapeHtml(val)}">${escapeHtml(label)}</option>`;
         })
         .join("");
+      el.innerHTML = `<option value="" selected disabled>${placeholderLabel}</option>${optionsHtml}`;
+      el.value = "";
     }
+  });
+}
+
+function resetChannelSetupInputsWithoutDefaults() {
+  const priceInput = document.getElementById("channel-cpm-price");
+  if (priceInput) {
+    priceInput.value = "";
+  }
+
+  const wizardPriceInput = document.getElementById("channel-price");
+  if (wizardPriceInput) {
+    wizardPriceInput.value = "";
+  }
+
+  ["channel-language", "channel-wizard-language"].forEach((id) => {
+    const selectEl = document.getElementById(id);
+    if (!selectEl) return;
+    const hasEmptyOption = Array.from(selectEl.options).some((opt) => opt.value === "");
+    if (!hasEmptyOption) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = safeTranslate("selectLanguagePlaceholder", "اختر اللغة");
+      opt.disabled = true;
+      selectEl.insertBefore(opt, selectEl.firstChild);
+    }
+    selectEl.value = "";
+    selectEl.selectedIndex = 0;
+  });
+
+  ["channel-category", "channel-wizard-category"].forEach((id) => {
+    const selectEl = document.getElementById(id);
+    if (!selectEl) return;
+    const hasEmptyOption = Array.from(selectEl.options).some((opt) => opt.value === "");
+    if (!hasEmptyOption) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = safeTranslate("selectCategoryPlaceholder", "اختر التصنيف");
+      opt.disabled = true;
+      selectEl.insertBefore(opt, selectEl.firstChild);
+    }
+    selectEl.value = "";
+    selectEl.selectedIndex = 0;
   });
 }
 
 function renderMyChannelsListElement(container, channels) {
   if (!container) return;
+
+  // تفريغ الحاوية بالكامل قبل إعادة الرسم لمنع تكرار العناصر
+  container.innerHTML = "";
 
   if (!Array.isArray(channels) || !channels.length) {
     container.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
@@ -205,19 +300,20 @@ function renderMyChannelsListElement(container, channels) {
     return;
   }
 
-  const fallbackAvatar =
-    'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44"><rect width="44" height="44" fill="%23dbeafe"/></svg>';
-
   container.innerHTML = channels
     .map((ch) => {
       const chId = getChannelId(ch);
       const isExpanded = expandedChannelIds.has(chId);
       const badge = getStatusBadge(ch?.status);
-      const title = escapeHtml(getChannelDisplayTitle(ch, true));
-      const avatar = escapeHtml(ch?.photoUrl || fallbackAvatar);
+      const displayTitle = getChannelDisplayTitle(ch, true);
+      const title = escapeHtml(displayTitle);
+      const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
       const subscribers = getChannelSubscribersCount(ch);
-      const cpmPrice = Number.isFinite(Number(ch?.cpmPrice)) ? Number(ch.cpmPrice) : 0;
-      const lang = escapeHtml(ch?.language || "");
+      const hasCpm = ch?.cpmPrice !== undefined && ch?.cpmPrice !== null && ch?.cpmPrice !== "" && Number.isFinite(Number(ch?.cpmPrice));
+      const cpmPrice = hasCpm ? Number(ch.cpmPrice) : null;
+      const cpmBadgeText = cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))} / 1K` : escapeHtml(safeTranslate("cpmNotSet", "غير محدد"));
+      const cpmText = cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))}` : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
+      const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "غير محدد"));
       const category = escapeHtml(getCategoryLabel(ch?.category));
       const views = Number.isFinite(Number(ch?.totalViewsDelivered))
         ? Number(ch.totalViewsDelivered)
@@ -237,14 +333,14 @@ function renderMyChannelsListElement(container, channels) {
         <div class="item-card" data-channel-id="${safeId}">
           <div class="item-top">
             <div class="item-header" style="margin-bottom:0;">
-              <img src="${avatar}" alt="${title}" class="channel-avatar" />
+              ${avatarHtml}
               <div>
                 <strong>${title}</strong>
                 <div><span class="status-pill ${badge.cls}">${escapeHtml(badge.label)}</span></div>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
-              <span class="pill">$${escapeHtml(String(cpmPrice))} / 1K</span>
+              <span class="pill">${cpmBadgeText}</span>
               ${publishHereBtnHtml}
               <button type="button" class="btn btn-ghost btn-sm btn-toggle-channel-details" data-id="${safeId}">
                 ${isExpanded ? "▲" : "▼"}
@@ -252,26 +348,27 @@ function renderMyChannelsListElement(container, channels) {
             </div>
           </div>
 
-          <p class="hint-text">المشتركون: ${subscribers} | السعر لكل 1000 مشاهدة: $${cpmPrice}</p>
+          <p class="hint-text">المشتركون: ${subscribers} | السعر لكل 1000 مشاهدة: ${cpmText}</p>
           <p class="hint-text">اللغة: ${lang} | التصنيف: ${category}</p>
           <p class="hint-text">المشاهدات المحققة: ${views} | الأرباح: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
-            <div>Bot Admin: <strong>${botAdminOk ? "Yes ✓" : "No ✕"}</strong></div>
+            <div>صلاحية البوت كمشرف: <strong>${botAdminOk ? "نعم ✓" : "لا ✕"}</strong></div>
             <div class="inline-two" style="margin-top:10px;">
               <label class="field">
-                <span>Price ($1 - $3)</span>
+                <span>السعر ($1 - $3)</span>
                 <select class="ch-edit-price" data-id="${safeId}">
+                  <option value="" ${cpmPrice === null ? "selected" : ""} disabled>اختر السعر</option>
                   ${[1, 1.5, 2, 2.5, 3]
                     .map(
                       (p) =>
-                        `<option value="${p}" ${Number(ch?.cpmPrice) === p ? "selected" : ""}>$${p}</option>`
+                        `<option value="${p}" ${cpmPrice === p ? "selected" : ""}>$${p}</option>`
                     )
                     .join("")}
                 </select>
               </label>
               <button type="button" class="btn btn-primary btn-sm btn-save-channel-price" data-id="${safeId}" style="align-self:end;">
-                Save
+                حفظ
               </button>
             </div>
           </div>
@@ -319,7 +416,6 @@ export function initChannelsModule(apiServiceOrCtx) {
   const submitBtn = document.getElementById("submit-channel-btn");
   const input = document.getElementById("channel-input");
   const panel = document.getElementById("add-channel-panel");
-  const listContainer = document.getElementById("channels-list");
   const myChannelsListEl = document.getElementById("my-channels-list");
 
   const step1El = document.getElementById("channel-step-1");
@@ -343,6 +439,8 @@ export function initChannelsModule(apiServiceOrCtx) {
   let isCheckingDetected = false;
   let detectedChannelsList = [];
   let selectedDetectedChannel = null;
+
+  resetChannelSetupInputsWithoutDefaults();
 
   function resolveUserId() {
     if (isContextObj && apiServiceOrCtx.userId) {
@@ -439,6 +537,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   function goToStep(stepNumber, { silent = false } = {}) {
     const clamped = Math.min(3, Math.max(1, Number(stepNumber) || 1));
+    const enteringSetupStep = clamped === 2 && currentStep !== 2;
     currentStep = clamped;
 
     if (step1El) step1El.classList.toggle("hidden", clamped !== 1);
@@ -455,6 +554,10 @@ export function initChannelsModule(apiServiceOrCtx) {
       startPollingIfOpen();
     } else {
       stopPolling();
+    }
+
+    if (enteringSetupStep) {
+      resetChannelSetupInputsWithoutDefaults();
     }
 
     if (clamped === 3) {
@@ -481,20 +584,16 @@ export function initChannelsModule(apiServiceOrCtx) {
       const isOpen = !target.classList.contains("hidden");
       if (isOpen) {
         syncBotLinks();
-        goToStep(
-          selectedDetectedChannel && isBotAdminInChannel(selectedDetectedChannel) ? 2 : 1,
-          { silent: true }
-        );
+        const canJumpToStep2 =
+          selectedDetectedChannel && isBotAdminInChannel(selectedDetectedChannel);
+        if (canJumpToStep2) {
+          resetChannelSetupInputsWithoutDefaults();
+        }
+        goToStep(canJumpToStep2 ? 2 : 1, { silent: true });
       } else {
         stopPolling();
       }
     }
-  }
-
-  function renderEmptyState() {
-    if (!listContainer) return;
-    const emptyText = escapeHtml(safeTranslate("empty_channels", "No channels"));
-    listContainer.innerHTML = `<div class="glass-panel data-card"><span style="color:var(--text-muted)">${emptyText}</span></div>`;
   }
 
   function renderMyChannelsList() {
@@ -508,16 +607,21 @@ export function initChannelsModule(apiServiceOrCtx) {
       return;
     }
 
-    const title = escapeHtml(getChannelDisplayTitle(ch, true));
+    const displayTitle = getChannelDisplayTitle(ch, true);
+    const title = escapeHtml(displayTitle);
+    const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
     const username = escapeHtml(getChannelUsernameText(ch));
     const subs = getChannelSubscribersCount(ch);
     const isAdmin = isBotAdminInChannel(ch);
 
     detectedChannelCardEl.innerHTML = `
       <div class="item-top">
-        <div>
-          <strong>${title}</strong>
-          ${username ? `<div class="hint-text">${username}</div>` : ""}
+        <div class="item-header" style="margin-bottom:0;">
+          ${avatarHtml}
+          <div>
+            <strong>${title}</strong>
+            ${username ? `<div class="hint-text">${username}</div>` : ""}
+          </div>
         </div>
         <span class="pill">${isAdmin ? "البوت مسؤول ✓" : "بانتظار الإشراف"}</span>
       </div>
@@ -533,17 +637,19 @@ export function initChannelsModule(apiServiceOrCtx) {
       selectedDetectedChannel?.username ||
       manualInputVal ||
       "قناة مختارة";
-    const cpmPrice = document.getElementById("channel-cpm-price")?.value || "1";
-    const language = document.getElementById("channel-language")?.value || "ar";
-    const category = document.getElementById("channel-category")?.value || "other";
+    const rawCpm = document.getElementById("channel-cpm-price")?.value?.trim() || "";
+    const language = document.getElementById("channel-language")?.value || "";
+    const category = document.getElementById("channel-category")?.value || "";
 
     step3SummaryEl.innerHTML = `
       <div class="item-card">
         <p><strong>القناة:</strong> ${escapeHtml(chTitle)}</p>
-        <p class="hint-text">السعر لكل 1000 مشاهدة: $${escapeHtml(String(cpmPrice))}</p>
-        <p class="hint-text">اللغة: ${escapeHtml(String(language))} | التصنيف: ${escapeHtml(
-          getCategoryLabel(category)
-        )}</p>
+        <p class="hint-text">السعر لكل 1000 مشاهدة: ${
+          rawCpm !== "" ? `$${escapeHtml(rawCpm)}` : "غير محدد"
+        }</p>
+        <p class="hint-text">اللغة: ${
+          language ? escapeHtml(language) : "غير محدد"
+        } | التصنيف: ${category ? escapeHtml(getCategoryLabel(category)) : "غير محدد"}</p>
       </div>
     `;
   }
@@ -671,14 +777,8 @@ export function initChannelsModule(apiServiceOrCtx) {
         }
       }
 
-      if (!listContainer) {
-        return { channels: [...moduleState.channels] };
-      }
-
-      if (!apiService || typeof apiService.getChannels !== "function") {
-        if (!moduleState.channels.length) {
-          renderEmptyState();
-        }
+      if (!typeof apiService?.getChannels === "function") {
+        renderMyChannelsList();
         return { channels: [...moduleState.channels] };
       }
 
@@ -690,41 +790,10 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
       renderMyChannelsList();
 
-      if (channels.length === 0) {
-        renderEmptyState();
-        return { channels: [] };
-      }
-
-      listContainer.innerHTML = channels
-        .map((ch) => {
-          const chId = escapeHtml(getChannelId(ch));
-          const title = escapeHtml(getChannelDisplayTitle(ch));
-          const subscribers = getChannelSubscribersCount(ch);
-          const status = escapeHtml(ch?.status || "Active");
-          const publishHereBtnHtml = buildPublishHereButtonHtml(
-            ch,
-            chId,
-            "btn btn-primary btn-sm btn-publish-here"
-          );
-
-          return `
-            <div class="glass-panel data-card">
-              <div>
-                <strong>${title}</strong>
-                <div style="font-size:0.8rem;color:var(--text-muted)">${subscribers} subscribers</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;">
-                ${publishHereBtnHtml}
-                <span style="color:var(--accent-secondary);font-weight:700">${status}</span>
-              </div>
-            </div>`;
-        })
-        .join("");
-
       return { channels: [...moduleState.channels] };
     } catch {
       moduleState.channels = [];
-      renderEmptyState();
+      renderMyChannelsList();
       return { channels: [] };
     }
   }
@@ -733,13 +802,29 @@ export function initChannelsModule(apiServiceOrCtx) {
     const selectEl = document.getElementById("channel-select-detected");
     const chosenId = selectEl?.value || getChannelId(selectedDetectedChannel);
     const manualIdentifier = input?.value?.trim() || "";
-    const cpmPrice = Number(document.getElementById("channel-cpm-price")?.value ?? 1);
-    const language = document.getElementById("channel-language")?.value || "ar";
-    const category = document.getElementById("channel-category")?.value || "other";
+    const rawPriceVal = document.getElementById("channel-cpm-price")?.value?.trim() ?? "";
+    const language = document.getElementById("channel-language")?.value || "";
+    const category = document.getElementById("channel-category")?.value || "";
     const ownerId = resolveUserId();
 
+    if (rawPriceVal === "") {
+      showToast("يرجى اختيار أو إدخال سعر CPM أولاً");
+      return;
+    }
+
+    const cpmPrice = Number(rawPriceVal);
     if (Number.isNaN(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
       showToast("يجب أن يكون السعر بين 1$ و 3$");
+      return;
+    }
+
+    if (!language) {
+      showToast("يرجى اختيار لغة القناة أولاً");
+      return;
+    }
+
+    if (!category) {
+      showToast("يرجى اختيار تصنيف القناة أولاً");
       return;
     }
 
@@ -778,6 +863,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       stopPolling();
       selectedDetectedChannel = null;
       if (input) input.value = "";
+      resetChannelSetupInputsWithoutDefaults();
       panel?.classList.add("hidden");
       goToStep(1, { silent: true });
 
@@ -802,7 +888,6 @@ export function initChannelsModule(apiServiceOrCtx) {
   }
 
   bindOnceListener(myChannelsListEl, "publishHereBound", "click", handlePublishHereClick);
-  bindOnceListener(listContainer, "publishHereBound", "click", handlePublishHereClick);
 
   // ==================== معالج الخطوات الثلاث ====================
   stepTabs.forEach((btn) => {
@@ -858,6 +943,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   // ==================== Wizard & Detailed Bindings ====================
   const openWizardBtn = document.getElementById("btn-open-add-channel-wizard");
   bindOnceListener(openWizardBtn, "bound", "click", () => {
+    resetChannelSetupInputsWithoutDefaults();
     setPanelState("add-channel-wizard");
   });
 
@@ -894,6 +980,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         category
       });
       e.target.reset();
+      resetChannelSetupInputsWithoutDefaults();
       setPanelState("add-channel-wizard", false);
       await loadAndRenderMyChannels(uid);
       showToast("تم حفظ وربط القناة بنجاح");
@@ -916,7 +1003,11 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (saveBtn) {
       const id = saveBtn.dataset.id;
       const selectEl = myChannelsListEl.querySelector(`.ch-edit-price[data-id="${id}"]`);
-      const cpmPrice = selectEl ? Number(selectEl.value) : 1;
+      const cpmPrice = selectEl ? Number(selectEl.value) : NaN;
+      if (!Number.isFinite(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
+        showToast("يرجى اختيار سعر صالح بين 1$ و 3$");
+        return;
+      }
       const uid = resolveUserId();
       try {
         await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
@@ -930,6 +1021,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   // ==================== Classic Panel Bindings ====================
   bindOnceListener(toggleBtn, "channelToggleBound", "click", async () => {
+    resetChannelSetupInputsWithoutDefaults();
     setPanelState("add-channel-panel");
 
     if (panel && !panel.classList.contains("hidden")) {
@@ -937,6 +1029,9 @@ export function initChannelsModule(apiServiceOrCtx) {
       const detected = await loadDetectedChannels(selectEl, { autoAdvance: false }).catch(
         () => false
       );
+      if (detected) {
+        resetChannelSetupInputsWithoutDefaults();
+      }
       goToStep(detected ? 2 : 1);
     }
   });
@@ -982,6 +1077,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     try {
       await apiService.addChannel(username);
       input.value = "";
+      resetChannelSetupInputsWithoutDefaults();
       stopPolling();
       panel?.classList.add("hidden");
       goToStep(1, { silent: true });
