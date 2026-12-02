@@ -223,6 +223,14 @@ export class ApiService {
     });
   }
 
+  getSupportTickets(userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId });
+    return this.request(`/support${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
+    });
+  }
+
   sendSupportTicket(message) {
     return this.request("/support", {
       method: "POST",
@@ -444,6 +452,18 @@ export class ApiService {
     });
   }
 
+  getAdminSupportTickets() {
+    return this.request("/admin/support");
+  }
+
+  replySupportTicket(ticketId, reply) {
+    const safeId = encodeURIComponent(String(ticketId ?? ""));
+    return this.request(`/admin/support/${safeId}/reply`, {
+      method: "POST",
+      body: JSON.stringify({ reply })
+    });
+  }
+
   fetchAdminOverview(adminKey) {
     const resolvedAdminKey = String(adminKey || this.defaultAdminKey || "").trim();
     return this.request("/admin/overview", {
@@ -533,6 +553,10 @@ export const api = {
     getSharedApiClient().settleCampaign(campaignId, spentUsd),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
   getNotifications: (userId = "") => getSharedApiClient(userId).getNotifications(userId),
+  getSupportTickets: (userId = "") => getSharedApiClient(userId).getSupportTickets(userId),
+  getAdminSupportTickets: () => getSharedApiClient().getAdminSupportTickets(),
+  replySupportTicket: (ticketId, reply) =>
+    getSharedApiClient().replySupportTicket(ticketId, reply),
   getDepositHistory: (userId = "") => getSharedApiClient(userId).getDepositHistory(userId),
   getWithdrawalHistory: (userId = "") => getSharedApiClient(userId).getWithdrawalHistory(userId),
   getPendingAdminChannels: (adminId = "") =>
@@ -562,6 +586,18 @@ export function initUser(userId, extra = {}) {
 
 export function fetchNotifications(telegramId) {
   return getSharedApiClient(telegramId).getNotifications(telegramId);
+}
+
+export function getSupportTickets(userId = "") {
+  return getSharedApiClient(userId).getSupportTickets(userId);
+}
+
+export function getAdminSupportTickets() {
+  return getSharedApiClient().getAdminSupportTickets();
+}
+
+export function replySupportTicket(ticketId, reply) {
+  return getSharedApiClient().replySupportTicket(ticketId, reply);
 }
 
 export function fetchMyChannels(ownerTelegramId) {
