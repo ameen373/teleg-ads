@@ -64,7 +64,6 @@ export const ar = {
   btnWithdraw: "طلب سحب",
   loadAdminBtn: "تحميل طلبات المراجعة",
   btn_send_support: "إرسال للدعم الفني",
-  btn_open_bot_support: "المراسلة عبر البوت",
   lang_not_ready: "سيتم تفعيل هذه اللغة قريباً. تم ضبط الإنجليزية افتراضياً.",
 
   // التنقل والقوائم
@@ -216,7 +215,7 @@ export const ar = {
   modal_faq_title: "الأسئلة الشائعة",
   modal_faq_empty: "لا توجد أسئلة مضافة حالياً.",
   modal_support_title: "فريق الدعم المباشر",
-  modal_support_desc: "تواصل مباشرة مع الدعم الفني عبر التطبيق أو عبر البوت الرسمي.",
+  modal_support_desc: "تواصل مباشرة مع فريق الدعم الفني داخل التطبيق وستصلك الردود هنا.",
   instructionsModalTitle: "تعليمات وخطوات شحن الرصيد (USDT - BEP20)",
   step1: "انسخ عنوان المحفظة المخصص أعلاه وتأكد من اختيار شبكة BEP20 (BNB Smart Chain).",
   step2: "أرسل مبلغاً لا يقل عن $10.00 من عملة USDT عبر الشبكة نفسها.",
@@ -299,6 +298,11 @@ export const ar = {
   admin_health: "حالة الخادم والبوت",
   admin_backup: "نسخ احتياطي لقاعدة البيانات",
   admin_finance_requests: "الإيداعات والسحوبات",
+  admin_support_inbox: "رسائل المستخدمين",
+  admin_support_reply_placeholder: "اكتب رد الإدارة هنا...",
+  admin_support_send_reply: "إرسال الرد",
+  admin_support_status_open: "مفتوحة",
+  admin_support_status_replied: "تم الرد",
   admin_run_backup_btn: "💾 إنشاء نسخة احتياطية الآن",
   admin_send_broadcast_btn: "إرسال الإشعار الجماعي الآن",
   admin_broadcast_placeholder: "اكتب الرسالة الجماعية لجميع المستخدمين..."
