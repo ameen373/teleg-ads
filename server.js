@@ -638,11 +638,11 @@ function buildPromoBody(brandLabel, lang = "ar") {
 
 function buildPlatformPromoText(publisherId = "", lang = "ar") {
   const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
-  return buildPromoBody(`<a href="${refLink}">Telega.ads</a>`, lang);
+  return buildPromoBody(`<a href="${refLink}">Telega Ads</a>`, lang);
 }
 
 function buildPlainInviteText(lang = "ar") {
-  return buildPromoBody("Telega.ads", lang);
+  return buildPromoBody("Telega Ads", lang);
 }
 
 function buildOpenButtonMarkup(publisherId = "") {
@@ -1547,8 +1547,8 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
           type: "article",
           id: `invite_${refCode}`,
           title: userLang.startsWith("en")
-            ? "Share Telega.ads Invite"
-            : "مشاركة دعوة Telega.ads",
+            ? "Share Telega Ads Invite"
+            : "مشاركة دعوة Telega Ads",
           description: userLang.startsWith("en")
             ? "Send formatted invite with Open button"
             : "إرسال دعوة منسّقة مع زر Open",
