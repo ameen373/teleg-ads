@@ -244,57 +244,6 @@ function escapeHtmlText(value) {
     .replace(/>/g, "&gt;");
 }
 
-function normalizeChannelLookup(val) {
-  return String(val ?? "")
-    .trim()
-    .replace(/^@/, "")
-    .toLowerCase();
-}
-
-function formatTelegramChatIdentifier(val) {
-  const trimmed = String(val ?? "").trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith("@") || /^-?\d+$/.test(trimmed)) {
-    return trimmed;
-  }
-  return `@${trimmed}`;
-}
-
-function matchesChannelDoc(docId, data, targetHint) {
-  const cleanTarget = normalizeChannelLookup(targetHint);
-  if (!cleanTarget) return false;
-  const candidates = [
-    docId,
-    data?.id,
-    data?.chatId,
-    data?.username,
-    data?.title
-  ]
-    .map(normalizeChannelLookup)
-    .filter(Boolean);
-  return candidates.includes(cleanTarget);
-}
-
-function buildUnconfiguredChannelPayload(docId, data = {}, overrides = {}) {
-  const hasExplicitSetup = Boolean(data?.hasExplicitSetup);
-  return {
-    id: docId,
-    chatId: data?.chatId || docId,
-    username: data?.username || "",
-    title: data?.title || data?.username || String(docId),
-    photoUrl: data?.photoUrl || "",
-    subscribers: Number(data?.subscribers || 0),
-    cpmPrice: hasExplicitSetup && data?.cpmPrice !== undefined ? data.cpmPrice : null,
-    language: hasExplicitSetup && data?.language ? data.language : "",
-    category: hasExplicitSetup && data?.category ? data.category : "",
-    hasExplicitSetup,
-    status: data?.status || "awaiting_setup",
-    botHasAdmin: Boolean(data?.botHasAdmin ?? data?.botIsAdmin),
-    botIsAdmin: Boolean(data?.botHasAdmin ?? data?.botIsAdmin),
-    ...overrides
-  };
-}
-
 // ==================== استدعاء Telegram Bot API مباشرة ====================
 
 async function telegramApi(method, body = {}) {
@@ -897,16 +846,13 @@ export async function handleBotMyChatMemberUpdate(update) {
         photoUrl,
         subscribers: subscribersCount,
         ownerId,
-        ownerTelegramId: ownerId,
-        cpmPrice: null,
-        language: "",
-        category: ""
+        ownerTelegramId: ownerId
       });
 
-      newChannel.cpmPrice = null;
-      newChannel.language = "";
-      newChannel.category = "";
-      newChannel.hasExplicitSetup = false;
+      delete newChannel.cpmPrice;
+      delete newChannel.language;
+      delete newChannel.category;
+
       newChannel.botHasAdmin = isAdminNow && canPostMessages;
       newChannel.botIsAdmin = newChannel.botHasAdmin;
       newChannel.status = "awaiting_setup";
@@ -950,11 +896,8 @@ export async function handleBotMyChatMemberUpdate(update) {
         );
       }
     } else if (prev.status === "permission_lost") {
-      updates.status = prev.hasExplicitSetup
-        ? subscribersCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS
-          ? "approved"
-          : "pending_admin"
-        : "awaiting_setup";
+      updates.status =
+        subscribersCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
       await targetRef.update(updates);
       if (updates.status === "approved" && !prev.promoPostSent) {
         await publishPlatformFreePromo(targetRef, { ...prev, ...updates });
@@ -1413,11 +1356,9 @@ async function monitorAllChannelsPermissions() {
       const nextStatus = !hasAdmin
         ? "permission_lost"
         : ch.status === "permission_lost"
-          ? ch.hasExplicitSetup
-            ? subsCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS
-              ? "approved"
-              : "pending_admin"
-            : "awaiting_setup"
+          ? subsCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS
+            ? "approved"
+            : "pending_admin"
           : ch.status;
 
       await doc.ref.update({
@@ -2298,148 +2239,201 @@ app.post(
   })
 );
 
-// ==================== مسارات القنوات (قنواتي + التحقق المستهدف لقناة محددة + السوق المعتمد) ====================
+// ==================== مسارات القنوات (قنواتي + التحقق من القناة المحددة + السوق المعتمد) ====================
+
+function normalizeTargetChannelQuery(rawValue) {
+  const trimmed = String(rawValue ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed.startsWith("@") || /^-?\d+$/.test(trimmed) ? trimmed : `@${trimmed}`;
+}
+
+function doesDocMatchTargetChannel(docId, data, targetRaw) {
+  const cleanTarget = String(targetRaw ?? "")
+    .trim()
+    .replace(/^@/, "")
+    .toLowerCase();
+  if (!cleanTarget) return false;
+
+  const candidates = [
+    docId,
+    data?.id,
+    data?.chatId,
+    data?.username,
+    data?.title
+  ]
+    .map((v) =>
+      String(v ?? "")
+        .trim()
+        .replace(/^@/, "")
+        .toLowerCase()
+    )
+    .filter(Boolean);
+
+  return candidates.includes(cleanTarget);
+}
 
 app.get(
   "/api/channels/detected",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const targetChannelHint = String(
-      req.query.channelId ||
-        req.query.channel ||
-        req.headers["x-target-channel"] ||
-        ""
+    const rawTarget = String(
+      req.query?.channel || req.query?.channelId || req.query?.chatId || ""
     ).trim();
 
-    if (!targetChannelHint) {
+    if (!rawTarget) {
       return res.json({
         channels: [],
         verified: false,
-        canProceedToSetup: false,
-        requiresTargetChannel: true
+        nextStep: 2,
+        setupDefaults: {
+          cpmPrice: null,
+          language: null,
+          category: null
+        }
       });
     }
 
-    const formattedTarget = formatTelegramChatIdentifier(targetChannelHint);
     const ownerSnap = await collections.channels.where("ownerId", "==", req.uid).get();
-
     let matchedDoc = null;
+
     for (const d of ownerSnap.docs) {
-      if (matchesChannelDoc(d.id, d.data() || {}, targetChannelHint)) {
+      const data = d.data() || {};
+      const ownerId = String(data.ownerId || data.ownerTelegramId || "");
+      if (ownerId && ownerId !== req.uid && !req.isAdmin) continue;
+      if (doesDocMatchTargetChannel(d.id, data, rawTarget)) {
         matchedDoc = d;
         break;
       }
     }
 
-    if (!matchedDoc && /^-?\d+$/.test(targetChannelHint)) {
-      const directSnap = await collections.channels.doc(String(targetChannelHint)).get();
-      if (directSnap.exists) {
-        const ownerId = String(
-          directSnap.data()?.ownerId || directSnap.data()?.ownerTelegramId || ""
-        );
-        if (!ownerId || ownerId === req.uid || req.isAdmin) {
-          matchedDoc = directSnap;
-        }
-      }
-    }
-
-    const botInfo = BOT_TOKEN ? await telegramApi("getMe").catch(() => null) : null;
+    const formattedChatId = normalizeTargetChannelQuery(rawTarget);
     let chatInfo = null;
     let botHasAdmin = false;
-    let subscribers = matchedDoc ? Number(matchedDoc.data()?.subscribers || 0) : 0;
+    let subscribers = 0;
     let photoUrl = matchedDoc ? matchedDoc.data()?.photoUrl || "" : "";
+    let resolvedChatId = matchedDoc ? matchedDoc.data()?.chatId || matchedDoc.id : formattedChatId;
 
-    if (BOT_TOKEN && botInfo?.id && formattedTarget) {
+    if (BOT_TOKEN && formattedChatId) {
       try {
-        chatInfo = await telegramApi("getChat", { chat_id: formattedTarget });
-        const [member, memberCount] = await Promise.all([
-          telegramApi("getChatMember", { chat_id: chatInfo.id, user_id: botInfo.id }),
-          telegramApi("getChatMemberCount", { chat_id: chatInfo.id })
-        ]);
-        subscribers = Number(memberCount || 0);
-        botHasAdmin = isBotMemberAuthorized(member);
-        photoUrl = await resolveTelegramChatPhotoUrl(chatInfo, photoUrl);
+        const botInfo = await telegramApi("getMe");
+        const snapshot = await fetchTelegramChannelSnapshot(
+          formattedChatId,
+          botInfo.id,
+          photoUrl
+        );
+        chatInfo = snapshot.chatInfo;
+        subscribers = snapshot.subscribers;
+        botHasAdmin = snapshot.botHasAdmin;
+        photoUrl = snapshot.photoUrl;
+        if (chatInfo?.id) {
+          resolvedChatId = String(chatInfo.id);
+        }
       } catch {
         botHasAdmin = false;
       }
     }
 
-    const docId = chatInfo?.id ? String(chatInfo.id) : matchedDoc ? matchedDoc.id : targetChannelHint;
-    const targetDocRef = collections.channels.doc(docId);
-    const existingData = matchedDoc
-      ? matchedDoc.data() || {}
-      : (await targetDocRef.get()).data() || {};
-
-    const existingOwner = String(
-      existingData.ownerId || existingData.ownerTelegramId || ""
-    );
-    if (existingOwner && existingOwner !== req.uid && !req.isAdmin) {
-      return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر" });
+    if (!matchedDoc && chatInfo?.id) {
+      const byResolvedIdSnap = await collections.channels.doc(String(chatInfo.id)).get();
+      if (byResolvedIdSnap.exists) {
+        const existingOwner = String(
+          byResolvedIdSnap.data()?.ownerId || byResolvedIdSnap.data()?.ownerTelegramId || ""
+        );
+        if (!existingOwner || existingOwner === req.uid || req.isAdmin) {
+          matchedDoc = byResolvedIdSnap;
+        }
+      }
     }
 
-    const hasExplicitSetup = Boolean(existingData.hasExplicitSetup);
-    const nextStatus = !botHasAdmin
-      ? "permission_lost"
-      : hasExplicitSetup
-        ? existingData.status ||
-          (subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin")
-        : "awaiting_setup";
+    const existingData = matchedDoc ? matchedDoc.data() || {} : {};
+    const title = chatInfo?.title || existingData.title || chatInfo?.username || existingData.username || rawTarget;
+    const username = chatInfo?.username || existingData.username || "";
 
-    const recordToSave = {
-      ...(matchedDoc || existingData.chatId ? existingData : createChannelSchema({
+    if (botHasAdmin) {
+      const docId = String(resolvedChatId || matchedDoc?.id || rawTarget);
+      const targetRef = collections.channels.doc(docId);
+      const nextStatus =
+        existingData.status === "approved" || existingData.status === "pending_admin"
+          ? existingData.status
+          : "awaiting_setup";
+
+      const baseRecord = matchedDoc
+        ? existingData
+        : createChannelSchema({
+            chatId: docId,
+            username,
+            title,
+            photoUrl,
+            subscribers,
+            ownerId: req.uid,
+            ownerTelegramId: req.uid
+          });
+
+      delete baseRecord.cpmPrice;
+      delete baseRecord.language;
+      delete baseRecord.category;
+
+      const recordToSave = {
+        ...baseRecord,
+        id: docId,
         chatId: docId,
-        username: chatInfo?.username || "",
-        title: chatInfo?.title || targetChannelHint,
+        username,
+        title,
         photoUrl,
         subscribers,
-        ownerId: req.uid,
-        ownerTelegramId: req.uid,
-        cpmPrice: null,
-        language: "",
-        category: ""
-      })),
-      id: docId,
-      chatId: chatInfo?.id || existingData.chatId || docId,
-      username: chatInfo?.username || existingData.username || "",
-      title: chatInfo?.title || existingData.title || targetChannelHint,
-      photoUrl,
-      subscribers,
-      ownerId: existingOwner || req.uid,
-      ownerTelegramId: existingOwner || req.uid,
-      cpmPrice: hasExplicitSetup && existingData.cpmPrice !== undefined ? existingData.cpmPrice : null,
-      language: hasExplicitSetup && existingData.language ? existingData.language : "",
-      category: hasExplicitSetup && existingData.category ? existingData.category : "",
-      hasExplicitSetup,
-      status: nextStatus,
-      botHasAdmin,
-      botIsAdmin: botHasAdmin,
-      updatedAt: Date.now()
-    };
+        ownerId: existingData.ownerId || existingData.ownerTelegramId || req.uid,
+        ownerTelegramId: existingData.ownerTelegramId || existingData.ownerId || req.uid,
+        botHasAdmin: true,
+        botIsAdmin: true,
+        status: nextStatus,
+        updatedAt: Date.now()
+      };
 
-    if (chatInfo?.id || matchedDoc) {
-      await targetDocRef.set(recordToSave, { merge: true });
-    }
+      await targetRef.set(recordToSave, { merge: true });
 
-    if (!botHasAdmin) {
+      const cleanChannel = {
+        id: docId,
+        chatId: docId,
+        username,
+        title,
+        photoUrl,
+        subscribers,
+        status: nextStatus,
+        botHasAdmin: true,
+        botIsAdmin: true
+      };
+
       return res.json({
-        channels: [],
-        verified: false,
-        canProceedToSetup: false,
-        channel: buildUnconfiguredChannelPayload(docId, recordToSave)
+        verified: true,
+        nextStep: 2,
+        channel: cleanChannel,
+        channels: [cleanChannel],
+        setupDefaults: {
+          cpmPrice: null,
+          language: null,
+          category: null
+        }
       });
     }
 
-    const channelPayload = buildUnconfiguredChannelPayload(docId, recordToSave, {
-      status: hasExplicitSetup ? nextStatus : "awaiting_setup"
-    });
+    if (matchedDoc) {
+      await matchedDoc.ref.update({
+        botHasAdmin: false,
+        botIsAdmin: false,
+        updatedAt: Date.now()
+      });
+    }
 
     return res.json({
-      channels: [channelPayload],
-      channel: channelPayload,
-      verified: true,
-      canProceedToSetup: true,
-      nextStep: "channel_setup",
-      clearSetupDefaults: true
+      verified: false,
+      nextStep: 1,
+      channel: null,
+      channels: [],
+      setupDefaults: {
+        cpmPrice: null,
+        language: null,
+        category: null
+      }
     });
   })
 );
@@ -2451,7 +2445,11 @@ app.get(
     const snap = await collections.channels.where("ownerId", "==", req.uid).get();
     const channels = snap.docs.map((d) => {
       const data = d.data();
-      const hasExplicitSetup = Boolean(data.hasExplicitSetup);
+      const hasValidPrice =
+        data?.cpmPrice !== undefined &&
+        data?.cpmPrice !== null &&
+        data?.cpmPrice !== "" &&
+        Number.isFinite(Number(data?.cpmPrice));
       return {
         id: d.id,
         chatId: data.chatId || d.id,
@@ -2459,10 +2457,9 @@ app.get(
         title: data.title,
         photoUrl: data.photoUrl || "",
         subscribers: data.subscribers || 0,
-        cpmPrice: hasExplicitSetup && data.cpmPrice !== undefined ? data.cpmPrice : null,
-        language: hasExplicitSetup && data.language ? data.language : "",
-        category: hasExplicitSetup && data.category ? data.category : "",
-        hasExplicitSetup,
+        cpmPrice: hasValidPrice ? Number(data.cpmPrice) : null,
+        language: data.language || null,
+        category: data.category || null,
         status: data.status,
         botHasAdmin: Boolean(data.botHasAdmin ?? data.botIsAdmin),
         promoPostSent: Boolean(data.promoPostSent ?? data.welcomePostSent),
@@ -2485,9 +2482,10 @@ app.post(
       return res.status(400).json({ error: "Channel username or chatId required" });
     }
 
-    const formattedChatId = formatTelegramChatIdentifier(targetIdentifier);
-    const hasSetupFields =
-      cpmPrice !== undefined || Boolean(language) || Boolean(category);
+    const formattedChatId =
+      targetIdentifier.startsWith("@") || /^-?\d+$/.test(targetIdentifier)
+        ? targetIdentifier
+        : `@${targetIdentifier}`;
 
     if (BOT_TOKEN) {
       try {
@@ -2501,8 +2499,6 @@ app.post(
         const docId = String(chat.id);
         const docRef = collections.channels.doc(docId);
         const existingSnap = await docRef.get();
-        const existingData = existingSnap.exists ? existingSnap.data() || {} : {};
-        const hasExplicitSetup = Boolean(existingData.hasExplicitSetup || hasSetupFields);
 
         if (!existingSnap.exists) {
           const channelData = createChannelSchema({
@@ -2510,17 +2506,25 @@ app.post(
             username: chat.username,
             title: chat.title,
             ownerId: req.uid,
-            ownerTelegramId: req.uid,
-            cpmPrice: cpmPrice !== undefined ? cpmPrice : null,
-            language: language || "",
-            category: category || ""
+            ownerTelegramId: req.uid
           });
-          channelData.hasExplicitSetup = hasExplicitSetup;
-          channelData.status = hasExplicitSetup ? channelData.status : "awaiting_setup";
+          if (cpmPrice !== undefined && cpmPrice !== null && cpmPrice !== "") {
+            channelData.cpmPrice = Math.min(
+              CONFIG.MAX_CPM_PRICE,
+              Math.max(CONFIG.MIN_CPM_PRICE, Number(cpmPrice))
+            );
+          } else {
+            delete channelData.cpmPrice;
+          }
+          if (language) channelData.language = language;
+          else delete channelData.language;
+          if (category) channelData.category = category;
+          else delete channelData.category;
+
           await docRef.set(channelData);
         } else {
           const existingOwner = String(
-            existingData?.ownerId || existingData?.ownerTelegramId || ""
+            existingSnap.data()?.ownerId || existingSnap.data()?.ownerTelegramId || ""
           );
           if (existingOwner && existingOwner !== req.uid && !req.isAdmin) {
             return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر" });
@@ -2528,8 +2532,7 @@ app.post(
           await docRef.update({
             ownerId: req.uid,
             ownerTelegramId: req.uid,
-            hasExplicitSetup,
-            ...(cpmPrice !== undefined
+            ...(cpmPrice !== undefined && cpmPrice !== null && cpmPrice !== ""
               ? {
                   cpmPrice: Math.min(
                     CONFIG.MAX_CPM_PRICE,
@@ -2549,16 +2552,14 @@ app.post(
           return res.status(400).json({ error: "القناة غير مؤهلة أو ليست عامة" });
         }
 
-        const responseChannel = buildUnconfiguredChannelPayload(docId, syncResult.channel);
-
-        if (responseChannel.status === "pending_admin") {
+        if (syncResult.channel.status === "pending_admin") {
           await notifyAdmins(
             "قناة بانتظار المراجعة الإدارية",
-            `القناة @${responseChannel.username} (${responseChannel.subscribers} مشترك) بانتظار قرار الإدارة.`
+            `القناة @${syncResult.channel.username} (${syncResult.channel.subscribers} مشترك) بانتظار قرار الإدارة.`
           );
         }
 
-        return res.json({ success: true, id: docId, channel: responseChannel });
+        return res.json({ success: true, id: docId, channel: syncResult.channel });
       } catch (err) {
         return res.status(400).json({ error: err.message });
       }
@@ -2573,26 +2574,14 @@ app.post(
       username: cleanUsername,
       title: cleanUsername,
       subscribers: 0,
-      cpmPrice: null,
-      language: "",
-      category: "",
-      hasExplicitSetup: false,
       botHasAdmin: false,
       botIsAdmin: false,
-      status: "awaiting_setup",
+      status: "pending_admin",
       createdAt: Date.now(),
       updatedAt: Date.now()
     });
 
-    res.json({
-      success: true,
-      id: docRef.id,
-      channel: buildUnconfiguredChannelPayload(docRef.id, {
-        username: cleanUsername,
-        title: cleanUsername,
-        status: "awaiting_setup"
-      })
-    });
+    res.json({ success: true, id: docRef.id });
   })
 );
 
@@ -2612,12 +2601,6 @@ app.post(
       priceNum > CONFIG.MAX_CPM_PRICE
     ) {
       return res.status(400).json({ error: "السعر يجب أن يكون بين 1$ و 3$" });
-    }
-    if (!language || !String(language).trim()) {
-      return res.status(400).json({ error: "يرجى اختيار لغة القناة أولاً" });
-    }
-    if (!category || !String(category).trim()) {
-      return res.status(400).json({ error: "يرجى اختيار تصنيف القناة أولاً" });
     }
 
     const channelRef = collections.channels.doc(String(channelId));
@@ -2654,9 +2637,8 @@ app.post(
         ownerId: ownerId || req.uid,
         ownerTelegramId: ownerId || req.uid,
         cpmPrice: priceNum,
-        language: String(language).trim(),
-        category: String(category).trim(),
-        hasExplicitSetup: true,
+        language,
+        category,
         subscribers,
         botHasAdmin: false,
         botIsAdmin: false,
@@ -2678,9 +2660,8 @@ app.post(
       photoUrl,
       subscribers,
       cpmPrice: priceNum,
-      language: String(language).trim(),
-      category: String(category).trim(),
-      hasExplicitSetup: true,
+      language,
+      category,
       botHasAdmin: true,
       botIsAdmin: true,
       status: nextStatus,
@@ -2695,9 +2676,8 @@ app.post(
       photoUrl,
       subscribers,
       cpmPrice: priceNum,
-      language: String(language).trim(),
-      category: String(category).trim(),
-      hasExplicitSetup: true,
+      language,
+      category,
       botHasAdmin: true,
       status: nextStatus
     };
@@ -2749,16 +2729,9 @@ app.patch(
         CONFIG.MAX_CPM_PRICE,
         Math.max(CONFIG.MIN_CPM_PRICE, Number(cpmPrice))
       );
-      updates.hasExplicitSetup = true;
     }
-    if (language) {
-      updates.language = String(language);
-      updates.hasExplicitSetup = true;
-    }
-    if (category) {
-      updates.category = String(category);
-      updates.hasExplicitSetup = true;
-    }
+    if (language) updates.language = String(language);
+    if (category) updates.category = String(category);
 
     await ref.update(updates);
     const updated = await ref.get();
