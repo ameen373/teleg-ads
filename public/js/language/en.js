@@ -277,7 +277,7 @@ export const en = {
   referralTitle: "Referral Program",
   referral_desc: "Invite friends and earn commission from every campaign and payout.",
   referralDesc: "Automatically earn 10% of referred friends earnings through your referral link.",
-  referralShareHeadline: "🌟 Join the Telega.ads network and achieve your advertising success!",
+  referralShareHeadline: "🌟 Join the Telega Ads network and achieve your advertising success!",
   referralShareSubline: "🚀 Sign up now and start earning or advertising:",
   referredFriendsCount: "Referred Friends",
   totalReferralCommission: "Referral Commissions (10%)",
