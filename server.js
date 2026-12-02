@@ -1478,7 +1478,45 @@ app.get(
   })
 );
 
-// ==================== معالج Webhook المشترك لبوت تيليجرام ====================
+// ==================== معالج Webhook وإعداده لبوت تيليجرام ====================
+
+app.get(
+  "/api/bot/setup-webhook",
+  asyncHandler(async (req, res) => {
+    const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim();
+    const protocol = forwardedProto || req.protocol || "https";
+    const host = String(req.headers["x-forwarded-host"] || req.get("host") || "").trim();
+
+    if (!host) {
+      return res.status(400).json({ error: "Unable to determine host for webhook URL" });
+    }
+
+    const webhookUrl = `${protocol}://${host}/api/bot/webhook`;
+    const allowedUpdates = [
+      "my_chat_member",
+      "chat_member",
+      "message",
+      "inline_query",
+      "callback_query"
+    ];
+
+    const setResult = await telegramApi("setWebhook", {
+      url: webhookUrl,
+      allowed_updates: allowedUpdates
+    });
+    const webhookInfo = await telegramApi("getWebhookInfo");
+
+    return res.status(200).json({
+      success: true,
+      webhookUrl,
+      allowedUpdates,
+      setWebhook: setResult,
+      webhookInfo
+    });
+  })
+);
 
 const telegramWebhookHandler = asyncHandler(async (req, res) => {
   const update = req.body || {};
