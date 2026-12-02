@@ -34,6 +34,22 @@ const dictionaries = { ar, en };
 
 let currentLang = FALLBACK_LANG;
 
+function safeLocalStorageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeLocalStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // تجاهل أخطاء التخزين في حال عدم توفر localStorage
+  }
+}
+
 function normalizeSupportedLang(code) {
   try {
     if (!code) return null;
@@ -73,20 +89,11 @@ function getBrowserLang() {
 }
 
 function readSavedLang() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return normalizeSupportedLang(saved);
-  } catch {
-    return null;
-  }
+  return normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
 }
 
 function writeSavedLang(langCode) {
-  try {
-    localStorage.setItem(STORAGE_KEY, langCode);
-  } catch {
-    // تجاهل أخطاء التخزين في حال عدم توفر localStorage
-  }
+  safeLocalStorageSet(STORAGE_KEY, langCode);
 }
 
 function resolveDir(langCode, dict) {
@@ -174,6 +181,19 @@ export function t(key) {
   }
 }
 
+function applyAttributeTranslations(selector, applyFn) {
+  document.querySelectorAll(selector).forEach((el) => {
+    try {
+      const key = el.getAttribute(selector.slice(1, -1));
+      if (key) {
+        applyFn(el, t(key));
+      }
+    } catch {
+      // تجاهل خطأ عنصر فردي دون تعطيل بقية العناصر
+    }
+  });
+}
+
 export function applyTranslations() {
   try {
     if (typeof document === "undefined") return;
@@ -188,26 +208,12 @@ export function applyTranslations() {
       flagEl.textContent = dict.flag;
     }
 
-    document.querySelectorAll("[data-i18n]").forEach((el) => {
-      try {
-        const key = el.getAttribute("data-i18n");
-        if (key) {
-          el.textContent = t(key);
-        }
-      } catch {
-        // تجاهل خطأ عنصر فردي دون تعطيل بقية العناصر
-      }
+    applyAttributeTranslations("[data-i18n]", (el, text) => {
+      el.textContent = text;
     });
 
-    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
-      try {
-        const key = el.getAttribute("data-i18n-placeholder");
-        if (key) {
-          el.setAttribute("placeholder", t(key));
-        }
-      } catch {
-        // تجاهل خطأ عنصر فردي دون تعطيل بقية العناصر
-      }
+    applyAttributeTranslations("[data-i18n-placeholder]", (el, text) => {
+      el.setAttribute("placeholder", text);
     });
 
     const toggleLabel = currentLang === "ar" ? "EN" : "AR";
