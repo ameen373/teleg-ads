@@ -11,7 +11,9 @@ import {
   reviewDeposit,
   updateWithdrawalStep,
   fetchPendingAdminChannels,
-  decidePendingChannel
+  decidePendingChannel,
+  getAdminSupportTickets,
+  replySupportTicket
 } from "/js/modules/api.js";
 
 let isFinanceEventsBound = false;
@@ -279,6 +281,30 @@ async function callDecidePendingChannel(channelId, adminId, decision) {
     return svc.decideChannel(channelId, adminId, decision);
   }
   return decidePendingChannel(channelId, adminId, decision);
+}
+
+async function callFetchAdminSupportTickets() {
+  const svc = resolveService();
+  if (typeof svc?.getAdminSupportTickets === "function") {
+    return svc.getAdminSupportTickets();
+  }
+  return getAdminSupportTickets();
+}
+
+async function callReplySupportTicket(ticketId, reply) {
+  const svc = resolveService();
+  if (typeof svc?.replySupportTicket === "function") {
+    return svc.replySupportTicket(ticketId, reply);
+  }
+  return replySupportTicket(ticketId, reply);
+}
+
+function normalizeSupportTicketsList(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.tickets)) return payload.tickets;
+  if (Array.isArray(payload?.messages)) return payload.messages;
+  if (Array.isArray(payload?.data)) return payload.data;
+  return [];
 }
 
 function formatMoney(amount) {
@@ -736,6 +762,123 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
   });
 }
 
+async function renderAdminSupportInbox(targetWorkspace) {
+  targetWorkspace.innerHTML = `
+    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني")}
+    <p class="hint-text">جاري تحميل رسائل المستخدمين...</p>
+  `;
+
+  const ticketsPayload = await callFetchAdminSupportTickets();
+  const tickets = normalizeSupportTicketsList(ticketsPayload);
+
+  if (!tickets.length) {
+    targetWorkspace.innerHTML = `
+      ${renderWorkspaceHeader("صندوق رسائل الدعم الفني")}
+      <p class="hint-text">لا توجد رسائل دعم واردة من المستخدمين حالياً.</p>
+    `;
+    return;
+  }
+
+  const ticketsHtml = tickets
+    .map((ticket, index) => {
+      const ticketId = String(ticket?.id ?? ticket?.ticketId ?? index);
+      const safeIdAttr = escapeHtml(ticketId);
+      const userLabel = escapeHtml(
+        ticket?.userName ||
+          ticket?.username ||
+          ticket?.userId ||
+          ticket?.telegramId ||
+          `User #${index + 1}`
+      );
+      const messageText = escapeHtml(ticket?.message || ticket?.text || ticket?.content || "");
+      const dateText = escapeHtml(
+        formatTimestamp(ticket?.createdAt || ticket?.date || ticket?.updatedAt)
+      );
+      const currentReply = ticket?.reply || ticket?.adminReply || ticket?.response || "";
+      const statusLabel = escapeHtml(ticket?.status || (currentReply ? "replied" : "pending"));
+
+      return `
+        <div class="item-card mb-12" data-ticket-id="${safeIdAttr}">
+          <div class="item-top">
+            <div>
+              <strong>${userLabel}</strong>
+              ${
+                ticket?.userId
+                  ? `<div class="muted-label" style="font-size:0.78rem;">UID: <code>${escapeHtml(
+                      ticket.userId
+                    )}</code></div>`
+                  : ""
+              }
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="pill">${statusLabel}</span>
+              ${dateText ? `<small class="hint-text">${dateText}</small>` : ""}
+            </div>
+          </div>
+          <p class="mt-8" style="white-space:pre-wrap;">${messageText}</p>
+          ${
+            currentReply
+              ? `<div class="mt-8" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
+                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">الرد الحالي:</strong>
+                  <p class="hint-text mt-8" style="margin-bottom:0;white-space:pre-wrap;">${escapeHtml(
+                    currentReply
+                  )}</p>
+                </div>`
+              : ""
+          }
+          <div class="form-group mt-8" style="margin-bottom:0;">
+            <textarea
+              class="modern-input admin-support-reply-input"
+              data-ticket-id="${safeIdAttr}"
+              rows="2"
+              placeholder="اكتب رد الإدارة هنا..."
+            >${escapeHtml(currentReply)}</textarea>
+            <button
+              type="button"
+              class="primary-btn btn-sm mt-8 admin-support-reply-btn"
+              data-ticket-id="${safeIdAttr}"
+            >إرسال الرد</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  targetWorkspace.innerHTML = `
+    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني")}
+    <div class="cards-stack">${ticketsHtml}</div>
+  `;
+
+  targetWorkspace.querySelectorAll(".admin-support-reply-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+        if (!ok) return;
+
+        const ticketId = btn.getAttribute("data-ticket-id") || "";
+        const escapedId = escapeAttrSelector(ticketId);
+        const inputEl = targetWorkspace.querySelector(
+          `.admin-support-reply-input[data-ticket-id="${escapedId}"]`
+        );
+        const replyText = inputEl ? inputEl.value.trim() : "";
+        if (!replyText) {
+          notify("يرجى كتابة نص الرد أولاً", "warning");
+          return;
+        }
+
+        btn.disabled = true;
+        await callReplySupportTicket(ticketId, replyText);
+        notify("تم إرسال الرد بنجاح", "success");
+        await renderAdminSupportInbox(targetWorkspace);
+      } catch (err) {
+        notify(err?.message || "تعذر إرسال الرد", "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
 export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, options = {}) {
   const isContextObj =
     apiServiceOrCtx &&
@@ -962,6 +1105,15 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
       }
     });
   }
+
+  bindWorkspaceAction(
+    workspace,
+    '[data-action="admin-support"]',
+    "تعذر تحميل رسائل الدعم",
+    async (targetWorkspace) => {
+      await renderAdminSupportInbox(targetWorkspace);
+    }
+  );
 
   return { renderAdminPanel, loadAndRenderAdminPending };
 }
