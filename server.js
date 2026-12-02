@@ -317,11 +317,7 @@ function verifyTelegramWebAppData(initData) {
 }
 
 const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
-  const initData =
-    req.headers["x-telegram-init-data"] ||
-    req.headers["x-init-data"] ||
-    req.body?.initData ||
-    req.query?.initData;
+  const initData = req.headers["x-telegram-init-data"];
   const verifiedUser = verifyTelegramWebAppData(initData);
 
   if (!verifiedUser || !verifiedUser.id) {
@@ -3197,34 +3193,6 @@ app.post(
 // ==================== لوحة الإدارة الحصرية للمالك فقط ====================
 
 app.get(
-  "/api/admin/session",
-  telegramAuthMiddleware,
-  asyncHandler(async (req, res) => {
-    const allowed = Boolean(req.uid && isUserAdmin(req.uid) && req.isAdmin === true);
-    return res.json({
-      ok: allowed,
-      authorized: allowed,
-      isAdmin: allowed,
-      isOwner: allowed
-    });
-  })
-);
-
-app.post(
-  "/api/admin/session",
-  telegramAuthMiddleware,
-  asyncHandler(async (req, res) => {
-    const allowed = Boolean(req.uid && isUserAdmin(req.uid) && req.isAdmin === true);
-    return res.json({
-      ok: allowed,
-      authorized: allowed,
-      isAdmin: allowed,
-      isOwner: allowed
-    });
-  })
-);
-
-app.get(
   "/api/admin/stats",
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
@@ -3358,7 +3326,8 @@ app.get(
       }
     }
 
-    res.json({
+    return res.status(200).json({
+      ok: true,
       serverOnline: true,
       botOnline,
       botUsername,
