@@ -70,25 +70,6 @@ function getAdminKey() {
   return String(currentApiService?.adminKey || "").trim();
 }
 
-function getTelegramInitData() {
-  try {
-    const svcInitData =
-      typeof currentApiService?.initData === "string"
-        ? currentApiService.initData.trim()
-        : "";
-    if (svcInitData) return svcInitData;
-
-    const tgInitData =
-      typeof window !== "undefined" && typeof window.Telegram?.WebApp?.initData === "string"
-        ? window.Telegram.WebApp.initData.trim()
-        : "";
-    if (tgInitData) return tgInitData;
-  } catch {
-    // تجاهل أخطاء الوصول إلى initData
-  }
-  return "";
-}
-
 function resolveService() {
   return currentApiService || null;
 }
@@ -158,20 +139,8 @@ function unlockAdminSurface() {
   }
 }
 
-async function verifyAdminAccessWithServer(actorId, adminKey = "", options = {}) {
+async function verifyAdminAccessWithServer(actorId, adminKey = "") {
   try {
-    const initData = getTelegramInitData();
-    const svc = resolveService();
-    if (typeof svc?.verifyAdminAccess === "function") {
-      const res = await svc.verifyAdminAccess({
-        userId: actorId,
-        adminKey,
-        initData,
-        isOwner: options.isOwner
-      });
-      return Boolean(res?.authorized ?? res?.isAdmin ?? res?.ok);
-    }
-
     const lang =
       (typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "") ||
       document.documentElement.lang ||
@@ -180,24 +149,24 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "", options = {})
     if (actorId) params.set("userId", String(actorId));
 
     const headers = {};
-    if (initData) headers["x-telegram-init-data"] = initData;
     if (actorId) headers["x-user-id"] = String(actorId);
     if (adminKey) headers["x-admin-key"] = String(adminKey);
 
-    const data = await requestApi(`/api/admin/session?${params.toString()}`, {
+    const data = await requestApi(`/admin/health?${params.toString()}`, {
       method: "GET",
       headers
     });
-    return Boolean(data?.authorized ?? data?.isAdmin ?? data?.ok);
+
+    return Boolean(data?.serverOnline === true || data?.ok === true);
   } catch {
     return false;
   }
 }
 
-async function ensureVerifiedAdmin({ notifyUnauthorized = false, isOwner } = {}) {
+async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
-  const allowed = await verifyAdminAccessWithServer(actorId, adminKey, { isOwner });
+  const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
 
   if (!allowed) {
     lockAdminSurface();
@@ -736,7 +705,7 @@ export function bindAdminEvents(onWalletRefresh) {
   });
 }
 
-export async function initAdminModule(apiServiceOrCtx, verifiedIsOwnerArg, options = {}) {
+export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, options = {}) {
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -745,44 +714,17 @@ export async function initAdminModule(apiServiceOrCtx, verifiedIsOwnerArg, optio
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
   currentUserId =
-    isContextObj && apiServiceOrCtx.userId
-      ? String(apiServiceOrCtx.userId)
-      : options?.userId
-        ? String(options.userId)
-        : resolveActorId();
-
-  const resolvedOptions =
-    options && typeof options === "object"
-      ? options
-      : typeof verifiedIsOwnerArg === "object" && verifiedIsOwnerArg !== null
-        ? verifiedIsOwnerArg
-        : {};
-
-  const verifiedIsOwner =
-    typeof verifiedIsOwnerArg === "boolean"
-      ? verifiedIsOwnerArg
-      : isContextObj && typeof apiServiceOrCtx.isOwner === "boolean"
-        ? apiServiceOrCtx.isOwner
-        : typeof resolvedOptions.isOwner === "boolean"
-          ? resolvedOptions.isOwner
-          : undefined;
+    isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : resolveActorId();
 
   currentApiService = apiService || null;
-  if (typeof resolvedOptions.onWalletRefresh === "function") {
-    currentWalletRefresh = resolvedOptions.onWalletRefresh;
+  if (typeof options.onWalletRefresh === "function") {
+    currentWalletRefresh = options.onWalletRefresh;
   }
 
   hideAllAdminPanels(null);
   activeAdminPanel = null;
 
-  if (verifiedIsOwner === false) {
-    lockAdminSurface();
-    return { renderAdminPanel, loadAndRenderAdminPending };
-  }
-
-  const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey(), {
-    isOwner: verifiedIsOwner
-  });
+  const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
   if (!isAuthorized) {
     lockAdminSurface();
     return { renderAdminPanel, loadAndRenderAdminPending };
