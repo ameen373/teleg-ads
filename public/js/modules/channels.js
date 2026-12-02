@@ -173,6 +173,27 @@ function getAuthHeaders(userId = "") {
   return headers;
 }
 
+function normalizeChannelIdentifier(val) {
+  return String(val ?? "")
+    .trim()
+    .replace(/^@/, "")
+    .toLowerCase();
+}
+
+function matchesTargetChannel(ch, targetHint) {
+  const cleanTarget = normalizeChannelIdentifier(targetHint);
+  if (!cleanTarget || !ch) return false;
+  const candidates = [
+    ch.id,
+    ch.chatId,
+    ch.username,
+    ch.title
+  ]
+    .map(normalizeChannelIdentifier)
+    .filter(Boolean);
+  return candidates.includes(cleanTarget);
+}
+
 export function getActiveChannelsState() {
   return {
     channels: [...latestChannelsState.channels],
@@ -224,6 +245,7 @@ export function populateChannelSelects(languages = [], categories = []) {
         })
         .join("");
       el.innerHTML = `<option value="" selected disabled>${placeholderLabel}</option>${optionsHtml}`;
+      el.selectedIndex = 0;
       el.value = "";
     }
   });
@@ -240,6 +262,7 @@ export function populateChannelSelects(languages = [], categories = []) {
         })
         .join("");
       el.innerHTML = `<option value="" selected disabled>${placeholderLabel}</option>${optionsHtml}`;
+      el.selectedIndex = 0;
       el.value = "";
     }
   });
@@ -267,6 +290,9 @@ function resetChannelSetupInputsWithoutDefaults() {
       opt.disabled = true;
       selectEl.insertBefore(opt, selectEl.firstChild);
     }
+    Array.from(selectEl.options).forEach((opt) => {
+      opt.selected = opt.value === "";
+    });
     selectEl.value = "";
     selectEl.selectedIndex = 0;
   });
@@ -282,8 +308,25 @@ function resetChannelSetupInputsWithoutDefaults() {
       opt.disabled = true;
       selectEl.insertBefore(opt, selectEl.firstChild);
     }
+    Array.from(selectEl.options).forEach((opt) => {
+      opt.selected = opt.value === "";
+    });
     selectEl.value = "";
     selectEl.selectedIndex = 0;
+  });
+
+  const extraSetupInputs = document.querySelectorAll(
+    "#channel-step-2 input[data-channel-setup], #channel-step-2 select[data-channel-setup], #add-channel-wizard input[data-channel-setup], #add-channel-wizard select[data-channel-setup]"
+  );
+  extraSetupInputs.forEach((el) => {
+    if (el.tagName === "SELECT") {
+      el.selectedIndex = 0;
+      el.value = "";
+    } else if (el.type === "checkbox" || el.type === "radio") {
+      el.checked = false;
+    } else {
+      el.value = "";
+    }
   });
 }
 
@@ -309,10 +352,18 @@ function renderMyChannelsListElement(container, channels) {
       const title = escapeHtml(displayTitle);
       const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
       const subscribers = getChannelSubscribersCount(ch);
-      const hasCpm = ch?.cpmPrice !== undefined && ch?.cpmPrice !== null && ch?.cpmPrice !== "" && Number.isFinite(Number(ch?.cpmPrice));
+      const hasCpm =
+        ch?.cpmPrice !== undefined &&
+        ch?.cpmPrice !== null &&
+        ch?.cpmPrice !== "" &&
+        Number.isFinite(Number(ch?.cpmPrice));
       const cpmPrice = hasCpm ? Number(ch.cpmPrice) : null;
-      const cpmBadgeText = cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))} / 1K` : escapeHtml(safeTranslate("cpmNotSet", "غير محدد"));
-      const cpmText = cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))}` : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
+      const cpmBadgeText =
+        cpmPrice !== null
+          ? `$${escapeHtml(String(cpmPrice))} / 1K`
+          : escapeHtml(safeTranslate("cpmNotSet", "غير محدد"));
+      const cpmText =
+        cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))}` : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
       const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "غير محدد"));
       const category = escapeHtml(getCategoryLabel(ch?.category));
       const views = Number.isFinite(Number(ch?.totalViewsDelivered))
@@ -439,6 +490,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   let isCheckingDetected = false;
   let detectedChannelsList = [];
   let selectedDetectedChannel = null;
+  let targetedVerificationChannelHint = "";
 
   resetChannelSetupInputsWithoutDefaults();
 
@@ -460,6 +512,25 @@ export function initChannelsModule(apiServiceOrCtx) {
     return "";
   }
 
+  function getExplicitTargetChannelHint(overrideHint = "") {
+    if (overrideHint && String(overrideHint).trim()) {
+      return String(overrideHint).trim();
+    }
+    const manualVal = input?.value?.trim() || "";
+    if (manualVal) return manualVal;
+    const chatIdInputVal = document.getElementById("channel-chat-id")?.value?.trim() || "";
+    if (chatIdInputVal) return chatIdInputVal;
+    const selectVal = document.getElementById("channel-select-detected")?.value?.trim() || "";
+    if (selectVal) return selectVal;
+    if (selectedDetectedChannel) {
+      return getChannelId(selectedDetectedChannel) || getChannelUsernameText(selectedDetectedChannel);
+    }
+    if (targetedVerificationChannelHint) {
+      return targetedVerificationChannelHint;
+    }
+    return "";
+  }
+
   function syncBotLinks() {
     const cleanBot = String(
       window.__TELEGA_META__?.botUsername || activeBotUsername || "adTelega_bot"
@@ -476,12 +547,16 @@ export function initChannelsModule(apiServiceOrCtx) {
       stopPolling();
       return false;
     }
+    const targetHint = getExplicitTargetChannelHint();
+    if (!targetHint) {
+      return false;
+    }
     if (isCheckingDetected) return false;
     isCheckingDetected = true;
     try {
       const detected = await loadDetectedChannels(
         document.getElementById("channel-select-detected"),
-        { autoAdvance: true }
+        { autoAdvance: true, targetChannelHint: targetHint }
       ).catch(() => false);
       if (detected) {
         stopPolling();
@@ -519,6 +594,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   function startPollingIfOpen() {
     stopPolling();
     if (!panel || panel.classList.contains("hidden") || currentStep !== 1) return;
+    if (!getExplicitTargetChannelHint()) return;
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("focus", handleWindowFocus);
@@ -531,6 +607,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         stopPolling();
         return;
       }
+      if (!getExplicitTargetChannelHint()) return;
       runAutoDetectCycle();
     }, 3500);
   }
@@ -654,20 +731,31 @@ export function initChannelsModule(apiServiceOrCtx) {
     `;
   }
 
-  function syncDetectedSelectOptions(channelsList) {
+  function syncDetectedSelectOptions(channelsList, targetChannelHint = "") {
     const selectElement = document.getElementById("channel-select-detected");
     if (!selectElement) return;
 
+    const cleanHint = normalizeChannelIdentifier(targetChannelHint);
+    const filteredList = cleanHint
+      ? (Array.isArray(channelsList) ? channelsList : []).filter((ch) =>
+          matchesTargetChannel(ch, cleanHint)
+        )
+      : Array.isArray(channelsList)
+        ? channelsList
+        : [];
+
     selectElement.innerHTML = "";
-    if (!Array.isArray(channelsList) || !channelsList.length) {
+    if (!filteredList.length) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = `لم يتم رصد قناة بعد — أضف @${activeBotUsername} كمسؤول ثم اضغط تحقق`;
+      opt.textContent = cleanHint
+        ? `لم يتم تأكيد صلاحية البوت في القناة المحددة بعد (${targetChannelHint})`
+        : `لم يتم رصد قناة بعد — أضف @${activeBotUsername} كمسؤول ثم اضغط تحقق`;
       selectElement.appendChild(opt);
       return;
     }
 
-    channelsList.forEach((ch) => {
+    filteredList.forEach((ch) => {
       const opt = document.createElement("option");
       const val = getChannelId(ch);
       opt.value = val;
@@ -679,14 +767,25 @@ export function initChannelsModule(apiServiceOrCtx) {
     });
   }
 
-  async function fetchDetectedFromServer(userId = "") {
+  async function fetchDetectedFromServer(userId = "", targetChannelHint = "") {
+    const cleanTarget = String(targetChannelHint || "").trim();
     try {
-      if (typeof apiService?.getDetectedChannels === "function") {
-        const data = await apiService.getDetectedChannels(userId);
+      if (typeof apiService?.checkChannelDiscovery === "function" && cleanTarget) {
+        const data = await apiService.checkChannelDiscovery(userId, cleanTarget);
         return Array.isArray(data?.channels) ? data.channels : [];
       }
-      const query = userId ? `?userId=${encodeURIComponent(String(userId))}` : "";
-      const resp = await fetch(`/api/channels/detected${query}`, {
+      if (typeof apiService?.getDetectedChannels === "function") {
+        const data = await apiService.getDetectedChannels(userId, cleanTarget);
+        return Array.isArray(data?.channels) ? data.channels : [];
+      }
+      const params = new URLSearchParams();
+      if (userId) params.set("userId", String(userId));
+      if (cleanTarget) {
+        params.set("channel", cleanTarget);
+        params.set("channelId", cleanTarget);
+      }
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const resp = await fetch(`/api/channels/detected${qs}`, {
         method: "GET",
         headers: getAuthHeaders(userId)
       });
@@ -698,49 +797,65 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
-  async function loadDetectedChannels(selectElement, { autoAdvance = false } = {}) {
+  async function loadDetectedChannels(
+    selectElement,
+    { autoAdvance = false, targetChannelHint = "" } = {}
+  ) {
     try {
       const userId = resolveUserId();
+      const explicitTarget = String(
+        targetChannelHint || targetedVerificationChannelHint || ""
+      ).trim();
+
+      if (!explicitTarget) {
+        syncDetectedSelectOptions([], "");
+        renderDetectedChannelPreview(selectedDetectedChannel);
+        if (botDetectionStatusEl && currentStep === 1) {
+          botDetectionStatusEl.textContent = `أدخل معرف القناة الجديدة أو اخترها أولاً للتحقق من إضافة @${activeBotUsername} كمسؤول فيها فقط.`;
+        }
+        return false;
+      }
+
+      targetedVerificationChannelHint = explicitTarget;
       let fetched = [];
 
-      const serverDetected = await fetchDetectedFromServer(userId);
+      const serverDetected = await fetchDetectedFromServer(userId, explicitTarget);
       if (Array.isArray(serverDetected)) {
-        fetched = serverDetected;
+        fetched = serverDetected.filter((c) => matchesTargetChannel(c, explicitTarget));
       } else if (typeof apiService?.getMyChannels === "function" && userId) {
         const res = await apiService.getMyChannels(userId);
-        fetched = Array.isArray(res?.channels) ? res.channels : moduleState.channels;
+        const allUserChannels = Array.isArray(res?.channels) ? res.channels : moduleState.channels;
+        fetched = allUserChannels.filter((c) => matchesTargetChannel(c, explicitTarget));
       } else {
-        fetched = moduleState.channels.filter((c) => isBotAdminInChannel(c));
+        fetched = moduleState.channels.filter(
+          (c) => matchesTargetChannel(c, explicitTarget) && isBotAdminInChannel(c)
+        );
       }
 
-      if (isContextObj) {
-        apiServiceOrCtx.myChannels = fetched;
-      }
       detectedChannelsList = fetched;
 
-      const adminChannels = fetched.filter((c) => isBotAdminInChannel(c));
-      const candidate = adminChannels[0] || null;
+      const targetedAdminChannel =
+        fetched.find(
+          (c) => matchesTargetChannel(c, explicitTarget) && isBotAdminInChannel(c)
+        ) || null;
 
-      if (candidate) {
-        selectedDetectedChannel = candidate;
-        const handleText = getChannelUsernameText(candidate);
-        if (input && !input.value.trim() && handleText) {
-          input.value = handleText;
-        }
+      if (targetedAdminChannel) {
+        selectedDetectedChannel = targetedAdminChannel;
       } else {
         selectedDetectedChannel = null;
       }
 
-      syncDetectedSelectOptions(fetched);
-      if (selectElement && candidate && !selectElement.value) {
-        selectElement.value = getChannelId(candidate);
+      syncDetectedSelectOptions(fetched, explicitTarget);
+      if (selectElement && targetedAdminChannel) {
+        selectElement.value = getChannelId(targetedAdminChannel);
       }
       renderDetectedChannelPreview(selectedDetectedChannel);
 
-      if (candidate && isBotAdminInChannel(candidate)) {
+      if (targetedAdminChannel && isBotAdminInChannel(targetedAdminChannel)) {
         stopPolling();
+        resetChannelSetupInputsWithoutDefaults();
         if (botDetectionStatusEl) {
-          botDetectionStatusEl.textContent = `تم التعرف على إضافة البوت كمسؤول في "${getChannelDisplayTitle(candidate)}". جارٍ الانتقال للخطوة الثانية...`;
+          botDetectionStatusEl.textContent = `تم التحقق من إضافة البوت كمسؤول في القناة "${getChannelDisplayTitle(targetedAdminChannel)}". جارٍ الانتقال لإعداد القناة...`;
         }
         if (autoAdvance && currentStep === 1) {
           goToStep(2);
@@ -749,7 +864,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
 
       if (botDetectionStatusEl && currentStep === 1) {
-        botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول بصلاحية النشر في القناة العامة...`;
+        botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول بصلاحية النشر في القناة المحددة (${explicitTarget})...`;
       }
       return false;
     } catch {
@@ -862,6 +977,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
       stopPolling();
       selectedDetectedChannel = null;
+      targetedVerificationChannelHint = "";
       if (input) input.value = "";
       resetChannelSetupInputsWithoutDefaults();
       panel?.classList.add("hidden");
@@ -893,21 +1009,31 @@ export function initChannelsModule(apiServiceOrCtx) {
   stepTabs.forEach((btn) => {
     bindOnceListener(btn, "stepBound", "click", () => {
       const targetStep = Number(btn.dataset.channelStep || 1);
+      if (targetStep === 2) {
+        resetChannelSetupInputsWithoutDefaults();
+      }
       goToStep(targetStep);
     });
   });
 
   bindOnceListener(checkBotNowBtn, "bound", "click", async () => {
+    const targetHint = getExplicitTargetChannelHint();
+    if (!targetHint) {
+      showToast("يرجى إدخال معرف القناة أو اختيار القناة المحددة للتحقق منها أولاً");
+      return;
+    }
+    targetedVerificationChannelHint = targetHint;
     checkBotNowBtn.disabled = true;
     try {
       const detected = await loadDetectedChannels(
         document.getElementById("channel-select-detected"),
-        { autoAdvance: true }
+        { autoAdvance: true, targetChannelHint: targetHint }
       );
       if (detected) {
-        showToast("تم التعرف على البوت والانتقال للخطوة الثانية");
+        resetChannelSetupInputsWithoutDefaults();
+        showToast("تم التحقق من القناة والانتقال لإعدادها");
       } else {
-        showToast("لم يتم رصد البوت كمسؤول بعد، تأكد من إضافته ثم أعد المحاولة");
+        showToast("لم يتم رصد البوت كمسؤول في القناة المحددة بعد، تأكد من إضافته ثم أعد المحاولة");
       }
     } catch (err) {
       showToast(getErrorMessage(err));
@@ -916,9 +1042,19 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   });
 
+  bindOnceListener(input, "targetHintBound", "input", (e) => {
+    const val = String(e.target?.value || "").trim();
+    if (val) {
+      targetedVerificationChannelHint = val;
+    }
+  });
+
   const detectedSelectEl = document.getElementById("channel-select-detected");
   bindOnceListener(detectedSelectEl, "bound", "change", (e) => {
     const val = e.target.value;
+    if (val) {
+      targetedVerificationChannelHint = val;
+    }
     const found = detectedChannelsList.find((ch) => getChannelId(ch) === String(val));
     if (found) {
       selectedDetectedChannel = found;
@@ -937,7 +1073,10 @@ export function initChannelsModule(apiServiceOrCtx) {
   });
 
   bindOnceListener(backToStep1Btn, "bound", "click", () => goToStep(1));
-  bindOnceListener(backToStep2Btn, "bound", "click", () => goToStep(2));
+  bindOnceListener(backToStep2Btn, "bound", "click", () => {
+    resetChannelSetupInputsWithoutDefaults();
+    goToStep(2);
+  });
   bindOnceListener(confirmAddChannelBtn, "bound", "click", finalizeChannelRegistration);
 
   // ==================== Wizard & Detailed Bindings ====================
@@ -1026,9 +1165,15 @@ export function initChannelsModule(apiServiceOrCtx) {
 
     if (panel && !panel.classList.contains("hidden")) {
       const selectEl = document.getElementById("channel-select-detected");
-      const detected = await loadDetectedChannels(selectEl, { autoAdvance: false }).catch(
-        () => false
-      );
+      const targetHint = getExplicitTargetChannelHint();
+      if (!targetHint) {
+        goToStep(1);
+        return;
+      }
+      const detected = await loadDetectedChannels(selectEl, {
+        autoAdvance: true,
+        targetChannelHint: targetHint
+      }).catch(() => false);
       if (detected) {
         resetChannelSetupInputsWithoutDefaults();
       }
@@ -1037,13 +1182,25 @@ export function initChannelsModule(apiServiceOrCtx) {
   });
 
   bindOnceListener(refreshDetectedBtn, "channelRefreshBound", "click", async () => {
+    const targetHint = getExplicitTargetChannelHint();
+    if (!targetHint) {
+      showToast("يرجى إدخال معرف القناة أو اختيار القناة المحددة للتحقق منها أولاً");
+      return;
+    }
+    targetedVerificationChannelHint = targetHint;
     const selectEl = document.getElementById("channel-select-detected");
     try {
-      const detected = await loadDetectedChannels(selectEl, { autoAdvance: true });
+      const detected = await loadDetectedChannels(selectEl, {
+        autoAdvance: true,
+        targetChannelHint: targetHint
+      });
+      if (detected) {
+        resetChannelSetupInputsWithoutDefaults();
+      }
       showToast(
         detected
-          ? "تم التعرف على القناة والانتقال للخطوة الثانية"
-          : "تم تحديث قائمة القنوات المرصودة"
+          ? "تم التحقق من القناة والانتقال لإعدادها"
+          : "لم يتم تأكيد صلاحية البوت في القناة المحددة بعد"
       );
     } catch (err) {
       showToast(getErrorMessage(err));
@@ -1055,8 +1212,6 @@ export function initChannelsModule(apiServiceOrCtx) {
     setPanelState("my-channels-panel");
     const myPanel = document.getElementById("my-channels-panel");
     if (myPanel && !myPanel.classList.contains("hidden")) {
-      const selectEl = document.getElementById("channel-select-detected");
-      await loadDetectedChannels(selectEl, { autoAdvance: false }).catch(() => {});
       renderMyChannelsList();
     }
   });
@@ -1068,6 +1223,8 @@ export function initChannelsModule(apiServiceOrCtx) {
     const username = input.value.trim();
     if (!username) return;
 
+    targetedVerificationChannelHint = username;
+
     if (!apiService || typeof apiService.addChannel !== "function") {
       showToast(safeTranslate("error_generic", "Error"));
       return;
@@ -1076,12 +1233,18 @@ export function initChannelsModule(apiServiceOrCtx) {
     submitBtn.disabled = true;
     try {
       await apiService.addChannel(username);
-      input.value = "";
       resetChannelSetupInputsWithoutDefaults();
-      stopPolling();
-      panel?.classList.add("hidden");
-      goToStep(1, { silent: true });
-      showToast("✓");
+      const detected = await loadDetectedChannels(
+        document.getElementById("channel-select-detected"),
+        { autoAdvance: true, targetChannelHint: username }
+      ).catch(() => false);
+      if (detected) {
+        showToast("تم التحقق من القناة، أكمل إعداداتها الآن");
+        goToStep(2);
+      } else {
+        showToast("تم تسجيل القناة للتحقق من صلاحية البوت");
+        goToStep(1);
+      }
       await loadChannels();
     } catch (err) {
       showToast(getErrorMessage(err));
