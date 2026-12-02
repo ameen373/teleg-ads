@@ -233,16 +233,6 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
       linkInput.value = unifiedLink;
     }
 
-    const inlineBrandLink = document.getElementById("referralInlineBrandLink");
-    if (inlineBrandLink) {
-      inlineBrandLink.href = unifiedLink;
-    }
-
-    const previewBox = document.getElementById("referralInvitePreviewBox");
-    if (previewBox && data.inviteHtml) {
-      previewBox.innerHTML = data.inviteHtml.replace(/\n/g, "<br />");
-    }
-
     const countEl = document.getElementById("statReferredCount");
     if (countEl) countEl.textContent = String(data.referredCount || 0);
 
@@ -442,12 +432,6 @@ export async function bootstrapApp() {
 
   // حسم إظهار أو إزالة عناصر الإدارة فوراً بناءً على تحقق الخادم الصارم
   enforceAdminVisibility(isOwner);
-
-  const initialRefLink = getUnifiedReferralLink(currentUserId, botUsername);
-  const inlineBrandLink = document.getElementById("referralInlineBrandLink");
-  if (inlineBrandLink) {
-    inlineBrandLink.href = initialRefLink;
-  }
 
   const refreshWalletAndReferrals = async () => {
     if (typeof refreshWallet === "function") {
