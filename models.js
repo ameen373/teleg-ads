@@ -76,10 +76,14 @@ export const CollectionRefs = Object.fromEntries(
   ])
 );
 
+const cleanBotUsername = (process.env.BOT_USERNAME || "adTelega_bot")
+  .trim()
+  .replace(/^@/, "");
+
 // الثوابت والقواعد المعتمدة في النظام والمحفظة
 export const CONFIG = {
-  BOT_USERNAME: (process.env.BOT_USERNAME || "adTelega_bot").trim().replace(/^@/, ""),
-  BOT_LINK: `https://t.me/${(process.env.BOT_USERNAME || "adTelega_bot").trim().replace(/^@/, "")}`,
+  BOT_USERNAME: cleanBotUsername,
+  BOT_LINK: `https://t.me/${cleanBotUsername}`,
   MIN_CPM_PRICE: 1.0,
   MAX_CPM_PRICE: 3.0,
   AUTO_APPROVE_SUBSCRIBERS: 1000,
@@ -210,6 +214,28 @@ export const CHANNEL_CATEGORIES = [
   { id: "sports", name: "الرياضة", ar: "⚽ الرياضة", en: "⚽ Sports" },
   { id: "other", name: "أخرى", ar: "🌐 أخرى", en: "🌐 Other" }
 ];
+
+function resolveChannelLanguage(rawLanguage) {
+  const normalized = String(rawLanguage || "").trim();
+  if (!normalized) return "ar";
+  const matched = SUPPORTED_LANGUAGES.find(
+    (l) => l.code === normalized || l.name.toLowerCase() === normalized.toLowerCase()
+  );
+  return matched ? matched.code : normalized;
+}
+
+function resolveChannelCategory(rawCategory) {
+  const normalized = String(rawCategory || "").trim();
+  if (!normalized) return "other";
+  const matched = CHANNEL_CATEGORIES.find(
+    (c) =>
+      c.id === normalized ||
+      c.name === normalized ||
+      c.ar === normalized ||
+      c.en === normalized
+  );
+  return matched ? matched.id : normalized;
+}
 
 // بناء رابط الإضافة المباشر للبوت كمشرف في القناة
 export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, startParam = "") {
@@ -364,28 +390,8 @@ export function createChannelSchema(input = {}) {
   );
   const isAutoApproved = subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS;
   const ownerId = String(input.ownerId ?? input.ownerTelegramId ?? "").trim();
-
-  const matchedLanguage =
-    SUPPORTED_LANGUAGES.find(
-      (l) =>
-        l.code === input.language ||
-        l.name.toLowerCase() === String(input.language || "").toLowerCase()
-    )?.code ||
-    (typeof input.language === "string" && input.language.trim()
-      ? input.language.trim()
-      : "ar");
-
-  const matchedCategory =
-    CHANNEL_CATEGORIES.find(
-      (c) =>
-        c.id === input.category ||
-        c.name === input.category ||
-        c.ar === input.category ||
-        c.en === input.category
-    )?.id ||
-    (typeof input.category === "string" && input.category.trim()
-      ? input.category.trim()
-      : "other");
+  const matchedLanguage = resolveChannelLanguage(input.language);
+  const matchedCategory = resolveChannelCategory(input.category);
 
   const botHasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
   const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
