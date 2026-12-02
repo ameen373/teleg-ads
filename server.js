@@ -78,14 +78,18 @@ const mimeTypesByExt = {
   ".ttf": "font/ttf"
 };
 
+function applyStaticContentType(res, filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (mimeTypesByExt[ext]) {
+    res.setHeader("Content-Type", mimeTypesByExt[ext]);
+  }
+}
+
 app.use(
   express.static(publicDir, {
     etag: false,
     setHeaders: (res, filePath) => {
-      const ext = path.extname(filePath).toLowerCase();
-      if (mimeTypesByExt[ext]) {
-        res.setHeader("Content-Type", mimeTypesByExt[ext]);
-      }
+      applyStaticContentType(res, filePath);
       if (filePath.endsWith("index.html") || filePath.endsWith("admin.js")) {
         res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       } else {
@@ -221,8 +225,7 @@ function sortByCreatedAtDesc(items) {
 
 function isUserAdmin(uid) {
   const cleanId = sanitizeEnvId(uid);
-  if (!cleanId) return false;
-  if (ADMIN_IDS.size === 0) return false;
+  if (!cleanId || ADMIN_IDS.size === 0) return false;
   return ADMIN_IDS.has(cleanId);
 }
 
@@ -257,6 +260,43 @@ async function telegramApi(method, body = {}) {
     throw new Error(data.description || `Telegram API error on ${method}`);
   }
   return data.result;
+}
+
+function isBotMemberAuthorized(member) {
+  if (!member) return false;
+  return (
+    member.status === "creator" ||
+    (member.status === "administrator" && Boolean(member.can_post_messages ?? true))
+  );
+}
+
+async function resolveTelegramChatPhotoUrl(chatInfo, fallbackUrl = "") {
+  if (!chatInfo?.photo?.big_file_id) return fallbackUrl;
+  try {
+    const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
+    if (fileInfo?.file_path) {
+      return `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
+    }
+  } catch {
+    // الإبقاء على الصورة السابقة عند تعذر جلبها
+  }
+  return fallbackUrl;
+}
+
+async function fetchTelegramChannelSnapshot(chatId, botId = null, existingPhotoUrl = "") {
+  const resolvedBotId = botId || (await telegramApi("getMe")).id;
+  const [member, chatInfo, memberCount] = await Promise.all([
+    telegramApi("getChatMember", { chat_id: chatId, user_id: resolvedBotId }),
+    telegramApi("getChat", { chat_id: chatId }),
+    telegramApi("getChatMemberCount", { chat_id: chatId })
+  ]);
+  const photoUrl = await resolveTelegramChatPhotoUrl(chatInfo, existingPhotoUrl);
+  return {
+    chatInfo,
+    subscribers: Number(memberCount || 0),
+    botHasAdmin: isBotMemberAuthorized(member),
+    photoUrl
+  };
 }
 
 // ==================== التحقق الأمني من جلسة تيليجرام وصلاحيات المالك ====================
@@ -581,31 +621,26 @@ function buildReferralLink(publisherId) {
   return `https://t.me/${BOT_USERNAME}?start=ref_${encodeURIComponent(refCode)}`;
 }
 
-function buildPlatformPromoText(publisherId = "", lang = "ar") {
-  const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
+function buildPromoBody(brandLabel, lang = "ar") {
   if (String(lang || "").toLowerCase().startsWith("en")) {
     return (
-      `🌟 Join the <a href="${refLink}">Telega.ads</a> network and maximize your Telegram growth!\n` +
+      `🌟 Join the ${brandLabel} network and maximize your Telegram growth!\n` +
       `🚀 Monetize your channels or launch targeted ad campaigns with ease.`
     );
   }
   return (
-    `🌟 انضم إلى شبكة <a href="${refLink}">Telega.ads</a> وحقق نجاحك الإعلاني!\n` +
+    `🌟 انضم إلى شبكة ${brandLabel} وحقق نجاحك الإعلاني!\n` +
     `🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة.`
   );
 }
 
+function buildPlatformPromoText(publisherId = "", lang = "ar") {
+  const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
+  return buildPromoBody(`<a href="${refLink}">Telega.ads</a>`, lang);
+}
+
 function buildPlainInviteText(lang = "ar") {
-  if (String(lang || "").toLowerCase().startsWith("en")) {
-    return (
-      `🌟 Join the Telega.ads network and maximize your Telegram growth!\n` +
-      `🚀 Monetize your channels or launch targeted ad campaigns with ease.`
-    );
-  }
-  return (
-    `🌟 انضم إلى شبكة Telega.ads وحقق نجاحك الإعلاني!\n` +
-    `🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة.`
-  );
+  return buildPromoBody("Telega.ads", lang);
 }
 
 function buildOpenButtonMarkup(publisherId = "") {
@@ -689,30 +724,13 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
     return { valid: false, reason: "private_or_non_public_channel" };
   }
 
-  const count = await telegramApi("getChatMemberCount", { chat_id: channelData.chatId });
-  const me = await telegramApi("getMe");
-  const member = await telegramApi("getChatMember", {
-    chat_id: channelData.chatId,
-    user_id: me.id
-  });
+  const snapshot = await fetchTelegramChannelSnapshot(
+    channelData.chatId,
+    null,
+    channelData.photoUrl || ""
+  );
+  const { subscribers, botHasAdmin: isAdmin, photoUrl } = snapshot;
 
-  const isAdmin =
-    (member.status === "administrator" && Boolean(member.can_post_messages ?? true)) ||
-    member.status === "creator";
-
-  let photoUrl = channelData.photoUrl || "";
-  if (chat.photo && chat.photo.big_file_id) {
-    try {
-      const fileInfo = await telegramApi("getFile", { file_id: chat.photo.big_file_id });
-      if (fileInfo?.file_path) {
-        photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-      }
-    } catch {
-      // الإبقاء على الصورة السابقة عند تعذر جلبها
-    }
-  }
-
-  const subscribers = Number(count || 0);
   let nextStatus = channelData.status;
   if (!isAdmin) {
     nextStatus = "permission_lost";
@@ -801,15 +819,10 @@ export async function handleBotMyChatMemberUpdate(update) {
       subscribersCount = Number(await telegramApi("getChatMemberCount", { chat_id: chat.id }));
     } catch {}
 
-    let photoUrl = existingSnap.exists ? existingSnap.data().photoUrl || "" : "";
-    if (chatInfo.photo?.big_file_id) {
-      try {
-        const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
-        if (fileInfo?.file_path) {
-          photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-        }
-      } catch {}
-    }
+    const photoUrl = await resolveTelegramChatPhotoUrl(
+      chatInfo,
+      existingSnap.exists ? existingSnap.data().photoUrl || "" : ""
+    );
 
     if (!existingSnap.exists) {
       if (!isAdminNow) return;
@@ -1336,18 +1349,8 @@ async function monitorAllChannelsPermissions() {
     const ch = doc.data();
     if (!ch.chatId) continue;
     try {
-      const member = await telegramApi("getChatMember", {
-        chat_id: ch.chatId,
-        user_id: botInfo.id
-      });
-      const chatInfo = await telegramApi("getChat", { chat_id: ch.chatId });
-      const subsCount = Number(
-        await telegramApi("getChatMemberCount", { chat_id: ch.chatId })
-      );
-
-      const hasAdmin =
-        member.status === "creator" ||
-        (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
+      const { chatInfo, subscribers: subsCount, botHasAdmin: hasAdmin } =
+        await fetchTelegramChannelSnapshot(ch.chatId, botInfo.id, ch.photoUrl || "");
 
       const nextStatus = !hasAdmin
         ? "permission_lost"
@@ -2271,24 +2274,11 @@ app.get(
 
       if (BOT_TOKEN && botInfo?.id && chatId) {
         try {
-          const member = await telegramApi("getChatMember", {
-            chat_id: chatId,
-            user_id: botInfo.id
-          });
-          const chatInfo = await telegramApi("getChat", { chat_id: chatId });
-          subscribers = Number(
-            await telegramApi("getChatMemberCount", { chat_id: chatId })
-          );
-          title = chatInfo.title || title;
-          botHasAdmin =
-            member.status === "creator" ||
-            (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
-          if (chatInfo.photo?.big_file_id) {
-            const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
-            if (fileInfo?.file_path) {
-              photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-            }
-          }
+          const snapshot = await fetchTelegramChannelSnapshot(chatId, botInfo.id, photoUrl);
+          subscribers = snapshot.subscribers;
+          title = snapshot.chatInfo.title || title;
+          botHasAdmin = snapshot.botHasAdmin;
+          photoUrl = snapshot.photoUrl;
 
           await docSnap.ref.update({
             ownerId: data.ownerId || req.uid,
@@ -2499,25 +2489,11 @@ app.post(
 
     if (BOT_TOKEN && data.chatId) {
       try {
-        const botInfo = await telegramApi("getMe");
-        const member = await telegramApi("getChatMember", {
-          chat_id: data.chatId,
-          user_id: botInfo.id
-        });
-        const chatInfo = await telegramApi("getChat", { chat_id: data.chatId });
-        subscribers = Number(
-          await telegramApi("getChatMemberCount", { chat_id: data.chatId })
-        );
-        title = chatInfo.title || title;
-        botHasAdmin =
-          member.status === "creator" ||
-          (member.status === "administrator" && Boolean(member.can_post_messages ?? true));
-        if (chatInfo.photo?.big_file_id) {
-          const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
-          if (fileInfo?.file_path) {
-            photoUrl = `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
-          }
-        }
+        const snapshot = await fetchTelegramChannelSnapshot(data.chatId, null, photoUrl);
+        subscribers = snapshot.subscribers;
+        title = snapshot.chatInfo.title || title;
+        botHasAdmin = snapshot.botHasAdmin;
+        photoUrl = snapshot.photoUrl;
       } catch {}
     }
 
@@ -3788,10 +3764,7 @@ app.use((req, res, next) => {
       fs.existsSync(candidatePath) &&
       fs.statSync(candidatePath).isFile()
     ) {
-      const ext = path.extname(candidatePath).toLowerCase();
-      if (mimeTypesByExt[ext]) {
-        res.setHeader("Content-Type", mimeTypesByExt[ext]);
-      }
+      applyStaticContentType(res, candidatePath);
       return res.sendFile(candidatePath);
     }
     return res.status(404).json({ error: "Static asset not found" });
