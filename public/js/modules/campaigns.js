@@ -99,49 +99,41 @@ function resolveAdvertiserId(apiService, ctxObj) {
   return null;
 }
 
+function buildFilterSelectOptions(items, defaultLabel, preferCodeField) {
+  const lang = typeof getLang === "function" ? getLang() : "ar";
+  const optionsHtml = items
+    .map((item) => {
+      const code =
+        typeof item === "object"
+          ? preferCodeField === "code"
+            ? item.code || item.id
+            : item.id || item.code
+          : item;
+      const label =
+        typeof item === "object"
+          ? lang === "ar"
+            ? item.ar || item.name
+            : item.en || item.name
+          : item;
+      return `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`;
+    })
+    .join("");
+  return `<option value="all">${escapeHtml(defaultLabel)}</option>${optionsHtml}`;
+}
+
 export function populateCampaignTargetSelects(languages = [], categories = []) {
   const lang = typeof getLang === "function" ? getLang() : "ar";
-  const [langIds, catIds] = [
-    ["target-language", "campaign-target-language"],
-    ["target-category", "campaign-target-category"]
-  ];
+  const allLangLabel = lang === "ar" ? "جميع اللغات" : "All Languages";
+  const allCatLabel = lang === "ar" ? "جميع التصنيفات" : "All Categories";
 
-  langIds.forEach((id) => {
+  ["target-language", "campaign-target-language"].forEach((id) => {
     const el = document.getElementById(id);
-    if (!el) return;
-    el.innerHTML =
-      `<option value="all">${lang === "ar" ? "جميع اللغات" : "All Languages"}</option>` +
-      languages
-        .map((item) => {
-          const code = typeof item === "object" ? item.code || item.id : item;
-          const label =
-            typeof item === "object"
-              ? lang === "ar"
-                ? item.ar || item.name
-                : item.en || item.name
-              : item;
-          return `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`;
-        })
-        .join("");
+    if (el) el.innerHTML = buildFilterSelectOptions(languages, allLangLabel, "code");
   });
 
-  catIds.forEach((id) => {
+  ["target-category", "campaign-target-category"].forEach((id) => {
     const el = document.getElementById(id);
-    if (!el) return;
-    el.innerHTML =
-      `<option value="all">${lang === "ar" ? "جميع التصنيفات" : "All Categories"}</option>` +
-      categories
-        .map((item) => {
-          const code = typeof item === "object" ? item.id || item.code : item;
-          const label =
-            typeof item === "object"
-              ? lang === "ar"
-                ? item.ar || item.name
-                : item.en || item.name
-              : item;
-          return `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`;
-        })
-        .join("");
+    if (el) el.innerHTML = buildFilterSelectOptions(categories, allCatLabel, "id");
   });
 }
 
@@ -238,6 +230,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
       if (!btn || btn === toggleCreateBtn) return;
       btn.classList.toggle("active", btn === activeBtn);
     });
+  }
+
+  function openMyCampaignsView() {
+    showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
+    highlightTopNavButton(openMyCampaignsBtn);
   }
 
   function getSelectedButtonLabel() {
@@ -534,6 +531,22 @@ export function initCampaignsModule(apiServiceOrCtx) {
     updateSelectedChannelsBadge();
     currentCampaignStep = 1;
     goToCampaignStep(1);
+  }
+
+  async function submitCampaignPayload(payload, successToast, refreshBalanceAfter = false) {
+    if (typeof apiService?.createCampaign === "function") {
+      await apiService.createCampaign(payload);
+    } else {
+      await createCampaign(payload);
+    }
+
+    resetCampaignForm();
+    openMyCampaignsView();
+    showToast(successToast);
+    await renderMyCampaigns();
+    if (refreshBalanceAfter) {
+      await refreshAdvertiserBalance();
+    }
   }
 
   async function renderMyCampaigns() {
@@ -855,18 +868,14 @@ export function initCampaignsModule(apiServiceOrCtx) {
           await fetchAndRenderVerifiedChannels();
         }
       } else {
-        showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
-        highlightTopNavButton(openMyCampaignsBtn);
+        openMyCampaignsView();
       }
     });
   }
 
   if (closeWizardBtn && !closeWizardBtn.dataset.bound) {
     closeWizardBtn.dataset.bound = "true";
-    closeWizardBtn.addEventListener("click", () => {
-      showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
-      highlightTopNavButton(openMyCampaignsBtn);
-    });
+    closeWizardBtn.addEventListener("click", openMyCampaignsView);
   }
 
   document.querySelectorAll(".campaign-step-tab").forEach((tab) => {
@@ -981,19 +990,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
       submitBtn.disabled = true;
       try {
-        const payload = collectCampaignForm(false);
-        if (typeof apiService?.createCampaign === "function") {
-          await apiService.createCampaign(payload);
-        } else {
-          await createCampaign(payload);
-        }
-
-        resetCampaignForm();
-        showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
-        highlightTopNavButton(openMyCampaignsBtn);
-        showToast("🚀 تم إطلاق الحملة الإعلانية بنجاح");
-        await renderMyCampaigns();
-        await refreshAdvertiserBalance();
+        await submitCampaignPayload(
+          collectCampaignForm(false),
+          "🚀 تم إطلاق الحملة الإعلانية بنجاح",
+          true
+        );
       } catch (err) {
         showToast(err?.message || "تعذر إطلاق الحملة");
       } finally {
@@ -1009,18 +1010,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
       saveDraftBtn.disabled = true;
       try {
-        const payload = collectCampaignForm(true);
-        if (typeof apiService?.createCampaign === "function") {
-          await apiService.createCampaign(payload);
-        } else {
-          await createCampaign(payload);
-        }
-
-        resetCampaignForm();
-        showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
-        highlightTopNavButton(openMyCampaignsBtn);
-        showToast("💾 تم حفظ الحملة كمسودة");
-        await renderMyCampaigns();
+        await submitCampaignPayload(
+          collectCampaignForm(true),
+          "💾 تم حفظ الحملة كمسودة",
+          false
+        );
       } catch (err) {
         showToast(err?.message || "تعذر حفظ المسودة");
       } finally {
@@ -1032,8 +1026,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   if (openMyCampaignsBtn && !openMyCampaignsBtn.dataset.bound) {
     openMyCampaignsBtn.dataset.bound = "true";
     openMyCampaignsBtn.addEventListener("click", async () => {
-      showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
-      highlightTopNavButton(openMyCampaignsBtn);
+      openMyCampaignsView();
       await renderMyCampaigns();
     });
   }
