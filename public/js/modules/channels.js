@@ -312,6 +312,8 @@ export function initChannelsModule(apiServiceOrCtx) {
   const moduleState = latestChannelsState;
   let currentStep = 1;
   let pollTimerId = null;
+  let pollingListenersActive = false;
+  let isCheckingDetected = false;
   let detectedChannelsList = [];
   let selectedDetectedChannel = null;
 
@@ -344,11 +346,69 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
+  async function runAutoDetectCycle() {
+    if (!panel || panel.classList.contains("hidden") || currentStep !== 1) {
+      stopPolling();
+      return false;
+    }
+    if (isCheckingDetected) return false;
+    isCheckingDetected = true;
+    try {
+      const detected = await loadDetectedChannels(
+        document.getElementById("channel-select-detected"),
+        { autoAdvance: true }
+      ).catch(() => false);
+      if (detected) {
+        stopPolling();
+        return true;
+      }
+      return false;
+    } finally {
+      isCheckingDetected = false;
+    }
+  }
+
+  function handleVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      runAutoDetectCycle();
+    }
+  }
+
+  function handleWindowFocus() {
+    runAutoDetectCycle();
+  }
+
   function stopPolling() {
     if (pollTimerId) {
       clearInterval(pollTimerId);
       pollTimerId = null;
     }
+    if (pollingListenersActive) {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("focus", handleWindowFocus);
+      pollingListenersActive = false;
+    }
+    isCheckingDetected = false;
+  }
+
+  function startPollingIfOpen() {
+    stopPolling();
+    if (!panel || panel.classList.contains("hidden") || currentStep !== 1) return;
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", handleWindowFocus);
+    pollingListenersActive = true;
+
+    // بدء التحقق التلقائي فوراً عند فتح الخطوة الأولى
+    runAutoDetectCycle();
+
+    pollTimerId = setInterval(() => {
+      if (!panel || panel.classList.contains("hidden") || currentStep !== 1) {
+        stopPolling();
+        return;
+      }
+      runAutoDetectCycle();
+    }, 3500);
   }
 
   function goToStep(stepNumber, { silent = false } = {}) {
@@ -552,6 +612,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       renderDetectedChannelPreview(selectedDetectedChannel);
 
       if (candidate && isBotAdminInChannel(candidate)) {
+        stopPolling();
         if (botDetectionStatusEl) {
           botDetectionStatusEl.textContent = `تم التعرف على إضافة البوت كمسؤول في "${candidate.title || candidate.username}". جارٍ الانتقال للخطوة الثانية...`;
         }
@@ -568,24 +629,6 @@ export function initChannelsModule(apiServiceOrCtx) {
     } catch {
       return false;
     }
-  }
-
-  function startPollingIfOpen() {
-    stopPolling();
-    if (!panel || panel.classList.contains("hidden") || currentStep !== 1) return;
-    pollTimerId = setInterval(async () => {
-      if (!panel || panel.classList.contains("hidden") || currentStep !== 1) {
-        stopPolling();
-        return;
-      }
-      const detected = await loadDetectedChannels(
-        document.getElementById("channel-select-detected"),
-        { autoAdvance: true }
-      ).catch(() => false);
-      if (detected) {
-        stopPolling();
-      }
-    }, 3500);
   }
 
   async function loadChannels() {
