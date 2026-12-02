@@ -43,6 +43,29 @@ function buildQueryString(paramsObj = {}) {
   return qs ? `?${qs}` : "";
 }
 
+function stripChannelDefaultInjections(channelObj) {
+  if (!channelObj || typeof channelObj !== "object") return channelObj;
+  const cleaned = { ...channelObj };
+  if (cleaned.hasExplicitSetup !== true && cleaned.status === "awaiting_setup") {
+    if (!cleaned.cpmPriceSet) cleaned.cpmPrice = null;
+    if (!cleaned.languageSet) cleaned.language = "";
+    if (!cleaned.categorySet) cleaned.category = "";
+  }
+  return cleaned;
+}
+
+function sanitizeChannelResponseData(data) {
+  if (!data || typeof data !== "object") return data;
+  const next = { ...data };
+  if (Array.isArray(next.channels)) {
+    next.channels = next.channels.map(stripChannelDefaultInjections);
+  }
+  if (next.channel && typeof next.channel === "object") {
+    next.channel = stripChannelDefaultInjections(next.channel);
+  }
+  return next;
+}
+
 async function executeHttpRequest(url, options = {}, fallbackPrefix = "Request failed") {
   try {
     const isFormData = options.body instanceof FormData;
@@ -232,56 +255,75 @@ export class ApiService {
 
   // ==================== Channels (3-Step Discovery & Onboarding) ====================
 
-  getChannels() {
-    return this.request("/channels");
+  async getChannels() {
+    const res = await this.request("/channels");
+    return sanitizeChannelResponseData(res);
   }
 
-  addChannel(usernameOrPayload) {
+  async addChannel(usernameOrPayload) {
     const body =
       usernameOrPayload && typeof usernameOrPayload === "object"
-        ? usernameOrPayload
+        ? { ...usernameOrPayload }
         : { username: usernameOrPayload };
-    return this.request("/channels", {
+    const res = await this.request("/channels", {
       method: "POST",
       body: JSON.stringify(body)
     });
+    return sanitizeChannelResponseData(res);
   }
 
-  getMyChannels(ownerId = "") {
+  async getMyChannels(ownerId = "") {
     const resolvedOwnerId = this.resolveUserId(ownerId);
     const qs = buildQueryString({ ownerId: resolvedOwnerId });
-    return this.request(`/channels${qs}`, {
+    const res = await this.request(`/channels${qs}`, {
       headers: buildUserIdHeader(resolvedOwnerId)
     });
+    return sanitizeChannelResponseData(res);
   }
 
-  checkChannelDiscovery(userId = "", channelHint = "") {
+  async checkChannelDiscovery(userId = "", channelHint = "") {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId, channel: channelHint });
-
-    return this.request(`/channels/detected${qs}`, {
-      headers: buildUserIdHeader(resolvedUserId)
+    const cleanTarget = String(channelHint || "").trim();
+    const qs = buildQueryString({
+      userId: resolvedUserId,
+      channel: cleanTarget,
+      channelId: cleanTarget
     });
+
+    const res = await this.request(`/channels/detected${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId),
+      ...(cleanTarget ? { "x-target-channel": cleanTarget } : {})
+    });
+    return sanitizeChannelResponseData(res);
   }
 
-  getDetectedChannels(userId = "") {
+  async getDetectedChannels(userId = "", channelHint = "") {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId });
-    return this.request(`/channels/detected${qs}`, {
-      headers: buildUserIdHeader(resolvedUserId)
+    const cleanTarget = String(channelHint || "").trim();
+    const qs = buildQueryString({
+      userId: resolvedUserId,
+      ...(cleanTarget ? { channel: cleanTarget, channelId: cleanTarget } : {})
     });
+    const res = await this.request(`/channels/detected${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId),
+      ...(cleanTarget ? { "x-target-channel": cleanTarget } : {})
+    });
+    return sanitizeChannelResponseData(res);
   }
 
-  configureChannel(payload = {}) {
+  async configureChannel(payload = {}) {
     const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.userId);
-    return this.request("/channels/configure", {
+    const targetChannelId = String(payload?.channelId || payload?.chatId || "").trim();
+    const res = await this.request("/channels/configure", {
       method: "POST",
       headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...payload,
+        channelId: targetChannelId,
         ...(resolvedUserId ? { ownerId: resolvedUserId, userId: resolvedUserId } : {})
       })
     });
+    return sanitizeChannelResponseData(res);
   }
 
   advanceChannelStep(payload = {}) {
@@ -292,16 +334,22 @@ export class ApiService {
     return this.configureChannel(payload);
   }
 
-  updateChannel(channelId, payload = {}) {
-    return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}`, {
+  async updateChannel(channelId, payload = {}) {
+    const cleanChannelId = String(channelId ?? "").trim();
+    const res = await this.request(`/channels/${encodeURIComponent(cleanChannelId)}`, {
       method: "PATCH",
-      body: JSON.stringify(payload)
+      body: JSON.stringify({
+        ...payload,
+        channelId: cleanChannelId
+      })
     });
+    return sanitizeChannelResponseData(res);
   }
 
-  getVerifiedChannels(params = {}) {
+  async getVerifiedChannels(params = {}) {
     const qs = buildQueryString(params);
-    return this.request(`/channels/verified${qs}`);
+    const res = await this.request(`/channels/verified${qs}`);
+    return sanitizeChannelResponseData(res);
   }
 
   // ==================== Campaigns & Media ====================
@@ -512,7 +560,8 @@ export const api = {
   getMyChannels: (ownerId) => getSharedApiClient(ownerId).getMyChannels(ownerId),
   checkChannelDiscovery: (userId, channelHint) =>
     getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint),
-  getDetectedChannels: (userId) => getSharedApiClient(userId).getDetectedChannels(userId),
+  getDetectedChannels: (userId, channelHint) =>
+    getSharedApiClient(userId).getDetectedChannels(userId, channelHint),
   configureChannel: (payload) => getSharedApiClient(payload?.ownerId).configureChannel(payload),
   advanceChannelStep: (payload) => getSharedApiClient(payload?.ownerId).advanceChannelStep(payload),
   confirmChannelRegistration: (payload) =>
@@ -576,8 +625,8 @@ export function checkChannelDiscovery(userId, channelHint = "") {
   return getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint);
 }
 
-export function getDetectedChannels(userId) {
-  return getSharedApiClient(userId).getDetectedChannels(userId);
+export function getDetectedChannels(userId, channelHint = "") {
+  return getSharedApiClient(userId).getDetectedChannels(userId, channelHint);
 }
 
 export function advanceChannelStep(payload) {
@@ -601,7 +650,10 @@ export function updateChannelSettings(channelId, payload) {
   const ownerId = payload?.ownerTelegramId || payload?.ownerId;
   return requestApi(`/channels/${encodeURIComponent(channelId)}`, {
     method: "PATCH",
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      channelId: String(channelId ?? "").trim()
+    }),
     headers: buildUserIdHeader(ownerId)
   });
 }
