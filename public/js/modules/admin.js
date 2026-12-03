@@ -173,7 +173,7 @@ async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   if (!allowed) {
     lockAdminSurface();
     if (notifyUnauthorized) {
-      notify("غير مصرح لك بالوصول إلى لوحة الإدارة", "error");
+      notify("غير مصرح لك بالوصول إلى لوحة إدارة TG Ads", "error");
     }
     return false;
   }
@@ -390,7 +390,7 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
     const adminKey = getAdminKey();
     if (!adminKey) {
       if (!silentMissingKey) {
-        notify("يرجى إدخال مفتاح الإدارة أولاً", "error");
+        notify("يرجى إدخال مفتاح إدارة TG Ads أولاً", "error");
       }
       return null;
     }
@@ -400,7 +400,7 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
     renderAdminWithdrawals(data?.withdrawals || []);
     return data;
   } catch (err) {
-    notify(err?.message || "تعذر تحميل بيانات الإدارة", "error");
+    notify(err?.message || "تعذر تحميل بيانات إدارة TG Ads", "error");
     return null;
   }
 }
@@ -511,7 +511,7 @@ export async function renderAdminPanel() {
       container.innerHTML = `
         <div class="item-card">
           ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-          <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً.</p>
+          <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً في TG Ads.</p>
         </div>
       `;
       return;
@@ -543,7 +543,7 @@ export async function renderAdminPanel() {
           `
           )
           .join("")
-      : '<p class="hint-text">لا توجد قنوات بانتظار الموافقة حالياً.</p>';
+      : '<p class="hint-text">لا توجد قنوات بانتظار الموافقة حالياً في TG Ads.</p>';
 
     container.innerHTML = `
       <div class="item-card">
@@ -564,7 +564,7 @@ export async function renderAdminPanel() {
           const decision = btn.getAttribute("data-decision");
           await callDecidePendingChannel(id, actorId, decision);
           notify(
-            decision === "approve" ? "تمت الموافقة ونشر إعلان المنصة المجاني" : "تم رفض القناة",
+            decision === "approve" ? "تمت الموافقة ونشر إعلان TG Ads المجاني" : "تم رفض القناة",
             "success"
           );
           await renderAdminPanel();
@@ -579,11 +579,11 @@ export async function renderAdminPanel() {
       container.innerHTML = `
         <div class="item-card">
           ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-          <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات الإدارة")}</p>
+          <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات إدارة TG Ads")}</p>
         </div>
       `;
     }
-    notify(err?.message || "تعذر تحميل بيانات الإدارة", "error");
+    notify(err?.message || "تعذر تحميل بيانات إدارة TG Ads", "error");
   }
 }
 
@@ -606,7 +606,7 @@ function bindPendingChannelsList() {
 
       await callDecidePendingChannel(targetBtn.dataset.id, actorId, decision);
       await loadAndRenderAdminPending(actorId);
-      showToast(decision === "approve" ? "تمت الموافقة على القناة" : "تم رفض القناة");
+      showToast(decision === "approve" ? "تمت الموافقة على القناة في TG Ads" : "تم رفض القناة");
     } catch (err) {
       showToast(err?.message || "تعذر تنفيذ القرار");
     }
@@ -683,7 +683,7 @@ export function bindAdminEvents(onWalletRefresh) {
 
     const adminKey = getAdminKey();
     if (!adminKey) {
-      notify("يرجى إدخال مفتاح الإدارة أولاً", "error");
+      notify("يرجى إدخال مفتاح إدارة TG Ads أولاً", "error");
       return;
     }
 
@@ -764,7 +764,7 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
 
 async function renderAdminSupportInbox(targetWorkspace) {
   targetWorkspace.innerHTML = `
-    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني")}
+    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
     <p class="hint-text">جاري تحميل رسائل المستخدمين...</p>
   `;
 
@@ -773,7 +773,7 @@ async function renderAdminSupportInbox(targetWorkspace) {
 
   if (!tickets.length) {
     targetWorkspace.innerHTML = `
-      ${renderWorkspaceHeader("صندوق رسائل الدعم الفني")}
+      ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
       <p class="hint-text">لا توجد رسائل دعم واردة من المستخدمين حالياً.</p>
     `;
     return;
@@ -831,7 +831,7 @@ async function renderAdminSupportInbox(targetWorkspace) {
               class="modern-input admin-support-reply-input"
               data-ticket-id="${safeIdAttr}"
               rows="2"
-              placeholder="اكتب رد الإدارة هنا..."
+              placeholder="اكتب رد إدارة TG Ads هنا..."
             >${escapeHtml(currentReply)}</textarea>
             <button
               type="button"
@@ -845,7 +845,7 @@ async function renderAdminSupportInbox(targetWorkspace) {
     .join("");
 
   targetWorkspace.innerHTML = `
-    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني")}
+    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
     <div class="cards-stack">${ticketsHtml}</div>
   `;
 
@@ -924,7 +924,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     '[data-action="admin-stats"]',
     "تعذر تحميل الإحصائيات",
     async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>Loading live telemetry...</p>`;
+      targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>Loading live telemetry...</p>`;
       try {
         const svc = resolveService();
         if (typeof svc?.getAdminStats !== "function") {
@@ -932,7 +932,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         }
         const data = await svc.getAdminStats();
         targetWorkspace.innerHTML = `
-          ${renderWorkspaceHeader("إحصائيات المنصة الحية")}
+          ${renderWorkspaceHeader("إحصائيات TG Ads الحية")}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
               <small style="color:var(--text-muted)">Users</small>
@@ -954,7 +954,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات المنصة الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
         }
         throw err;
       }
@@ -967,8 +967,8 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     "تعذر فتح نافذة الرسائل الجماعية",
     async (targetWorkspace) => {
       targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("إرسال رسالة جماعية")}
-        <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all users..."></textarea>
+        ${renderWorkspaceHeader("إرسال رسالة جماعية - TG Ads")}
+        <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all TG Ads users..."></textarea>
         <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
       `;
 
@@ -1000,7 +1000,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     "تعذر عرض سجل الأمان",
     async (targetWorkspace) => {
       targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("سجل الأمان والحماية")}
+        ${renderWorkspaceHeader("سجل الأمان والحماية - TG Ads")}
         <div style="font-size:0.88rem;color:var(--accent-secondary);">
           🛡️ Anti-Bot Shield: ACTIVE<br/>
           🔒 Telegram HMAC Signature Verification: ENFORCED
@@ -1033,7 +1033,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     '[data-action="admin-health"]',
     "تعذر فحص الحالة",
     async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>Checking status...</p>`;
+      targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>Checking status...</p>`;
       try {
         const svc = resolveService();
         if (typeof svc?.getAdminHealth !== "function") {
@@ -1041,7 +1041,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         }
         const health = await svc.getAdminHealth(resolveActorId());
         targetWorkspace.innerHTML = `
-          ${renderWorkspaceHeader("صحة الخادم والبوت")}
+          ${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}
           <div style="font-size:0.88rem;">
             Server: <strong>${health?.serverOnline ? "Online" : "Offline"}</strong><br/>
             Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${health?.botOnline ? "Online" : "Offline"}</strong>
@@ -1049,7 +1049,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة الخادم والبوت")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
         }
         throw err;
       }
@@ -1062,7 +1062,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     "تعذر فتح أداة النسخ الاحتياطي",
     async (targetWorkspace) => {
       targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("نسخ احتياطي لقاعدة البيانات")}
+        ${renderWorkspaceHeader("نسخ احتياطي لقاعدة بيانات TG Ads")}
         <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
         <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
       `;
@@ -1101,7 +1101,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           await loadAdminPanel({ silentMissingKey: true });
         }
       } catch (err) {
-        notify(err?.message || "تعذر فتح لوحة المالية", "error");
+        notify(err?.message || "تعذر فتح لوحة مالية TG Ads", "error");
       }
     });
   }
