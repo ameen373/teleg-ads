@@ -638,11 +638,11 @@ function buildPromoBody(brandLabel, lang = "ar") {
 
 function buildPlatformPromoText(publisherId = "", lang = "ar") {
   const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
-  return buildPromoBody(`<a href="${refLink}">Telega Ads</a>`, lang);
+  return buildPromoBody(`<a href="${refLink}">TG Ads</a>`, lang);
 }
 
 function buildPlainInviteText(lang = "ar") {
-  return buildPromoBody("Telega Ads", lang);
+  return buildPromoBody("TG Ads", lang);
 }
 
 function buildOpenButtonMarkup(publisherId = "") {
@@ -1547,8 +1547,8 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
           type: "article",
           id: `invite_${refCode}`,
           title: userLang.startsWith("en")
-            ? "Share Telega Ads Invite"
-            : "مشاركة دعوة Telega Ads",
+            ? "Share TG Ads Invite"
+            : "مشاركة دعوة TG Ads",
           description: userLang.startsWith("en")
             ? "Send formatted invite with Open button"
             : "إرسال دعوة منسّقة مع زر Open",
@@ -1565,7 +1565,6 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
 
   if (update.message?.text && BOT_TOKEN) {
     const msg = update.message;
-    const chatId = msg.chat.id;
     const text = msg.text.trim();
 
     if (text.startsWith("/start")) {
@@ -1611,15 +1610,6 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
           );
         }
       }
-
-      const userLang = msg.from.language_code || "ar";
-      await telegramApi("sendMessage", {
-        chat_id: chatId,
-        text: buildPlatformPromoText(userId, userLang),
-        parse_mode: "HTML",
-        disable_web_page_preview: false,
-        reply_markup: buildOpenButtonMarkup(userId)
-      });
     }
   }
 
