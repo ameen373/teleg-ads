@@ -42,6 +42,60 @@ function safeTranslate(key, fallback = "") {
   return fallback;
 }
 
+function getValidChannelPhotoUrl(ch) {
+  const rawUrl =
+    ch?.photoUrl ||
+    ch?.photo_url ||
+    ch?.avatar ||
+    ch?.avatarUrl ||
+    ch?.image ||
+    ch?.photo ||
+    "";
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!trimmed) return "";
+  if (/^(https?:\/\/|data:image\/|\/)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return "";
+}
+
+function getChannelAvatarInitial(ch) {
+  const rawTitle = String(ch?.title || ch?.username || "").trim();
+  const cleanTitle = rawTitle.replace(/^@/, "");
+  if (cleanTitle) {
+    return Array.from(cleanTitle)[0].toUpperCase();
+  }
+  return "📢";
+}
+
+function renderChannelAvatarHtml(ch, titleText) {
+  const safeTitle = escapeHtml(titleText || safeTranslate("channelLabel", "قناة"));
+  const initial = escapeHtml(getChannelAvatarInitial(ch));
+  const photoUrl = getValidChannelPhotoUrl(ch);
+
+  if (!photoUrl) {
+    return `
+      <div class="channel-avatar-wrap">
+        <div class="channel-avatar channel-avatar-fallback" aria-label="${safeTitle}">${initial}</div>
+      </div>
+    `;
+  }
+
+  const safeSrc = escapeHtml(photoUrl);
+  return `
+    <div class="channel-avatar-wrap">
+      <img
+        src="${safeSrc}"
+        alt="${safeTitle}"
+        class="channel-avatar"
+        loading="lazy"
+        onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.style.display='flex';"
+      />
+      <div class="channel-avatar channel-avatar-fallback" style="display:none;" aria-hidden="true">${initial}</div>
+    </div>
+  `;
+}
+
 export async function createCampaign(advertiserIdOrPayload, title, budgetUsd, extraPayload = {}) {
   try {
     if (advertiserIdOrPayload && typeof advertiserIdOrPayload === "object") {
@@ -289,15 +343,20 @@ export function initCampaignsModule(apiServiceOrCtx) {
       .map((ch) => {
         const chId = String(ch.id);
         const isSelected = selectedChannelIdsForCampaign.has(chId);
+        const displayTitle = ch.title || ch.username || "";
+        const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
         return `
-          <div class="item-card" style="padding:8px 10px;display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-            <div>
-              <strong style="font-size:0.9rem;">${escapeHtml(ch.title || ch.username)}</strong>
-              <div class="hint-text" style="font-size:0.78rem;">
-                ${Number(ch.subscribers || 0).toLocaleString()} مشترك • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")}
+          <div class="item-card" style="padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+              ${avatarHtml}
+              <div style="min-width:0;">
+                <strong style="font-size:0.9rem;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayTitle)}</strong>
+                <div class="hint-text" style="font-size:0.78rem;">
+                  ${Number(ch.subscribers || 0).toLocaleString()} مشترك • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")}
+                </div>
               </div>
             </div>
-            <button type="button" class="${isSelected ? "primary-btn" : "secondary-btn"} btn-sm btn-wizard-toggle-ch" data-id="${escapeHtml(chId)}">
+            <button type="button" class="${isSelected ? "primary-btn" : "secondary-btn"} btn-sm btn-wizard-toggle-ch" style="flex-shrink:0;" data-id="${escapeHtml(chId)}">
               ${isSelected ? "✓ محددة" : "+ اختيار"}
             </button>
           </div>
@@ -364,7 +423,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         ${mediaHtml}
         <div style="white-space:pre-wrap;margin-bottom:10px;">${escapeHtml(bodyText)}</div>
         <div style="border-top:1px solid rgba(255,255,255,0.12);padding-top:6px;font-size:0.82rem;opacity:0.85;">
-          Powered by <span style="text-decoration:underline;">Telega.ads</span>
+          Powered by <span style="text-decoration:underline;">TG Ads</span>
         </div>
         <div style="margin-top:10px;">
           <span class="primary-btn btn-sm" style="display:inline-block;width:100%;text-align:center;pointer-events:none;">
@@ -717,9 +776,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
       .trim()
       .toLowerCase();
 
-    const fallbackAvatar =
-      'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44"><rect width="44" height="44" rx="22" fill="%233b82f6"/></svg>';
-
     const filtered = verifiedChannelsCache.filter((ch) => {
       if (onlyFavorites && !favoriteChannelIds.has(String(ch?.id))) return false;
       if (!searchQuery) return true;
@@ -739,7 +795,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
       .map((ch) => {
         const rawId = String(ch?.id ?? "");
         const safeId = escapeHtml(rawId);
-        const safeTitle = escapeHtml(ch?.title || ch?.username || "");
+        const displayTitle = ch?.title || ch?.username || "";
+        const safeTitle = escapeHtml(displayTitle);
         const safeUser = ch?.username ? `@${escapeHtml(ch.username.replace(/^@/, ""))}` : "";
         const isFav = favoriteChannelIds.has(rawId);
         const catObj = (window.__TELEGA_META__?.categories || []).find(
@@ -748,22 +805,22 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const catText = escapeHtml(
           catObj ? (lang === "ar" ? catObj.ar : catObj.en) : ch?.category || ""
         );
-        const avatar = escapeHtml(ch?.photoUrl || fallbackAvatar);
+        const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
         const safeLang = escapeHtml(ch?.language || "");
         const subscribers = Number(ch?.subscribers || 0);
         const cpmPrice = Number(ch?.cpmPrice || 1);
 
         return `
           <div class="item-card">
-            <div class="item-header">
-              <div style="display:flex;align-items:center;gap:10px;">
-                <img src="${avatar}" alt="${safeTitle}" class="channel-avatar" />
-                <div>
-                  <strong>${safeTitle}</strong>
-                  <div class="hint-text" style="font-size:0.8rem;">${safeUser} • ${subscribers.toLocaleString()} مشترك</div>
+            <div class="item-top">
+              <div class="item-header" style="margin-bottom:0;min-width:0;flex:1;">
+                ${avatarHtml}
+                <div style="min-width:0;">
+                  <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeTitle}</strong>
+                  <div class="hint-text" style="font-size:0.8rem;">${safeUser ? `${safeUser} • ` : ""}${subscribers.toLocaleString()} مشترك</div>
                 </div>
               </div>
-              <span class="pill">$${cpmPrice.toFixed(2)} CPM</span>
+              <span class="pill" style="flex-shrink:0;">$${cpmPrice.toFixed(2)} CPM</span>
             </div>
             <p class="hint-text mt-8">اللغة: ${safeLang} | التصنيف: ${catText}</p>
             <div class="row-gap mt-8">
