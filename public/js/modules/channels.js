@@ -1,10 +1,13 @@
 import { t, getLang } from "/js/language/i18n.js";
 import { showToast, showOnlyPanel, activateSection } from "/js/modules/ui.js";
 import {
+  fetchLiveStats,
   fetchMyChannels,
   createOrLinkChannel,
   updateChannelSettings
 } from "/js/modules/api.js";
+
+const LIVE_STATS_INTERVAL_MS = 15 * 1000;
 
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
@@ -99,6 +102,16 @@ function getChannelUsernameText(ch) {
 
 function getChannelSubscribersCount(ch) {
   return Number.isFinite(Number(ch?.subscribers)) ? Number(ch.subscribers) : 0;
+}
+
+function getChannelViewsDelivered(ch) {
+  const val = ch?.totalViewsDelivered ?? ch?.viewsDelivered ?? ch?.totalViews ?? 0;
+  return Number.isFinite(Number(val)) ? Number(val) : 0;
+}
+
+function getChannelEarnedUsd(ch) {
+  const val = ch?.totalEarned ?? ch?.totalEarnedUsd ?? ch?.earnedUsd ?? 0;
+  return Number.isFinite(Number(val)) ? Number(val) : 0;
 }
 
 function getValidChannelPhotoUrl(ch) {
@@ -298,8 +311,82 @@ function resetChannelSetupInputsWithoutDefaults() {
   });
 }
 
+function hasChannelStatsChanged(prevList = [], nextList = []) {
+  if (!Array.isArray(prevList) || !Array.isArray(nextList)) return true;
+  if (prevList.length !== nextList.length) return true;
+
+  const prevMap = new Map(prevList.map((ch) => [getChannelId(ch), ch]));
+  return nextList.some((ch) => {
+    const id = getChannelId(ch);
+    const oldCh = prevMap.get(id);
+    if (!oldCh) return true;
+    return (
+      getChannelViewsDelivered(oldCh) !== getChannelViewsDelivered(ch) ||
+      getChannelEarnedUsd(oldCh).toFixed(4) !== getChannelEarnedUsd(ch).toFixed(4) ||
+      getChannelSubscribersCount(oldCh) !== getChannelSubscribersCount(ch) ||
+      String(oldCh?.status || "") !== String(ch?.status || "") ||
+      String(oldCh?.cpmPrice ?? "") !== String(ch?.cpmPrice ?? "")
+    );
+  });
+}
+
+function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {}) {
+  const incomingList = Array.isArray(liveStatsPayload?.channels)
+    ? liveStatsPayload.channels
+    : Array.isArray(liveStatsPayload?.publisherChannels)
+      ? liveStatsPayload.publisherChannels
+      : null;
+
+  const statsById = new Map();
+  if (incomingList) {
+    incomingList.forEach((item) => {
+      const id = getChannelId(item);
+      if (id) statsById.set(id, item);
+    });
+  }
+
+  const perChannelMap =
+    liveStatsPayload?.channelStats && typeof liveStatsPayload.channelStats === "object"
+      ? liveStatsPayload.channelStats
+      : null;
+
+  return currentChannels.map((ch) => {
+    const id = getChannelId(ch);
+    const matched = statsById.get(id) || (perChannelMap ? perChannelMap[id] : null);
+    if (!matched) return ch;
+
+    const nextViews =
+      matched.totalViewsDelivered ??
+      matched.viewsDelivered ??
+      matched.totalViews ??
+      ch.totalViewsDelivered;
+    const nextEarned =
+      matched.totalEarned ??
+      matched.totalEarnedUsd ??
+      matched.earnedUsd ??
+      ch.totalEarned;
+
+    return {
+      ...ch,
+      ...(nextViews !== undefined ? { totalViewsDelivered: Number(nextViews) } : {}),
+      ...(nextEarned !== undefined ? { totalEarned: Number(nextEarned) } : {}),
+      ...(matched.subscribers !== undefined ? { subscribers: Number(matched.subscribers) } : {}),
+      ...(matched.status !== undefined ? { status: matched.status } : {})
+    };
+  });
+}
+
 function renderMyChannelsListElement(container, channels) {
   if (!container) return;
+
+  // الحفاظ على قيم القوائم المنسدلة المفتوحة حالياً أثناء إعادة الرسم حتى لا تُغلق التفاصيل
+  const openPriceSelections = new Map();
+  container.querySelectorAll(".ch-edit-price").forEach((sel) => {
+    const id = sel.getAttribute("data-id");
+    if (id && sel.value) {
+      openPriceSelections.set(id, sel.value);
+    }
+  });
 
   // تفريغ الحاوية بالكامل قبل إعادة الرسم لمنع تكرار العناصر
   container.innerHTML = "";
@@ -336,12 +423,8 @@ function renderMyChannelsListElement(container, channels) {
           : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
       const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "غير محدد"));
       const category = escapeHtml(getCategoryLabel(ch?.category));
-      const views = Number.isFinite(Number(ch?.totalViewsDelivered))
-        ? Number(ch.totalViewsDelivered)
-        : 0;
-      const earned = Number.isFinite(Number(ch?.totalEarned))
-        ? Number(ch.totalEarned).toFixed(2)
-        : "0.00";
+      const views = getChannelViewsDelivered(ch);
+      const earned = getChannelEarnedUsd(ch).toFixed(2);
       const safeId = escapeHtml(chId);
       const botAdminOk = isBotAdminInChannel(ch);
       const publishHereBtnHtml = buildPublishHereButtonHtml(
@@ -349,6 +432,9 @@ function renderMyChannelsListElement(container, channels) {
         safeId,
         "btn btn-primary btn-sm btn-publish-here"
       );
+      const selectedEditPrice = openPriceSelections.has(chId)
+        ? Number(openPriceSelections.get(chId))
+        : cpmPrice;
 
       return `
         <div class="item-card" data-channel-id="${safeId}">
@@ -379,11 +465,11 @@ function renderMyChannelsListElement(container, channels) {
               <label class="field">
                 <span>السعر ($1 - $3)</span>
                 <select class="ch-edit-price" data-id="${safeId}">
-                  <option value="" ${cpmPrice === null ? "selected" : ""} disabled>اختر السعر</option>
+                  <option value="" ${selectedEditPrice === null ? "selected" : ""} disabled>اختر السعر</option>
                   ${[1, 1.5, 2, 2.5, 3]
                     .map(
                       (p) =>
-                        `<option value="${p}" ${cpmPrice === p ? "selected" : ""}>$${p}</option>`
+                        `<option value="${p}" ${selectedEditPrice === p ? "selected" : ""}>$${p}</option>`
                     )
                     .join("")}
                 </select>
@@ -397,6 +483,32 @@ function renderMyChannelsListElement(container, channels) {
       `;
     })
     .join("");
+}
+
+export async function syncLiveChannelStats(userId = "") {
+  try {
+    const uid = String(userId || activeUserId || "").trim();
+    if (!uid) return null;
+    activeUserId = uid;
+
+    const liveData = await fetchLiveStats(uid);
+    if (!liveData) return null;
+
+    const prevChannels = [...latestChannelsState.channels];
+    const nextChannels = mergeChannelsWithLiveStats(prevChannels, liveData);
+
+    if (hasChannelStatsChanged(prevChannels, nextChannels)) {
+      latestChannelsState.channels = nextChannels;
+      renderMyChannelsListElement(
+        document.getElementById("my-channels-list"),
+        latestChannelsState.channels
+      );
+    }
+
+    return liveData;
+  } catch {
+    return null;
+  }
 }
 
 export async function loadAndRenderMyChannels(userId) {
@@ -460,6 +572,8 @@ export function initChannelsModule(apiServiceOrCtx) {
   let isCheckingDetected = false;
   let detectedChannelsList = [];
   let selectedDetectedChannel = null;
+  let liveStatsTimerId = null;
+  let liveStatsVisibilityBound = false;
 
   resetChannelSetupInputsWithoutDefaults();
 
@@ -480,6 +594,37 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
     return "";
   }
+
+  function startLiveChannelStatsPolling() {
+    if (!liveStatsVisibilityBound && typeof document !== "undefined") {
+      liveStatsVisibilityBound = true;
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          const uid = resolveUserId();
+          if (uid) {
+            syncLiveChannelStats(uid).catch(() => {});
+          }
+        }
+      });
+    }
+
+    if (liveStatsTimerId) {
+      clearInterval(liveStatsTimerId);
+      liveStatsTimerId = null;
+    }
+
+    liveStatsTimerId = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      const uid = resolveUserId();
+      if (uid) {
+        syncLiveChannelStats(uid).catch(() => {});
+      }
+    }, LIVE_STATS_INTERVAL_MS);
+  }
+
+  startLiveChannelStatsPolling();
 
   function syncBotLinks() {
     const cleanBot = String(
@@ -1113,6 +1258,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   return {
     loadChannels,
+    syncLiveChannelStats,
     selectChannelForCampaign,
     getActiveChannelsState: () => ({
       channels: [...moduleState.channels],
