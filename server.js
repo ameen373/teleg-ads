@@ -272,17 +272,21 @@ function isBotMemberAuthorized(member) {
   );
 }
 
+// إرجاع رابط بروكسي API يعمل على Vercel دون الاعتماد على ملفات مؤقتة محلية
 async function resolveTelegramChatPhotoUrl(chatInfo, fallbackUrl = "") {
-  if (!chatInfo?.photo?.big_file_id) return fallbackUrl;
+  const safeFallback = String(fallbackUrl || "").trim();
+  const fileId = chatInfo?.photo?.big_file_id || chatInfo?.photo?.small_file_id;
+  if (!fileId || !BOT_TOKEN) return safeFallback;
+
   try {
-    const fileInfo = await telegramApi("getFile", { file_id: chatInfo.photo.big_file_id });
+    const fileInfo = await telegramApi("getFile", { file_id: fileId });
     if (fileInfo?.file_path) {
       return `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
     }
   } catch {
-    // الإبقاء على الصورة السابقة عند تعذر جلبها
+    // الإبقاء على رابط الصورة السابق عند تعذر جلبها
   }
-  return fallbackUrl;
+  return safeFallback;
 }
 
 async function fetchTelegramChannelSnapshot(chatId, botId = null, existingPhotoUrl = "") {
@@ -607,7 +611,7 @@ async function notifyAdmins(title, message) {
   }
 }
 
-// ==================== دوال الإحالة والرسائل المنسقة ====================
+// ==================== دوال الإحالة والرسائل المنسقة لمنصة TG Ads ====================
 
 function normalizeReferralCode(publisherId) {
   return String(publisherId || "")
@@ -679,7 +683,7 @@ function buildReferralInvitePayload(publisherId, lang = "ar") {
 function formatAdvertiserPost(campaign, publisherId) {
   const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
   const bodyText = escapeHtmlText(campaign.adText || campaign.postText || campaign.content || "");
-  return `${bodyText}\n\n—\nPowered by <a href="${refLink}">Telega.ads</a>`;
+  return `${bodyText}\n\n—\nPowered by <a href="${refLink}">TG Ads</a>`;
 }
 
 // ==================== منطق البوت الذكي ومزامنة القنوات ====================
@@ -708,7 +712,7 @@ async function publishPlatformFreePromo(channelRef, channelData) {
       updatedAt: Date.now()
     });
   } catch (err) {
-    console.error("Error publishing platform promo:", err.message);
+    console.error("Error publishing TG Ads promo:", err.message);
   }
 }
 
@@ -747,7 +751,7 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
   const updatedFields = {
     title: chat.title || channelData.title,
     username: chat.username,
-    photoUrl,
+    photoUrl: photoUrl || channelData.photoUrl || "",
     subscribers,
     botHasAdmin: isAdmin,
     botIsAdmin: isAdmin,
@@ -804,7 +808,7 @@ export async function handleBotMyChatMemberUpdate(update) {
         await sendSystemNotification(
           String(actor.id),
           "تم رفض القناة الخاصة",
-          `❌ يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في @${BOT_USERNAME}. يرجى جعل القناة عامة ثم إعادة المحاولة.`,
+          `❌ يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`,
           "warning"
         );
         try {
@@ -862,8 +866,8 @@ export async function handleBotMyChatMemberUpdate(update) {
       if (ownerId) {
         await sendSystemNotification(
           ownerId,
-          "تم التعرف على إضافتك للبوت",
-          `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
+          "تم التعرف على إضافتك لبوت TG Ads",
+          `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" في TG Ads لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
           "channel_detected"
         );
       }
@@ -878,7 +882,7 @@ export async function handleBotMyChatMemberUpdate(update) {
       ownerTelegramId: ownerId,
       title: chatInfo.title || prev.title,
       username: chat.username,
-      photoUrl: photoUrl || prev.photoUrl,
+      photoUrl: photoUrl || prev.photoUrl || "",
       subscribers: subscribersCount,
       botHasAdmin: isAdminNow && canPostMessages,
       botIsAdmin: isAdminNow && canPostMessages,
@@ -891,7 +895,7 @@ export async function handleBotMyChatMemberUpdate(update) {
       if (ownerId) {
         await sendSystemNotification(
           ownerId,
-          "تنبيه صلاحيات البوت",
+          "تنبيه صلاحيات البوت في TG Ads",
           `فقد البوت صلاحية النشر أو الإشراف في القناة "${updates.title}". يرجى إعادة منح الصلاحيات لاستمرار استقبال الإعلانات.`,
           "permission_warning"
         );
@@ -1027,7 +1031,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
   if (publisherId) {
     await sendSystemNotification(
       publisherId,
-      "نشر إعلان جديد في قناتك",
+      "نشر إعلان جديد في قناتك عبر TG Ads",
       `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع حماية المحتوى وربط الإحالة.`,
       "campaign"
     );
@@ -1351,7 +1355,7 @@ async function monitorAllChannelsPermissions() {
     const ch = doc.data();
     if (!ch.chatId) continue;
     try {
-      const { chatInfo, subscribers: subsCount, botHasAdmin: hasAdmin } =
+      const { chatInfo, subscribers: subsCount, botHasAdmin: hasAdmin, photoUrl } =
         await fetchTelegramChannelSnapshot(ch.chatId, botInfo.id, ch.photoUrl || "");
 
       const nextStatus = !hasAdmin
@@ -1364,6 +1368,7 @@ async function monitorAllChannelsPermissions() {
 
       await doc.ref.update({
         title: chatInfo.title || ch.title,
+        photoUrl: photoUrl || ch.photoUrl || "",
         subscribers: subsCount,
         botHasAdmin: hasAdmin,
         botIsAdmin: hasAdmin,
@@ -1375,7 +1380,7 @@ async function monitorAllChannelsPermissions() {
       if (!hasAdmin && ch.status !== "permission_lost" && ownerId) {
         await sendSystemNotification(
           ownerId,
-          "انقطاع صلاحيات البوت",
+          "انقطاع صلاحيات البوت في TG Ads",
           `تم رصد فقدان صلاحية النشر للبوت @${BOT_USERNAME} في القناة "${ch.title}".`,
           "permission_lost"
         );
@@ -1483,7 +1488,7 @@ app.get(
   })
 );
 
-// ==================== معالج Webhook وإعداده لبوت تيليجرام ====================
+// ==================== معالج Webhook وإعداده لبوت TG Ads ====================
 
 app.get(
   "/api/bot/setup-webhook",
@@ -1515,6 +1520,7 @@ app.get(
 
     return res.status(200).json({
       success: true,
+      platform: "TG Ads",
       webhookUrl,
       allowedUpdates,
       setWebhook: setResult,
@@ -1604,8 +1610,8 @@ const telegramWebhookHandler = asyncHandler(async (req, res) => {
         if (validReferrerId) {
           await sendSystemNotification(
             validReferrerId,
-            "إحالة جديدة عبر رابطك",
-            "انضم مستخدم جديد إلى المنصة عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
+            "إحالة جديدة عبر رابطك في TG Ads",
+            "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
             "referral"
           );
         }
@@ -1625,7 +1631,7 @@ app.post("/webhook/telegram", telegramWebhookHandler);
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
-    service: "telega-ads",
+    service: "TG Ads",
     botUsername: BOT_USERNAME,
     timestamp: new Date().toISOString(),
     config: {
@@ -1643,6 +1649,7 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/meta", (_req, res) => {
   res.json({
+    platformName: "TG Ads",
     botUsername: BOT_USERNAME,
     botLink: `https://t.me/${BOT_USERNAME}`,
     minPrice: CONFIG.MIN_CPM_PRICE,
@@ -1684,6 +1691,7 @@ app.post(
 
     res.json({
       success: true,
+      platformName: "TG Ads",
       role: ownerFlag ? USER_ROLES.ADMIN : USER_ROLES.USER,
       isOwner: ownerFlag,
       isAdmin: ownerFlag,
@@ -1866,7 +1874,7 @@ app.post(
 
     if (amountUsd < config.minDepositUsd) {
       return res.status(400).json({
-        error: `الحد الأدنى للإيداع هو $${config.minDepositUsd.toFixed(2)}`
+        error: `الحد الأدنى للإيداع في TG Ads هو $${config.minDepositUsd.toFixed(2)}`
       });
     }
     if (!isValidTxid(txid)) {
@@ -1922,7 +1930,7 @@ app.post(
     });
 
     await notifyAdmins(
-      "طلب إيداع جديد USDT - BEP20",
+      "طلب إيداع جديد USDT - BEP20 في TG Ads",
       `المستخدم ${req.uid} أرسل طلب إيداع بمبلغ $${amountUsd.toFixed(2)} (TXID: ${txid}).`
     );
 
@@ -1945,7 +1953,7 @@ app.post(
 
     if (amountUsd < config.minWithdrawalUsd) {
       return res.status(400).json({
-        error: `الحد الأدنى للسحب هو $${config.minWithdrawalUsd.toFixed(2)}`
+        error: `الحد الأدنى للسحب في TG Ads هو $${config.minWithdrawalUsd.toFixed(2)}`
       });
     }
 
@@ -2054,7 +2062,7 @@ app.post(
       });
 
       await notifyAdmins(
-        "طلب سحب جديد USDT - TRC20",
+        "طلب سحب جديد USDT - TRC20 في TG Ads",
         `المستخدم ${req.uid} طلب سحب $${amountUsd.toFixed(2)} (الصافي $${result.withdrawal.netAmountUsd.toFixed(2)}) إلى ${result.withdrawal.trc20Address}.`
       );
 
@@ -2262,7 +2270,7 @@ app.get(
       let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
       let subscribers = Number(data.subscribers || 0);
       let title = data.title || data.username || String(chatId);
-      let photoUrl = data.photoUrl || "";
+      let photoUrl = String(data.photoUrl || "");
 
       if (BOT_TOKEN && botInfo?.id && chatId) {
         try {
@@ -2270,7 +2278,7 @@ app.get(
           subscribers = snapshot.subscribers;
           title = snapshot.chatInfo.title || title;
           botHasAdmin = snapshot.botHasAdmin;
-          photoUrl = snapshot.photoUrl;
+          photoUrl = snapshot.photoUrl || photoUrl;
 
           await docSnap.ref.update({
             ownerId: data.ownerId || req.uid,
@@ -2319,7 +2327,7 @@ app.get(
         chatId: data.chatId || d.id,
         username: data.username || "",
         title: data.title,
-        photoUrl: data.photoUrl || "",
+        photoUrl: String(data.photoUrl || ""),
         subscribers: data.subscribers || 0,
         cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
         language: data.language || "ar",
@@ -2360,6 +2368,7 @@ app.post(
             .json({ error: "يتم قبول القنوات العامة ذات المعرف (@username) فقط" });
         }
 
+        const initialPhotoUrl = await resolveTelegramChatPhotoUrl(chat, "");
         const docId = String(chat.id);
         const docRef = collections.channels.doc(docId);
         const existingSnap = await docRef.get();
@@ -2369,6 +2378,7 @@ app.post(
             chatId: docId,
             username: chat.username,
             title: chat.title,
+            photoUrl: initialPhotoUrl,
             ownerId: req.uid,
             ownerTelegramId: req.uid,
             cpmPrice: cpmPrice ?? CONFIG.MIN_CPM_PRICE,
@@ -2377,8 +2387,9 @@ app.post(
           });
           await docRef.set(channelData);
         } else {
+          const existingData = existingSnap.data() || {};
           const existingOwner = String(
-            existingSnap.data()?.ownerId || existingSnap.data()?.ownerTelegramId || ""
+            existingData.ownerId || existingData.ownerTelegramId || ""
           );
           if (existingOwner && existingOwner !== req.uid && !req.isAdmin) {
             return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر" });
@@ -2386,6 +2397,7 @@ app.post(
           await docRef.update({
             ownerId: req.uid,
             ownerTelegramId: req.uid,
+            photoUrl: initialPhotoUrl || existingData.photoUrl || "",
             ...(cpmPrice !== undefined
               ? {
                   cpmPrice: Math.min(
@@ -2408,7 +2420,7 @@ app.post(
 
         if (syncResult.channel.status === "pending_admin") {
           await notifyAdmins(
-            "قناة بانتظار المراجعة الإدارية",
+            "قناة بانتظار المراجعة الإدارية في TG Ads",
             `القناة @${syncResult.channel.username} (${syncResult.channel.subscribers} مشترك) بانتظار قرار الإدارة.`
           );
         }
@@ -2427,6 +2439,7 @@ app.post(
       ownerTelegramId: req.uid,
       username: cleanUsername,
       title: cleanUsername,
+      photoUrl: "",
       subscribers: 0,
       cpmPrice: CONFIG.MIN_CPM_PRICE,
       language: "ar",
@@ -2477,7 +2490,7 @@ app.post(
     let subscribers = data.subscribers || 0;
     let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
     let title = data.title;
-    let photoUrl = data.photoUrl || "";
+    let photoUrl = String(data.photoUrl || "");
 
     if (BOT_TOKEN && data.chatId) {
       try {
@@ -2485,7 +2498,7 @@ app.post(
         subscribers = snapshot.subscribers;
         title = snapshot.chatInfo.title || title;
         botHasAdmin = snapshot.botHasAdmin;
-        photoUrl = snapshot.photoUrl;
+        photoUrl = snapshot.photoUrl || photoUrl;
       } catch {}
     }
 
@@ -2493,6 +2506,7 @@ app.post(
       await channelRef.update({
         ownerId: ownerId || req.uid,
         ownerTelegramId: ownerId || req.uid,
+        photoUrl,
         cpmPrice: priceNum,
         language,
         category,
@@ -2543,19 +2557,19 @@ app.post(
       await publishPlatformFreePromo(channelRef, updatedData);
       await sendSystemNotification(
         req.uid,
-        "تم قبول القناة تلقائياً",
-        `تمت الموافقة التلقائية على قناة "${title}" لأن عدد المشتركين (${subscribers}) أكبر من 1000، وتم نشر إعلان المنصة المجاني.`,
+        "تم قبول القناة تلقائياً في TG Ads",
+        `تمت الموافقة التلقائية على قناة "${title}" لأن عدد المشتركين (${subscribers}) أكبر من 1000، وتم نشر إعلان TG Ads المجاني.`,
         "channel_approved"
       );
     } else {
       await sendSystemNotification(
         req.uid,
-        "القناة بانتظار مراجعة الإدارة",
+        "القناة بانتظار مراجعة إدارة TG Ads",
         `تم استلام طلب قناة "${title}" (${subscribers} مشترك) وهي بانتظار موافقة أو رفض الإدارة.`,
         "channel_pending"
       );
       await notifyAdmins(
-        "قناة جديدة بانتظار المراجعة الإدارية",
+        "قناة جديدة بانتظار المراجعة الإدارية في TG Ads",
         `القناة @${data.username || title} (${subscribers} مشترك) بانتظار قرار الإدارة.`
       );
     }
@@ -2596,6 +2610,7 @@ app.patch(
   })
 );
 
+// مسار جلب القنوات المعتمدة لقسم الترويج في TG Ads مع ضمان وجود photoUrl لكل قناة
 app.get(
   "/api/channels/verified",
   telegramAuthMiddleware,
@@ -2613,11 +2628,12 @@ app.get(
     const list = snap.docs
       .map((d) => {
         const c = d.data();
+        const photoUrl = String(c.photoUrl || "").trim();
         return {
           id: d.id,
           username: c.username || "",
           title: c.title,
-          photoUrl: c.photoUrl || "",
+          photoUrl,
           subscribers: c.subscribers || 0,
           cpmPrice: c.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: c.language || "ar",
@@ -3221,7 +3237,7 @@ app.post(
 
     const displayUser = ticket.username ? `@${ticket.username} (${req.uid})` : req.uid;
     await notifyAdmins(
-      "رسالة دعم جديدة من مستخدم",
+      "رسالة دعم جديدة في TG Ads",
       `المستخدم ${displayUser} (${ticket.name}) أرسل رسالة دعم:\n"${ticket.message}"`
     );
 
@@ -3233,7 +3249,7 @@ app.post(
   })
 );
 
-// ==================== لوحة الإدارة الحصرية للمالك فقط ====================
+// ==================== لوحة الإدارة الحصرية للمالك في TG Ads ====================
 
 app.get(
   "/api/admin/support",
@@ -3274,7 +3290,7 @@ app.post(
     const adminName =
       [req.tgUser?.first_name, req.tgUser?.last_name].filter(Boolean).join(" ").trim() ||
       req.tgUser?.username ||
-      "الإدارة";
+      "إدارة TG Ads";
 
     const newReply = {
       id: generateId("rep"),
@@ -3313,7 +3329,7 @@ app.post(
     if (updatedTicket.userId) {
       await sendSystemNotification(
         updatedTicket.userId,
-        "رد فريق الدعم الفني",
+        "رد فريق دعم TG Ads",
         `تم الرد على رسالتك:\n"${replyText}"`,
         "support_reply"
       );
@@ -3426,15 +3442,15 @@ app.post(
       });
       await sendSystemNotification(
         ownerId,
-        "تمت الموافقة على قناتك",
-        `وافقت الإدارة على قناة "${data.title}" وتم نشر منشور المنصة المجاني.`,
+        "تمت الموافقة على قناتك في TG Ads",
+        `وافقت إدارة TG Ads على قناة "${data.title}" وتم نشر منشور المنصة المجاني.`,
         "channel_approved"
       );
     } else {
       await sendSystemNotification(
         ownerId,
-        "تم رفض القناة",
-        `نعتذر، تم رفض طلب قناة "${data.title}" من قِبل الإدارة.`,
+        "تم رفض القناة في TG Ads",
+        `نعتذر، تم رفض طلب قناة "${data.title}" من قِبل إدارة TG Ads.`,
         "channel_rejected"
       );
     }
@@ -3485,6 +3501,7 @@ app.post(
     const backupRef = collections.backups.doc();
     const record = {
       id: backupRef.id,
+      platform: "TG Ads",
       createdBy: req.uid,
       counts: {
         channels: channelsSnap.size,
@@ -3644,7 +3661,7 @@ app.post(
 
       await sendSystemNotification(
         updated.userId,
-        decision === "approve" ? "تمت الموافقة على الإيداع" : "تم رفض طلب الإيداع",
+        decision === "approve" ? "تمت الموافقة على الإيداع في TG Ads" : "تم رفض طلب الإيداع في TG Ads",
         decision === "approve"
           ? `تمت إضافة $${Number(updated.amountUsd).toFixed(2)} إلى رصيدك بنجاح.`
           : `تم رفض طلب الإيداع الخاص بك${adminNote ? `: ${adminNote}` : ""}.`,
@@ -3832,7 +3849,7 @@ app.post(
 
       await sendSystemNotification(
         updated.userId,
-        "تحديث حالة طلب السحب",
+        "تحديث حالة طلب السحب في TG Ads",
         `حالة طلب السحب بمبلغ $${Number(updated.amountUsd).toFixed(2)}: ${stepLabels[updated.step] || updated.step}`,
         "wallet"
       );
@@ -3901,7 +3918,7 @@ app.use((err, _req, res, _next) => {
 
 if (!process.env.VERCEL) {
   app.listen(config.port, () => {
-    console.log(`Telega.ads server running securely on port ${config.port}`);
+    console.log(`TG Ads server running securely on port ${config.port}`);
   });
 }
 
