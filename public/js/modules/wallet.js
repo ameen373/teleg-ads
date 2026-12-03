@@ -34,13 +34,20 @@ const POSITIVE_TX_TYPES = new Set([
 ]);
 
 const LIVE_STATS_POLL_INTERVAL_MS = 15 * 1000;
+const DEFAULT_WITHDRAWAL_FEE_USD = 3;
+const DEFAULT_MIN_WITHDRAWAL_USD = 30;
 
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
 let latestInvitePayload = null;
 let latestAdvertiserBalance = 0;
+let activeWalletRules = {
+  withdrawalFeeUsd: DEFAULT_WITHDRAWAL_FEE_USD,
+  minWithdrawalUsd: DEFAULT_MIN_WITHDRAWAL_USD
+};
 let liveStatsIntervalId = null;
 let liveStatsVisibilityBound = false;
+let externalWalletEventBound = false;
 
 // حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
 let activeHistoryTab = null; // null | "deposits" | "withdrawals"
@@ -69,6 +76,35 @@ export function checkCampaignBudgetAvailability(budgetUsd) {
     };
   }
   return { ok: true, available, required: budget, shortfall: 0 };
+}
+
+function resolveWithdrawalFeeUsd(rules = activeWalletRules) {
+  const rawFee = Number(rules?.withdrawalFeeUsd);
+  return Number.isFinite(rawFee) && rawFee >= 0 ? rawFee : DEFAULT_WITHDRAWAL_FEE_USD;
+}
+
+function resolveMinWithdrawalUsd(rules = activeWalletRules) {
+  const rawMin = Number(rules?.minWithdrawalUsd);
+  return Number.isFinite(rawMin) && rawMin > 0 ? rawMin : DEFAULT_MIN_WITHDRAWAL_USD;
+}
+
+function updateWalletRulesCache(rules) {
+  if (!rules || typeof rules !== "object") return;
+  activeWalletRules = {
+    ...activeWalletRules,
+    ...rules,
+    withdrawalFeeUsd: resolveWithdrawalFeeUsd(rules),
+    minWithdrawalUsd: resolveMinWithdrawalUsd(rules)
+  };
+}
+
+function updateWithdrawNetPreview(amountValue, rules = activeWalletRules) {
+  const netPreview = document.getElementById("withdrawNetPreview");
+  if (!netPreview) return;
+  const val = Number(amountValue);
+  const feeUsd = resolveWithdrawalFeeUsd(rules);
+  const net = Number.isFinite(val) && val > feeUsd ? Number((val - feeUsd).toFixed(2)) : 0;
+  netPreview.textContent = formatMoney(net);
 }
 
 function escapeHtml(value) {
@@ -571,12 +607,14 @@ function bindFormSubmit(formId, handler) {
   });
 }
 
-function renderBalances(wallet) {
+function renderBalances(wallet, { emitEvent = true } = {}) {
   if (!wallet) return;
 
   const advBalance = wallet.advertiserBalance ?? wallet.balanceUsd ?? 0;
   const pubBalance = wallet.publisherBalance ?? wallet.availableEarningsUsd ?? 0;
-  latestAdvertiserBalance = Number.isFinite(Number(advBalance)) ? Number(advBalance) : 0;
+  const parsedAdvBalance = Number.isFinite(Number(advBalance)) ? Number(advBalance) : 0;
+  const balanceChanged = Math.abs(parsedAdvBalance - latestAdvertiserBalance) > 1e-9;
+  latestAdvertiserBalance = parsedAdvBalance;
 
   const advEl = document.getElementById("advertiser-balance");
   const pubEl = document.getElementById("publisher-balance");
@@ -614,15 +652,49 @@ function renderBalances(wallet) {
     trcInput.value = wallet.trc20WalletAddress;
   }
 
-  try {
-    window.dispatchEvent(
-      new CustomEvent("telega:wallet-updated", {
-        detail: { advertiserBalance: latestAdvertiserBalance, wallet }
-      })
-    );
-  } catch {
-    // تجاهل أخطاء الحدث
+  if (emitEvent && balanceChanged) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("telega:wallet-updated", {
+          detail: { advertiserBalance: latestAdvertiserBalance, wallet, source: "wallet" }
+        })
+      );
+    } catch {
+      // تجاهل أخطاء الحدث
+    }
   }
+}
+
+function bindExternalWalletUpdateListener() {
+  if (externalWalletEventBound || typeof window === "undefined") return;
+  externalWalletEventBound = true;
+
+  window.addEventListener("telega:wallet-updated", (event) => {
+    const detail = event?.detail;
+    if (!detail || detail.source === "wallet") return;
+
+    if (detail.rules) {
+      updateWalletRulesCache(detail.rules);
+      const withdrawAmountInput = document.getElementById("withdrawAmountInput");
+      if (withdrawAmountInput) {
+        updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
+      }
+    }
+
+    if (detail.wallet && typeof detail.wallet === "object") {
+      renderBalances(detail.wallet, { emitEvent: false });
+      return;
+    }
+
+    if (typeof detail.advertiserBalance === "number" && Number.isFinite(detail.advertiserBalance)) {
+      renderBalances({ advertiserBalance: detail.advertiserBalance }, { emitEvent: false });
+      return;
+    }
+
+    if (typeof detail.balanceUsd === "number" && Number.isFinite(detail.balanceUsd)) {
+      renderBalances({ balanceUsd: detail.balanceUsd }, { emitEvent: false });
+    }
+  });
 }
 
 export async function syncLiveWalletStats(userId = "") {
@@ -633,6 +705,10 @@ export async function syncLiveWalletStats(userId = "") {
 
     const stats = await fetchLiveStats(targetUserId);
     if (!stats) return null;
+
+    if (stats.rules) {
+      updateWalletRulesCache(stats.rules);
+    }
 
     if (stats.wallet) {
       renderBalances(stats.wallet);
@@ -816,10 +892,17 @@ export async function refreshWallet(userId, referredBy = "") {
       setInvitePayloadCache(data.referral);
     }
 
-    if (data.rules && data.rules.depositAddress) {
-      const depAddrInput = document.getElementById("depositAddressInput");
-      if (depAddrInput) {
-        depAddrInput.value = data.rules.depositAddress;
+    if (data.rules) {
+      updateWalletRulesCache(data.rules);
+      if (data.rules.depositAddress) {
+        const depAddrInput = document.getElementById("depositAddressInput");
+        if (depAddrInput) {
+          depAddrInput.value = data.rules.depositAddress;
+        }
+      }
+      const withdrawAmountInput = document.getElementById("withdrawAmountInput");
+      if (withdrawAmountInput) {
+        updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
       }
     }
 
@@ -888,6 +971,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     }
   };
 
+  bindExternalWalletUpdateListener();
   bindWalletActionPanels();
   bindWalletHistoryButtons();
   bindReferralEvents(resolveUserId, getBotUsername);
@@ -924,10 +1008,9 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   const netPreview = document.getElementById("withdrawNetPreview");
   if (withdrawAmountInput && netPreview && !withdrawAmountInput.dataset.bound) {
     withdrawAmountInput.dataset.bound = "true";
+    updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
     withdrawAmountInput.addEventListener("input", () => {
-      const val = Number(withdrawAmountInput.value);
-      const net = Number.isFinite(val) && val > 3 ? val - 3 : 0;
-      netPreview.textContent = formatMoney(net);
+      updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
     });
   }
 
@@ -964,16 +1047,19 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     const uid = resolveUserId();
     const amountUsd = Number(document.getElementById("withdrawAmountInput")?.value);
     const trc20Address = document.getElementById("trc20AddressInput")?.value.trim() || "";
+    const minWithdrawalUsd = resolveMinWithdrawalUsd(activeWalletRules);
     if (!trc20Address) {
       throw new Error("يرجى حفظ عنوان محفظة USDT - TRC20 أولاً");
     }
-    if (!Number.isFinite(amountUsd) || amountUsd < 30) {
-      throw new Error("الحد الأدنى للسحب هو $30.00 عبر USDT - TRC20");
+    if (!Number.isFinite(amountUsd) || amountUsd < minWithdrawalUsd) {
+      throw new Error(
+        `الحد الأدنى للسحب هو ${formatMoney(minWithdrawalUsd)} عبر USDT - TRC20`
+      );
     }
     await createWithdrawalRequest(uid, amountUsd, trc20Address);
     hasLoadedWithdrawals = false;
     form.reset();
-    if (netPreview) netPreview.textContent = "$0.00";
+    updateWithdrawNetPreview(0, activeWalletRules);
     openWalletActionPanel(null);
     notify("تم تسجيل طلب السحب عبر USDT - TRC20 بنجاح", "success");
     await triggerRefresh();
@@ -987,6 +1073,9 @@ export function initWalletModule(ctx) {
   }
   if (ctx && typeof ctx === "object" && ctx.botUsername) {
     resolveBotUsername(ctx.botUsername);
+  }
+  if (ctx && typeof ctx === "object" && ctx.rules) {
+    updateWalletRulesCache(ctx.rules);
   }
   if (ctx && typeof ctx === "object" && ctx.user) {
     renderBalances(ctx.user);
