@@ -104,11 +104,11 @@ function getChannelSubscribersCount(ch) {
 function getValidChannelPhotoUrl(ch) {
   const rawUrl =
     ch?.photoUrl ||
+    ch?.photo ||
     ch?.photo_url ||
     ch?.avatar ||
     ch?.avatarUrl ||
     ch?.image ||
-    ch?.photo ||
     "";
   const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
   if (!trimmed) return "";
@@ -192,7 +192,7 @@ export function getActiveChannelsState() {
 }
 
 /**
- * تحديد قناة لتمريرها تلقائياً إلى الخطوة الثانية في معالج إنشاء الحملة عند الضغط على "نشر هنا"
+ * تحديد قناة في TG Ads لتمريرها تلقائياً إلى الخطوة الثانية في معالج إنشاء الحملة عند الضغط على "نشر هنا"
  */
 export function selectChannelForCampaign(channelId) {
   const cleanId = String(channelId ?? "").trim();
@@ -306,7 +306,7 @@ function renderMyChannelsListElement(container, channels) {
 
   if (!Array.isArray(channels) || !channels.length) {
     container.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
-      safeTranslate("empty_channels", "لا توجد قنوات مسجلة بعد.")
+      safeTranslate("empty_channels", "لا توجد قنوات مسجلة بعد في TG Ads.")
     )}</p></div>`;
     return;
   }
@@ -374,7 +374,7 @@ function renderMyChannelsListElement(container, channels) {
           <p class="hint-text">المشاهدات المحققة: ${views} | الأرباح: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
-            <div>صلاحية البوت كمشرف: <strong>${botAdminOk ? "نعم ✓" : "لا ✕"}</strong></div>
+            <div>صلاحية بوت TG Ads كمشرف: <strong>${botAdminOk ? "نعم ✓" : "لا ✕"}</strong></div>
             <div class="inline-two" style="margin-top:10px;">
               <label class="field">
                 <span>السعر ($1 - $3)</span>
@@ -488,7 +488,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     activeBotUsername = cleanBot;
     if (addBotLinkEl) {
       addBotLinkEl.href = `https://t.me/${cleanBot}?startchannel=true&admin=post_messages+edit_messages+delete_messages`;
-      addBotLinkEl.textContent = `إضافة @${cleanBot} كمسؤول في القناة`;
+      addBotLinkEl.textContent = `إضافة بوت TG Ads (@${cleanBot}) كمسؤول في القناة`;
     }
   }
 
@@ -624,7 +624,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   function renderDetectedChannelPreview(ch) {
     if (!detectedChannelCardEl) return;
     if (!ch) {
-      detectedChannelCardEl.innerHTML = `<p class="hint-text">لم يتم تحديد قناة بعد — يمكنك اختيار قناة مرصودة أو إدخال معرف القناة أدناه.</p>`;
+      detectedChannelCardEl.innerHTML = `<p class="hint-text">لم يتم تحديد قناة في TG Ads بعد — يمكنك اختيار قناة مرصودة أو إدخال معرف القناة أدناه.</p>`;
       return;
     }
 
@@ -644,7 +644,7 @@ export function initChannelsModule(apiServiceOrCtx) {
             ${username ? `<div class="hint-text">${username}</div>` : ""}
           </div>
         </div>
-        <span class="pill" style="flex-shrink:0;">${isAdmin ? "البوت مسؤول ✓" : "بانتظار الإشراف"}</span>
+        <span class="pill" style="flex-shrink:0;">${isAdmin ? "بوت TG Ads مسؤول ✓" : "بانتظار الإشراف"}</span>
       </div>
       <p class="hint-text" style="margin-top:6px;">المشتركون: ${subs}</p>
     `;
@@ -683,7 +683,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (!Array.isArray(channelsList) || !channelsList.length) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = `لم يتم رصد قناة بعد — أضف @${activeBotUsername} كمسؤول ثم اضغط تحقق`;
+      opt.textContent = `لم يتم رصد قناة في TG Ads بعد — أضف @${activeBotUsername} كمسؤول ثم اضغط تحقق`;
       selectElement.appendChild(opt);
       return;
     }
@@ -761,7 +761,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (candidate && isBotAdminInChannel(candidate)) {
         stopPolling();
         if (botDetectionStatusEl) {
-          botDetectionStatusEl.textContent = `تم التعرف على إضافة البوت كمسؤول في "${getChannelDisplayTitle(candidate)}". جارٍ الانتقال للخطوة الثانية...`;
+          botDetectionStatusEl.textContent = `تم التعرف على إضافة بوت TG Ads كمسؤول في "${getChannelDisplayTitle(candidate)}". جارٍ الانتقال للخطوة الثانية...`;
         }
         if (autoAdvance && currentStep === 1) {
           goToStep(2);
@@ -770,7 +770,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
 
       if (botDetectionStatusEl && currentStep === 1) {
-        botDetectionStatusEl.textContent = `بانتظار إضافتك للبوت @${activeBotUsername} كمسؤول بصلاحية النشر في القناة العامة...`;
+        botDetectionStatusEl.textContent = `بانتظار إضافتك لبوت TG Ads (@${activeBotUsername}) كمسؤول بصلاحية النشر في القناة العامة...`;
       }
       return false;
     } catch {
@@ -870,14 +870,14 @@ export function initChannelsModule(apiServiceOrCtx) {
         });
         showToast(
           res?.channel?.status === "approved"
-            ? "تمت إضافة القناة وقبولها تلقائياً بنجاح"
-            : "تمت إضافة القناة وحفظ إعداداتها بنجاح"
+            ? "تمت إضافة القناة في TG Ads وقبولها تلقائياً بنجاح"
+            : "تمت إضافة القناة في TG Ads وحفظ إعداداتها بنجاح"
         );
       } else if (manualIdentifier && typeof apiService?.addChannel === "function") {
         await apiService.addChannel(manualIdentifier);
-        showToast("تمت إضافة القناة بنجاح");
+        showToast("تمت إضافة القناة في TG Ads بنجاح");
       } else {
-        showToast("يرجى إضافة البوت كمسؤول أو إدخال معرف القناة أولاً");
+        showToast("يرجى إضافة بوت TG Ads كمسؤول أو إدخال معرف القناة أولاً");
         return;
       }
 
@@ -926,9 +926,9 @@ export function initChannelsModule(apiServiceOrCtx) {
         { autoAdvance: true }
       );
       if (detected) {
-        showToast("تم التعرف على البوت والانتقال للخطوة الثانية");
+        showToast("تم التعرف على بوت TG Ads والانتقال للخطوة الثانية");
       } else {
-        showToast("لم يتم رصد البوت كمسؤول بعد، تأكد من إضافته ثم أعد المحاولة");
+        showToast("لم يتم رصد بوت TG Ads كمسؤول بعد، تأكد من إضافته ثم أعد المحاولة");
       }
     } catch (err) {
       showToast(getErrorMessage(err));
@@ -1004,7 +1004,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       resetChannelSetupInputsWithoutDefaults();
       setPanelState("add-channel-wizard", false);
       await loadAndRenderMyChannels(uid);
-      showToast("تم حفظ وربط القناة بنجاح");
+      showToast("تم حفظ وربط القناة في TG Ads بنجاح");
     } catch (err) {
       showToast(getErrorMessage(err));
     }
@@ -1033,7 +1033,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       try {
         await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
         await loadAndRenderMyChannels(uid);
-        showToast("تم تحديث سعر القناة");
+        showToast("تم تحديث سعر القناة في TG Ads");
       } catch (err) {
         showToast(getErrorMessage(err));
       }
@@ -1064,7 +1064,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       showToast(
         detected
           ? "تم التعرف على القناة والانتقال للخطوة الثانية"
-          : "تم تحديث قائمة القنوات المرصودة"
+          : "تم تحديث قائمة القنوات المرصودة في TG Ads"
       );
     } catch (err) {
       showToast(getErrorMessage(err));
