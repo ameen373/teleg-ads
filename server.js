@@ -999,6 +999,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
 
   let preservedPreviousViews = 0;
   let preservedSettledAmount = 0;
+  let preservedUnbilledCostUsd = 0;
   let isRepublish = false;
 
   if (existingLog.exists) {
@@ -1014,6 +1015,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
         0
     );
     preservedSettledAmount = roundMoney(Number(existingData.settledAmount || 0));
+    preservedUnbilledCostUsd = Number(existingData.unbilledCostUsd || 0);
   } else {
     const duplicateQuery = await collections.postLogs
       .where("campaignId", "==", campaignDoc.id)
@@ -1030,6 +1032,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
         dupData.previousRunViews ?? dupData.countedViews ?? dupData.trackedViews ?? 0
       );
       preservedSettledAmount = roundMoney(Number(dupData.settledAmount || 0));
+      preservedUnbilledCostUsd = Number(dupData.unbilledCostUsd || 0);
     }
   }
 
@@ -1056,7 +1059,6 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       photo: campaign.mediaUrl,
       caption: formattedText,
       parse_mode: "HTML",
-      protect_content: true,
       ...(replyMarkup ? { reply_markup: replyMarkup } : {})
     });
   } else if (campaign.mediaType === "video" && campaign.mediaUrl) {
@@ -1065,7 +1067,6 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       video: campaign.mediaUrl,
       caption: formattedText,
       parse_mode: "HTML",
-      protect_content: true,
       ...(replyMarkup ? { reply_markup: replyMarkup } : {})
     });
   } else {
@@ -1074,7 +1075,6 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       text: formattedText,
       parse_mode: "HTML",
       disable_web_page_preview: false,
-      protect_content: true,
       ...(replyMarkup ? { reply_markup: replyMarkup } : {})
     });
   }
@@ -1095,6 +1095,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       countedViews: preservedPreviousViews,
       trackedViews: preservedPreviousViews,
       settledAmount: preservedSettledAmount,
+      unbilledCostUsd: preservedUnbilledCostUsd,
       status: "published",
       publishedAt: Date.now(),
       lastViewSyncAt: Date.now(),
@@ -1205,7 +1206,8 @@ async function syncViewsAndSettle() {
     if (!isCampaignActive || campaignRemaining <= 0) continue;
 
     const previousRunViews = Number(log.previousRunViews || 0);
-    let currentViews = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
+    const previousRecordedViews = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
+    let currentViews = previousRecordedViews;
 
     const candidateCheckChats = Array.from(
       new Set(
@@ -1235,18 +1237,18 @@ async function syncViewsAndSettle() {
         }
         if (typeof forwarded?.views === "number") {
           const cumulativeViews = previousRunViews + forwarded.views;
-          if (cumulativeViews > currentViews) {
-            currentViews = cumulativeViews;
-          }
+          currentViews = Math.max(previousRecordedViews, cumulativeViews, currentViews);
           break;
         }
-      } catch {
-        // الانتقال إلى المحادثة البديلة عند فشل التوجيه
+      } catch (err) {
+        console.warn(
+          `[syncViewsAndSettle forwardMessage warning] (log=${logDoc.id}, chat=${checkChatId}, from=${channel.chatId}, msg=${log.messageId}):`,
+          err?.message || err
+        );
       }
     }
 
-    const prevCounted = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
-    const newViews = Math.max(0, currentViews - prevCounted);
+    const newViews = Math.max(0, currentViews - previousRecordedViews);
     if (newViews <= 0) continue;
 
     const now = new Date();
@@ -1264,13 +1266,15 @@ async function syncViewsAndSettle() {
 
       if (!freshLog.exists || !freshCampaign.exists || !freshChannel.exists) return;
 
+      const freshLogData = freshLog.data() || {};
       const latestCountedViews = Number(
-        freshLog.data().countedViews ?? freshLog.data().trackedViews ?? previousRunViews
+        freshLogData.countedViews ?? freshLogData.trackedViews ?? previousRunViews
       );
-      const deltaViews = currentViews - latestCountedViews;
+      const effectiveCurrentViews = Math.max(latestCountedViews, currentViews);
+      const deltaViews = effectiveCurrentViews - latestCountedViews;
       if (deltaViews <= 0) return;
 
-      const campData = freshCampaign.data();
+      const campData = freshCampaign.data() || {};
       const latestRemaining = Number(
         campData.remainingBudgetUsd ?? campData.remainingBudget ?? 0
       );
@@ -1280,22 +1284,28 @@ async function syncViewsAndSettle() {
         return;
       }
 
-      const rawCharge = (deltaViews / 1000) * Number(freshChannel.data().cpmPrice);
-      const chargeableCost = roundMoney(Math.min(latestRemaining, rawCharge));
-      if (chargeableCost <= 0) return;
+      const cpm = Number(freshChannel.data()?.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
+      const prevUnbilled = Number(freshLogData.unbilledCostUsd || 0);
+      const rawCharge = (deltaViews / 1000) * cpm + prevUnbilled;
+      const desiredChargeableCost = roundMoney(rawCharge);
+      const chargeableCost = roundMoney(Math.min(latestRemaining, desiredChargeableCost));
+      const nextUnbilledCostUsd =
+        chargeableCost > 0
+          ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
+          : Math.max(0, Number(rawCharge.toFixed(8)));
 
       const publisherId = String(
-        freshChannel.data().ownerId || freshChannel.data().ownerTelegramId || ""
+        freshChannel.data()?.ownerId || freshChannel.data()?.ownerTelegramId || ""
       );
       const publisherRef = collections.users.doc(publisherId);
-      const publisherSnap = await tx.get(publisherRef);
+      const publisherSnap = publisherId ? await tx.get(publisherRef) : { exists: false };
 
       let referralCommission = 0;
       let referrerId = null;
       let referrerRef = null;
       let referrerSnap = null;
 
-      if (publisherSnap.exists) {
+      if (chargeableCost > 0 && publisherSnap.exists) {
         const pubData = publisherSnap.data() || {};
         const refCandidate = pubData.referredBy || pubData.referredByPublisherId;
         if (refCandidate && String(refCandidate) !== publisherId) {
@@ -1311,22 +1321,29 @@ async function syncViewsAndSettle() {
         }
       }
 
-      const netPublisherEarnings = roundMoney(chargeableCost - referralCommission);
-      const newRemainingBudget = roundMoney(Math.max(0, latestRemaining - chargeableCost));
+      const netPublisherEarnings =
+        chargeableCost > 0 ? roundMoney(chargeableCost - referralCommission) : 0;
+      const newRemainingBudget =
+        chargeableCost > 0
+          ? roundMoney(Math.max(0, latestRemaining - chargeableCost))
+          : latestRemaining;
       const prevSpent = roundMoney(
         campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
       );
-      const nextSpent = roundMoney(prevSpent + chargeableCost);
+      const nextSpent =
+        chargeableCost > 0 ? roundMoney(prevSpent + chargeableCost) : prevSpent;
 
       if (newRemainingBudget <= 0) {
         budgetExhausted = true;
       }
 
       tx.update(logDoc.ref, {
-        countedViews: currentViews,
-        trackedViews: currentViews,
-        settledAmount: roundMoney(Number(freshLog.data().settledAmount || 0) + chargeableCost),
-        lastViewSyncAt: Date.now()
+        countedViews: effectiveCurrentViews,
+        trackedViews: effectiveCurrentViews,
+        unbilledCostUsd: nextUnbilledCostUsd,
+        settledAmount: roundMoney(Number(freshLogData.settledAmount || 0) + chargeableCost),
+        lastViewSyncAt: Date.now(),
+        updatedAt: Date.now()
       });
 
       tx.update(campaignRef, {
@@ -1348,7 +1365,7 @@ async function syncViewsAndSettle() {
         updatedAt: Date.now()
       });
 
-      if (publisherSnap.exists && netPublisherEarnings > 0) {
+      if (chargeableCost > 0 && publisherSnap.exists && netPublisherEarnings > 0) {
         const pubData = publisherSnap.data() || {};
         const nextPending = roundMoney((pubData.pendingEarningsUsd || 0) + netPublisherEarnings);
         const nextTotalEarned = roundMoney((pubData.totalEarnedUsd || 0) + netPublisherEarnings);
@@ -1397,7 +1414,7 @@ async function syncViewsAndSettle() {
         );
       }
 
-      if (referrerRef && referrerId && referralCommission > 0) {
+      if (chargeableCost > 0 && referrerRef && referrerId && referralCommission > 0) {
         const refData = referrerSnap.data() || {};
         const nextRefPending = roundMoney(
           (refData.pendingEarningsUsd || 0) + referralCommission
@@ -1542,11 +1559,17 @@ async function runFullMonitoringCycle() {
 // ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
 
 const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
+const LIVE_STATS_SYNC_INTERVAL_MS = 5 * 1000;
 let inMemoryLastSyncAt = 0;
 
-async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false } = {}) {
+async function triggerPassiveMonitoringIfDue({
+  includeChannelPermissions = false,
+  minIntervalMs = AUTO_SYNC_INTERVAL_MS
+} = {}) {
   const now = Date.now();
-  if (now - inMemoryLastSyncAt < AUTO_SYNC_INTERVAL_MS) {
+  const effectiveIntervalMs = Math.max(1000, Number(minIntervalMs) || AUTO_SYNC_INTERVAL_MS);
+
+  if (now - inMemoryLastSyncAt < effectiveIntervalMs) {
     return;
   }
 
@@ -1558,7 +1581,7 @@ async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false
       const snap = await tx.get(stateRef);
       const data = snap.exists ? snap.data() || {} : {};
       const lastRunAt = Number(data.lastRunAt || 0);
-      if (now - lastRunAt < AUTO_SYNC_INTERVAL_MS) {
+      if (now - lastRunAt < effectiveIntervalMs) {
         return false;
       }
       tx.set(stateRef, { lastRunAt: now }, { merge: true });
@@ -1899,7 +1922,7 @@ app.get(
   "/api/stats/live",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
+    await triggerPassiveMonitoringIfDue({ minIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS });
     await ensureUserDoc(req.uid);
     await releaseMatureEarningsForUser(req.uid);
 
