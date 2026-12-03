@@ -165,6 +165,7 @@ const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
 const BOT_USERNAME = (process.env.BOT_USERNAME || CONFIG.BOT_USERNAME || "adTelega_bot")
   .trim()
   .replace(/^@/, "");
+const VIEWS_CHECK_CHAT_ID = sanitizeEnvId(process.env.VIEWS_CHECK_CHAT_ID || "");
 
 // عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام
 const OWNER_ID = sanitizeEnvId(
@@ -917,6 +918,56 @@ export async function handleBotMyChatMemberUpdate(update) {
 
 // ==================== منطق نشر الحملات وجلب المشاهدات والخصم الذري ====================
 
+async function removeCampaignPostsFromChannels(campaignId, mode = "paused") {
+  const safeCampaignId = String(campaignId || "").trim();
+  if (!safeCampaignId) return { removedCount: 0 };
+
+  const logsSnap = await collections.postLogs
+    .where("campaignId", "==", safeCampaignId)
+    .get();
+
+  let removedCount = 0;
+  for (const logDoc of logsSnap.docs) {
+    const log = logDoc.data() || {};
+    const chatId = log.chatId;
+    const messageId = log.messageId;
+
+    if (BOT_TOKEN && chatId && messageId) {
+      try {
+        await telegramApi("deleteMessage", {
+          chat_id: chatId,
+          message_id: messageId
+        });
+      } catch (err) {
+        console.error(
+          `[removeCampaignPostsFromChannels deleteMessage Error] (${safeCampaignId} / ${chatId}):`,
+          err.message
+        );
+      }
+    }
+
+    const accumulatedViews = Number(
+      log.countedViews ?? log.trackedViews ?? log.previousRunViews ?? 0
+    );
+
+    await logDoc.ref.update({
+      previousRunViews: accumulatedViews,
+      countedViews: accumulatedViews,
+      trackedViews: accumulatedViews,
+      messageId: null,
+      status: mode,
+      removedAt: Date.now(),
+      updatedAt: Date.now()
+    });
+
+    if (messageId) {
+      removedCount += 1;
+    }
+  }
+
+  return { removedCount };
+}
+
 async function publishCampaignToChannel(campaignDoc, channelDoc) {
   if (!BOT_TOKEN) return { ok: false, reason: "bot_not_configured" };
 
@@ -945,17 +996,41 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
   const logId = `${campaignDoc.id}_${channelDoc.id}`;
   const logRef = collections.postLogs.doc(logId);
   const existingLog = await logRef.get();
-  if (existingLog.exists) {
-    return { ok: false, reason: "already_published" };
-  }
 
-  const duplicateQuery = await collections.postLogs
-    .where("campaignId", "==", campaignDoc.id)
-    .where("channelId", "==", channelDoc.id)
-    .limit(1)
-    .get();
-  if (!duplicateQuery.empty) {
-    return { ok: false, reason: "already_published" };
+  let preservedPreviousViews = 0;
+  let preservedSettledAmount = 0;
+  let isRepublish = false;
+
+  if (existingLog.exists) {
+    const existingData = existingLog.data() || {};
+    if (String(existingData.status || "").toLowerCase() === "published" && existingData.messageId) {
+      return { ok: false, reason: "already_published" };
+    }
+    isRepublish = true;
+    preservedPreviousViews = Number(
+      existingData.previousRunViews ??
+        existingData.countedViews ??
+        existingData.trackedViews ??
+        0
+    );
+    preservedSettledAmount = roundMoney(Number(existingData.settledAmount || 0));
+  } else {
+    const duplicateQuery = await collections.postLogs
+      .where("campaignId", "==", campaignDoc.id)
+      .where("channelId", "==", channelDoc.id)
+      .limit(1)
+      .get();
+    if (!duplicateQuery.empty) {
+      const dupData = duplicateQuery.docs[0].data() || {};
+      if (String(dupData.status || "").toLowerCase() === "published" && dupData.messageId) {
+        return { ok: false, reason: "already_published" };
+      }
+      isRepublish = true;
+      preservedPreviousViews = Number(
+        dupData.previousRunViews ?? dupData.countedViews ?? dupData.trackedViews ?? 0
+      );
+      preservedSettledAmount = roundMoney(Number(dupData.settledAmount || 0));
+    }
   }
 
   const publisherId = String(channel.ownerId || channel.ownerTelegramId || "");
@@ -1004,34 +1079,45 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     });
   }
 
-  await logRef.set({
-    id: logId,
-    campaignId: campaignDoc.id,
-    channelId: channelDoc.id,
-    chatId: channel.chatId,
-    advertiserId,
-    advertiserTelegramId: advertiserId,
-    publisherId,
-    publisherTelegramId: publisherId,
-    messageId: sentMessage.message_id,
-    cpmPrice: Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE),
-    countedViews: 0,
-    trackedViews: 0,
-    settledAmount: 0,
-    status: "published",
-    publishedAt: Date.now(),
-    lastViewSyncAt: Date.now()
-  });
+  await logRef.set(
+    {
+      id: logId,
+      campaignId: campaignDoc.id,
+      channelId: channelDoc.id,
+      chatId: channel.chatId,
+      advertiserId,
+      advertiserTelegramId: advertiserId,
+      publisherId,
+      publisherTelegramId: publisherId,
+      messageId: sentMessage.message_id,
+      cpmPrice: Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE),
+      previousRunViews: preservedPreviousViews,
+      countedViews: preservedPreviousViews,
+      trackedViews: preservedPreviousViews,
+      settledAmount: preservedSettledAmount,
+      status: "published",
+      publishedAt: Date.now(),
+      lastViewSyncAt: Date.now(),
+      updatedAt: Date.now()
+    },
+    { merge: true }
+  );
 
-  await campaignDoc.ref.update({
-    "stats.channelsPublished": FieldValue.increment(1),
-    updatedAt: Date.now()
-  });
+  if (!isRepublish) {
+    await campaignDoc.ref.update({
+      "stats.channelsPublished": FieldValue.increment(1),
+      updatedAt: Date.now()
+    });
+  } else {
+    await campaignDoc.ref.update({
+      updatedAt: Date.now()
+    });
+  }
 
   if (publisherId) {
     await sendSystemNotification(
       publisherId,
-      "نشر إعلان جديد في قناتك عبر TG Ads",
+      isRepublish ? "إعادة نشر إعلان في قناتك عبر TG Ads" : "نشر إعلان جديد في قناتك عبر TG Ads",
       `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع حماية المحتوى وربط الإحالة.`,
       "campaign"
     );
@@ -1101,7 +1187,7 @@ async function syncViewsAndSettle() {
 
   for (const logDoc of logsSnap.docs) {
     const log = logDoc.data();
-    if (!log.messageId || log.status === "completed") continue;
+    if (!log.messageId || log.status === "completed" || log.status === "ended") continue;
 
     const campaignRef = collections.campaigns.doc(log.campaignId);
     const channelRef = collections.channels.doc(log.channelId);
@@ -1118,28 +1204,48 @@ async function syncViewsAndSettle() {
     );
     if (!isCampaignActive || campaignRemaining <= 0) continue;
 
-    let currentViews = Number(log.countedViews ?? log.trackedViews ?? 0);
-    const forwardTargetChatId =
-      channel.ownerId || channel.ownerTelegramId || campaign.advertiserId || channel.chatId;
+    const previousRunViews = Number(log.previousRunViews || 0);
+    let currentViews = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
 
-    try {
-      const forwarded = await telegramApi("forwardMessage", {
-        chat_id: forwardTargetChatId,
-        from_chat_id: channel.chatId,
-        message_id: log.messageId
-      });
-      if (typeof forwarded.views === "number" && forwarded.views > currentViews) {
-        currentViews = forwarded.views;
-      }
-      if (forwarded.message_id) {
-        await telegramApi("deleteMessage", {
-          chat_id: forwardTargetChatId,
-          message_id: forwarded.message_id
-        }).catch(() => {});
-      }
-    } catch {}
+    const candidateCheckChats = Array.from(
+      new Set(
+        [
+          VIEWS_CHECK_CHAT_ID,
+          OWNER_ID,
+          channel.ownerId,
+          channel.ownerTelegramId,
+          campaign.advertiserId
+        ].filter(Boolean)
+      )
+    );
 
-    const prevCounted = Number(log.countedViews ?? log.trackedViews ?? 0);
+    for (const checkChatId of candidateCheckChats) {
+      try {
+        const forwarded = await telegramApi("forwardMessage", {
+          chat_id: checkChatId,
+          from_chat_id: channel.chatId,
+          message_id: log.messageId,
+          disable_notification: true
+        });
+        if (forwarded?.message_id) {
+          await telegramApi("deleteMessage", {
+            chat_id: checkChatId,
+            message_id: forwarded.message_id
+          }).catch(() => {});
+        }
+        if (typeof forwarded?.views === "number") {
+          const cumulativeViews = previousRunViews + forwarded.views;
+          if (cumulativeViews > currentViews) {
+            currentViews = cumulativeViews;
+          }
+          break;
+        }
+      } catch {
+        // الانتقال إلى المحادثة البديلة عند فشل التوجيه
+      }
+    }
+
+    const prevCounted = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
     const newViews = Math.max(0, currentViews - prevCounted);
     if (newViews <= 0) continue;
 
@@ -1149,6 +1255,8 @@ async function syncViewsAndSettle() {
       now.getTime() + config.earningsHoldHours * 60 * 60 * 1000
     ).toISOString();
 
+    let budgetExhausted = false;
+
     await db.runTransaction(async (tx) => {
       const freshLog = await tx.get(logDoc.ref);
       const freshCampaign = await tx.get(campaignRef);
@@ -1157,7 +1265,7 @@ async function syncViewsAndSettle() {
       if (!freshLog.exists || !freshCampaign.exists || !freshChannel.exists) return;
 
       const latestCountedViews = Number(
-        freshLog.data().countedViews ?? freshLog.data().trackedViews ?? 0
+        freshLog.data().countedViews ?? freshLog.data().trackedViews ?? previousRunViews
       );
       const deltaViews = currentViews - latestCountedViews;
       if (deltaViews <= 0) return;
@@ -1168,6 +1276,7 @@ async function syncViewsAndSettle() {
       );
       if (latestRemaining <= 0) {
         tx.update(campaignRef, { status: "paused", updatedAt: Date.now() });
+        budgetExhausted = true;
         return;
       }
 
@@ -1208,6 +1317,10 @@ async function syncViewsAndSettle() {
         campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
       );
       const nextSpent = roundMoney(prevSpent + chargeableCost);
+
+      if (newRemainingBudget <= 0) {
+        budgetExhausted = true;
+      }
 
       tx.update(logDoc.ref, {
         countedViews: currentViews,
@@ -1341,6 +1454,10 @@ async function syncViewsAndSettle() {
 
       syncedLogs += 1;
     });
+
+    if (budgetExhausted) {
+      await removeCampaignPostsFromChannels(log.campaignId, "paused");
+    }
   }
 
   return { syncedLogs };
@@ -1776,7 +1893,109 @@ app.post(
   })
 );
 
-// ==================== مسارات المحفظة والمدفوعات ====================
+// ==================== مسارات المحفظة والمدفوعات والإحصائيات الحية ====================
+
+app.get(
+  "/api/stats/live",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue();
+    await ensureUserDoc(req.uid);
+    await releaseMatureEarningsForUser(req.uid);
+
+    const [userSnap, campaignsSnap, channelsSnap, pubLogsSnap, advLogsSnap] = await Promise.all([
+      collections.users.doc(req.uid).get(),
+      collections.campaigns.where("advertiserId", "==", req.uid).get(),
+      collections.channels.where("ownerId", "==", req.uid).get(),
+      collections.postLogs.where("publisherId", "==", req.uid).get(),
+      collections.postLogs.where("advertiserId", "==", req.uid).get()
+    ]);
+
+    const user = userSnap.data() || createUserRecord(req.uid);
+
+    const campaigns = campaignsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const activeCampaignsCount = campaigns.filter(
+      (c) => String(c.status || "").toLowerCase() === "active"
+    ).length;
+    const totalAdvertiserViews = campaigns.reduce(
+      (sum, c) => sum + Number(c.totalViews ?? c.stats?.totalViews ?? 0),
+      0
+    );
+    const totalCampaignBudgetUsd = roundMoney(
+      campaigns.reduce(
+        (sum, c) => sum + Number(c.budgetUsd ?? c.totalBudget ?? c.budget ?? 0),
+        0
+      )
+    );
+    const totalCampaignSpentUsd = roundMoney(
+      campaigns.reduce(
+        (sum, c) => sum + Number(c.spentUsd ?? c.spentBudget ?? c.spentAmount ?? 0),
+        0
+      )
+    );
+    const remainingCampaignBudgetUsd = roundMoney(
+      campaigns.reduce(
+        (sum, c) => sum + Number(c.remainingBudgetUsd ?? c.remainingBudget ?? 0),
+        0
+      )
+    );
+
+    const channels = channelsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const approvedChannelsCount = channels.filter((c) => c.status === "approved").length;
+    const totalSubscribers = channels.reduce(
+      (sum, c) => sum + Number(c.subscribers || 0),
+      0
+    );
+    const totalPublisherViews = channels.reduce(
+      (sum, c) => sum + Number(c.totalViewsDelivered || 0),
+      0
+    );
+    const totalChannelEarningsUsd = roundMoney(
+      channels.reduce((sum, c) => sum + Number(c.totalEarned || 0), 0)
+    );
+    const activePublishedPostsCount = pubLogsSnap.docs.filter(
+      (d) => String(d.data()?.status || "").toLowerCase() === "published"
+    ).length;
+
+    return res.json({
+      success: true,
+      timestamp: Date.now(),
+      wallet: {
+        balanceUsd: roundMoney(user.balanceUsd ?? user.advertiserBalance ?? 0),
+        pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
+        availableEarningsUsd: roundMoney(
+          user.availableEarningsUsd ?? user.publisherBalance ?? 0
+        ),
+        totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
+        totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
+        referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
+        trc20WalletAddress: user.trc20WalletAddress || ""
+      },
+      advertiserStats: {
+        totalCampaigns: campaigns.length,
+        activeCampaigns: activeCampaignsCount,
+        totalViews: totalAdvertiserViews,
+        totalBudgetUsd: totalCampaignBudgetUsd,
+        totalSpentUsd: totalCampaignSpentUsd,
+        remainingBudgetUsd: remainingCampaignBudgetUsd,
+        publishedPostsCount: advLogsSnap.size
+      },
+      publisherStats: {
+        totalChannels: channels.length,
+        approvedChannels: approvedChannelsCount,
+        totalSubscribers,
+        totalViewsDelivered: totalPublisherViews,
+        totalEarnedUsd: totalChannelEarningsUsd,
+        pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
+        availableEarningsUsd: roundMoney(
+          user.availableEarningsUsd ?? user.publisherBalance ?? 0
+        ),
+        referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
+        activePublishedPosts: activePublishedPostsCount
+      }
+    });
+  })
+);
 
 app.get(
   "/api/wallet/overview",
@@ -2713,6 +2932,7 @@ app.get(
         channelId: l.data().channelId,
         countedViews: l.data().countedViews ?? l.data().trackedViews ?? 0,
         settledAmount: l.data().settledAmount ?? 0,
+        status: l.data().status || "published",
         publishedAt: l.data().publishedAt
       }));
 
@@ -2896,6 +3116,11 @@ app.patch(
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة" });
     }
 
+    if (nextStatus === "paused") {
+      await syncViewsAndSettle();
+      await removeCampaignPostsFromChannels(campaignId, "paused");
+    }
+
     await campaignRef.update({
       status: nextStatus,
       updatedAt: Date.now()
@@ -2986,6 +3211,22 @@ app.post(
     if (!campaignId) {
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
     }
+
+    const preCheckRef = collections.campaigns.doc(campaignId);
+    const preCheckSnap = await preCheckRef.get();
+    if (!preCheckSnap.exists) {
+      return res.status(404).json({ error: "الحملة غير موجودة" });
+    }
+    const preCheckData = preCheckSnap.data() || {};
+    if (!req.isAdmin && preCheckData.advertiserId !== req.uid) {
+      return res.status(403).json({ error: "غير مصرح لك بتسوية هذه الحملة" });
+    }
+    if (preCheckData.settled) {
+      return res.status(400).json({ error: "تمت تسوية هذه الحملة مسبقاً" });
+    }
+
+    await syncViewsAndSettle();
+    await removeCampaignPostsFromChannels(campaignId, "ended");
 
     const nowIso = new Date().toISOString();
     const refundTxId = generateId("tx");
