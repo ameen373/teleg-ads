@@ -102,10 +102,17 @@ function getChannelSubscribersCount(ch) {
 }
 
 function getValidChannelPhotoUrl(ch) {
-  const rawUrl = ch?.photoUrl || ch?.photo_url || ch?.avatar || ch?.image || "";
+  const rawUrl =
+    ch?.photoUrl ||
+    ch?.photo_url ||
+    ch?.avatar ||
+    ch?.avatarUrl ||
+    ch?.image ||
+    ch?.photo ||
+    "";
   const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
   if (!trimmed) return "";
-  if (/^(https?:\/\/|data:image\/)/i.test(trimmed)) {
+  if (/^(https?:\/\/|data:image\/|\/)/i.test(trimmed)) {
     return trimmed;
   }
   return "";
@@ -126,7 +133,11 @@ function renderChannelAvatarHtml(ch, titleText) {
   const photoUrl = getValidChannelPhotoUrl(ch);
 
   if (!photoUrl) {
-    return `<div class="channel-avatar channel-avatar-fallback" aria-label="${safeTitle}">${initial}</div>`;
+    return `
+      <div class="channel-avatar-wrap">
+        <div class="channel-avatar channel-avatar-fallback" aria-label="${safeTitle}">${initial}</div>
+      </div>
+    `;
   }
 
   const safeSrc = escapeHtml(photoUrl);
@@ -309,10 +320,20 @@ function renderMyChannelsListElement(container, channels) {
       const title = escapeHtml(displayTitle);
       const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
       const subscribers = getChannelSubscribersCount(ch);
-      const hasCpm = ch?.cpmPrice !== undefined && ch?.cpmPrice !== null && ch?.cpmPrice !== "" && Number.isFinite(Number(ch?.cpmPrice));
+      const hasCpm =
+        ch?.cpmPrice !== undefined &&
+        ch?.cpmPrice !== null &&
+        ch?.cpmPrice !== "" &&
+        Number.isFinite(Number(ch?.cpmPrice));
       const cpmPrice = hasCpm ? Number(ch.cpmPrice) : null;
-      const cpmBadgeText = cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))} / 1K` : escapeHtml(safeTranslate("cpmNotSet", "غير محدد"));
-      const cpmText = cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))}` : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
+      const cpmBadgeText =
+        cpmPrice !== null
+          ? `$${escapeHtml(String(cpmPrice))} / 1K`
+          : escapeHtml(safeTranslate("cpmNotSet", "غير محدد"));
+      const cpmText =
+        cpmPrice !== null
+          ? `$${escapeHtml(String(cpmPrice))}`
+          : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
       const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "غير محدد"));
       const category = escapeHtml(getCategoryLabel(ch?.category));
       const views = Number.isFinite(Number(ch?.totalViewsDelivered))
@@ -332,14 +353,14 @@ function renderMyChannelsListElement(container, channels) {
       return `
         <div class="item-card" data-channel-id="${safeId}">
           <div class="item-top">
-            <div class="item-header" style="margin-bottom:0;">
+            <div class="item-header" style="margin-bottom:0;min-width:0;flex:1;">
               ${avatarHtml}
-              <div>
-                <strong>${title}</strong>
+              <div style="min-width:0;">
+                <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</strong>
                 <div><span class="status-pill ${badge.cls}">${escapeHtml(badge.label)}</span></div>
               </div>
             </div>
-            <div style="display:flex;align-items:center;gap:6px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
               <span class="pill">${cpmBadgeText}</span>
               ${publishHereBtnHtml}
               <button type="button" class="btn btn-ghost btn-sm btn-toggle-channel-details" data-id="${safeId}">
@@ -616,14 +637,14 @@ export function initChannelsModule(apiServiceOrCtx) {
 
     detectedChannelCardEl.innerHTML = `
       <div class="item-top">
-        <div class="item-header" style="margin-bottom:0;">
+        <div class="item-header" style="margin-bottom:0;min-width:0;flex:1;">
           ${avatarHtml}
-          <div>
-            <strong>${title}</strong>
+          <div style="min-width:0;">
+            <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</strong>
             ${username ? `<div class="hint-text">${username}</div>` : ""}
           </div>
         </div>
-        <span class="pill">${isAdmin ? "البوت مسؤول ✓" : "بانتظار الإشراف"}</span>
+        <span class="pill" style="flex-shrink:0;">${isAdmin ? "البوت مسؤول ✓" : "بانتظار الإشراف"}</span>
       </div>
       <p class="hint-text" style="margin-top:6px;">المشتركون: ${subs}</p>
     `;
