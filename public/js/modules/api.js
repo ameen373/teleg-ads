@@ -200,6 +200,14 @@ export class ApiService {
     });
   }
 
+  fetchLiveStats(userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId });
+    return this.request(`/stats/live${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
+    });
+  }
+
   toggleFavoriteChannel(userId, channelId) {
     const resolvedUserId = this.resolveUserId(userId);
     return this.request("/user/favorites", {
@@ -529,6 +537,7 @@ function getSharedApiClient(userId = "") {
 export const api = {
   getMeta: () => getSharedApiClient().getMeta(),
   initUser: (telegramUser, startParam) => getSharedApiClient().initUser(telegramUser, startParam),
+  fetchLiveStats: (userId = "") => getSharedApiClient(userId).fetchLiveStats(userId),
   getMyChannels: (ownerId) => getSharedApiClient(ownerId).getMyChannels(ownerId),
   checkChannelDiscovery: (userId, channelHint) =>
     getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint),
@@ -582,6 +591,10 @@ export function syncUser(payload) {
 
 export function initUser(userId, extra = {}) {
   return getSharedApiClient(userId).initUser(userId, extra);
+}
+
+export function fetchLiveStats(userId = "") {
+  return getSharedApiClient(userId).fetchLiveStats(userId);
 }
 
 export function fetchNotifications(telegramId) {
