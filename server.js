@@ -1469,10 +1469,16 @@ async function triggerPassiveMonitoringIfDue({ includeChannelPermissions = false
 
 app.get(
   "/api/telegram/file",
-  telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const rawPath = String(req.query.path || "").trim();
-    if (!BOT_TOKEN || !rawPath || rawPath.includes("..") || rawPath.startsWith("http")) {
+    if (
+      !BOT_TOKEN ||
+      !rawPath ||
+      rawPath.includes("..") ||
+      rawPath.includes("\\") ||
+      rawPath.startsWith("http") ||
+      rawPath.startsWith("/")
+    ) {
       return res.status(400).json({ error: "Invalid file path" });
     }
     const tgFileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${rawPath}`;
