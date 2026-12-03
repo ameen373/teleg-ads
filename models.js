@@ -48,7 +48,7 @@ export const bucket = process.env.FIREBASE_STORAGE_BUCKET
 
 export const FieldValue = admin.firestore.FieldValue;
 
-// أسماء مجموعات قاعدة البيانات الموحدة
+// أسماء مجموعات قاعدة البيانات الموحدة لمنصة TG Ads
 export const Collections = {
   USERS: "users",
   CHANNELS: "channels",
@@ -80,7 +80,7 @@ const cleanBotUsername = (process.env.BOT_USERNAME || "adTelega_bot")
   .trim()
   .replace(/^@/, "");
 
-// الثوابت والقواعد المعتمدة في النظام والمحفظة
+// الثوابت والقواعد المعتمدة في منصة TG Ads والمحفظة
 export const CONFIG = {
   BOT_USERNAME: cleanBotUsername,
   BOT_LINK: `https://t.me/${cleanBotUsername}`,
@@ -180,7 +180,7 @@ export const CAMPAIGN_STATUS = {
   ENDED: "ended"
 };
 
-// اللغات الـ 19 المعتمدة
+// اللغات الـ 19 المعتمدة في TG Ads
 export const SUPPORTED_LANGUAGES = [
   { code: "en", name: "English", label: "🇬🇧 English" },
   { code: "zh", name: "Chinese", label: "🇨🇳 Chinese" },
@@ -203,7 +203,7 @@ export const SUPPORTED_LANGUAGES = [
   { code: "tr", name: "Turkish", label: "🇹🇷 Turkish" }
 ];
 
-// التصنيفات الـ 13 المعتمدة
+// التصنيفات الـ 13 المعتمدة في TG Ads
 export const CHANNEL_CATEGORIES = [
   { id: "entertainment", name: "الترفيه", ar: "🎬 الترفيه", en: "🎬 Entertainment" },
   { id: "news", name: "الأخبار ووسائل الإعلام", ar: "📰 الأخبار ووسائل الإعلام", en: "📰 News & Media" },
@@ -242,7 +242,7 @@ function resolveChannelCategory(rawCategory) {
   return matched ? matched.id : normalized;
 }
 
-// بناء رابط الإضافة المباشر للبوت كمشرف في القناة
+// بناء رابط الإضافة المباشر للبوت كمشرف في القناة لمنصة TG Ads
 export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, startParam = "") {
   const cleanBot = String(botUsername || CONFIG.BOT_USERNAME)
     .replace(/^@/, "")
@@ -274,7 +274,7 @@ export function isValidTxid(txid) {
   );
 }
 
-// نموذج بيانات المستخدم الموحّد (مرتبط بـ telegram_user_id ومفصول الصلاحيات)
+// نموذج بيانات المستخدم الموحّد في TG Ads (مرتبط بـ telegram_user_id ومفصول الصلاحيات)
 export function createUserRecord(uid, data = {}) {
   const nowIso = new Date().toISOString();
   const safeUid = String(data.telegram_user_id ?? data.telegramId ?? uid ?? "").trim();
@@ -349,7 +349,7 @@ export function createUserSchema(telegramUser, referrerId = null) {
   });
 }
 
-// نموذج سجل القناة المكتشفة مؤقتاً عبر my_chat_member قبل التأكيد النهائي
+// نموذج سجل القناة المكتشفة مؤقتاً عبر my_chat_member قبل التأكيد النهائي (يحافظ على photoUrl)
 export function createDetectedChannelRecord(input = {}) {
   const now = Date.now();
   const subscribers = Number(input.subscribers ?? input.memberCount ?? 0);
@@ -359,13 +359,14 @@ export function createDetectedChannelRecord(input = {}) {
     input.discoveredByUserId ?? input.ownerId ?? input.ownerTelegramId ?? input.actorUserId ?? ""
   ).trim();
   const hasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
+  const preservedPhotoUrl = String(input.photoUrl ?? input.photo ?? "").trim();
 
   return {
     id: input.id || (chatId ? `${ownerId || "anon"}_${chatId}` : ""),
     chatId,
     username: cleanUsername,
     title: String(input.title || cleanUsername || chatId || ""),
-    photoUrl: String(input.photoUrl || ""),
+    photoUrl: preservedPhotoUrl,
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     ownerId,
     ownerTelegramId: ownerId,
@@ -380,7 +381,7 @@ export function createDetectedChannelRecord(input = {}) {
   };
 }
 
-// نموذج بيانات القناة (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة والخطوات الثلاث)
+// نموذج بيانات القناة في TG Ads (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة والخطوات الثلاث ويحفظ photoUrl)
 export function createChannelSchema(input = {}) {
   const subscribers = Number(input.subscribers ?? 0);
   const rawCpm = Number(input.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
@@ -397,6 +398,7 @@ export function createChannelSchema(input = {}) {
   const ownerId = String(input.ownerId ?? input.ownerTelegramId ?? "").trim();
   const matchedLanguage = resolveChannelLanguage(input.language);
   const matchedCategory = resolveChannelCategory(input.category);
+  const preservedPhotoUrl = String(input.photoUrl ?? input.photo ?? "").trim();
 
   const botHasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
   const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
@@ -408,7 +410,7 @@ export function createChannelSchema(input = {}) {
     chatId: String(input.chatId ?? "").trim(),
     username: String(input.username || "").replace(/^@/, "").trim(),
     title: String(input.title || "").trim(),
-    photoUrl: String(input.photoUrl || ""),
+    photoUrl: preservedPhotoUrl,
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     ownerId,
     ownerTelegramId: ownerId,
@@ -746,11 +748,12 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
   }
 }
 
-// تسجيل الأحداث الأمنية والإدارية في Firestore
+// تسجيل الأحداث الأمنية والإدارية في Firestore لمنصة TG Ads
 export async function logSecurityEvent(eventType, details = {}) {
   try {
     const actorId = details?.userId ?? details?.adminId ?? details?.telegram_user_id ?? null;
     await db.collection(Collections.AUDIT_LOGS).add({
+      platform: "TG Ads",
       eventType: String(eventType || "UNKNOWN_EVENT"),
       actorTelegramId: actorId ? String(actorId).trim() : null,
       ip: details?.ip ? String(details.ip) : null,
