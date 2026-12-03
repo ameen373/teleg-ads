@@ -10,6 +10,7 @@ import {
 } from "/js/modules/ui.js";
 import {
   requestApi,
+  fetchLiveStats,
   fetchWalletOverview,
   getDepositHistory,
   getWithdrawalHistory,
@@ -32,10 +33,14 @@ const POSITIVE_TX_TYPES = new Set([
   "campaign_refund"
 ]);
 
+const LIVE_STATS_POLL_INTERVAL_MS = 15 * 1000;
+
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
 let latestInvitePayload = null;
 let latestAdvertiserBalance = 0;
+let liveStatsIntervalId = null;
+let liveStatsVisibilityBound = false;
 
 // حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
 let activeHistoryTab = null; // null | "deposits" | "withdrawals"
@@ -161,14 +166,14 @@ export function buildUnifiedReferralLink(userId, getBotUsername) {
 function buildReferralShareMessage(referralLink) {
   const headline = safeTranslate(
     "referralShareHeadline",
-    "🌟 انضم إلى شبكة Telega Ads وحقق نجاحك الإعلاني!"
+    "🌟 انضم إلى شبكة TG Ads وحقق نجاحك الإعلاني!"
   );
   const subline = safeTranslate(
     "referralShareSubline",
     "🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة."
   );
 
-  const brandWord = "Telega Ads";
+  const brandWord = "TG Ads";
   const formattedHeadline = headline.includes(brandWord)
     ? headline.replace(brandWord, `<a href="${escapeHtml(referralLink)}">${brandWord}</a>`)
     : `${escapeHtml(headline)} <a href="${escapeHtml(referralLink)}">${brandWord}</a>`;
@@ -620,6 +625,66 @@ function renderBalances(wallet) {
   }
 }
 
+export async function syncLiveWalletStats(userId = "") {
+  try {
+    const targetUserId = userId || activeUserId || "";
+    if (!targetUserId) return null;
+    activeUserId = targetUserId;
+
+    const stats = await fetchLiveStats(targetUserId);
+    if (!stats) return null;
+
+    if (stats.wallet) {
+      renderBalances(stats.wallet);
+    }
+
+    try {
+      window.dispatchEvent(
+        new CustomEvent("tgads:live-stats-updated", {
+          detail: stats
+        })
+      );
+    } catch {
+      // تجاهل أخطاء الحدث
+    }
+
+    return stats;
+  } catch {
+    return null;
+  }
+}
+
+function startLiveStatsPolling(userId = "") {
+  const targetUserId = userId || activeUserId || "";
+  if (targetUserId) {
+    activeUserId = targetUserId;
+  }
+
+  if (!liveStatsVisibilityBound && typeof document !== "undefined") {
+    liveStatsVisibilityBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && activeUserId) {
+        syncLiveWalletStats(activeUserId).catch(() => {});
+      }
+    });
+  }
+
+  if (liveStatsIntervalId) {
+    clearInterval(liveStatsIntervalId);
+    liveStatsIntervalId = null;
+  }
+
+  liveStatsIntervalId = setInterval(() => {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+    const uid = activeUserId || targetUserId;
+    if (uid) {
+      syncLiveWalletStats(uid).catch(() => {});
+    }
+  }, LIVE_STATS_POLL_INTERVAL_MS);
+}
+
 function renderTransactionsList(transactions) {
   const txListEl = document.getElementById("transactions-list");
   if (!txListEl) return;
@@ -780,6 +845,8 @@ export async function refreshWallet(userId, referredBy = "") {
       hideWalletHistoryPanels();
     }
 
+    startLiveStatsPolling(userId);
+
     return data;
   } catch (err) {
     notify(err?.message || "تعذر تحديث بيانات المحفظة", "error");
@@ -932,6 +999,11 @@ export function initWalletModule(ctx) {
     () => activeBotUsername
   );
 
+  if (activeUserId || uid) {
+    startLiveStatsPolling(activeUserId || uid);
+    syncLiveWalletStats(activeUserId || uid).catch(() => {});
+  }
+
   const walletNavBtn = document.querySelector('[data-target="section-wallet"]');
   if (walletNavBtn && !walletNavBtn.dataset.walletRefreshBound) {
     walletNavBtn.dataset.walletRefreshBound = "true";
@@ -951,6 +1023,8 @@ export function initWalletModule(ctx) {
     openPanel: openWalletActionPanel,
     openHistory: toggleWalletHistory,
     hideHistory: hideWalletHistoryPanels,
+    syncLiveStats: () =>
+      activeUserId || uid ? syncLiveWalletStats(activeUserId || uid) : Promise.resolve(null),
     renderWallet: () =>
       activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)
   };
@@ -972,6 +1046,7 @@ export async function initWalletAndReferralModule(userInternalId, botUsername, r
   }
 
   try {
+    startLiveStatsPolling(userInternalId);
     await fetchLatestInviteFromServer(userInternalId);
     return await doRefresh();
   } catch {
