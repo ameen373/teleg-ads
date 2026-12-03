@@ -43,7 +43,7 @@ function buildQueryString(paramsObj = {}) {
   return qs ? `?${qs}` : "";
 }
 
-async function executeHttpRequest(url, options = {}, fallbackPrefix = "Request failed") {
+async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Request failed") {
   try {
     const isFormData = options.body instanceof FormData;
     const headers = {
@@ -87,7 +87,7 @@ export async function requestApi(path, options = {}) {
     }
   };
 
-  return executeHttpRequest(`/api${normalizedPath}`, mergedOptions, "Request failed");
+  return executeHttpRequest(`/api${normalizedPath}`, mergedOptions, "TG Ads Request failed");
 }
 
 export class ApiService {
@@ -149,10 +149,10 @@ export class ApiService {
         }
       };
 
-      return await executeHttpRequest(fullUrl, mergedOptions, "HTTP");
+      return await executeHttpRequest(fullUrl, mergedOptions, "TG Ads HTTP");
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error || "Request failed");
-      console.error(`[API Error ${normalizedEndpoint}]:`, message);
+      const message = error instanceof Error ? error.message : String(error || "TG Ads Request failed");
+      console.error(`[TG Ads API Error ${normalizedEndpoint}]:`, message);
       throw error instanceof Error ? error : new Error(message);
     }
   }
@@ -238,7 +238,7 @@ export class ApiService {
     });
   }
 
-  // ==================== Channels (3-Step Discovery & Onboarding) ====================
+  // ==================== Channels (3-Step Discovery & Onboarding in TG Ads) ====================
 
   getChannels() {
     return this.request("/channels");
@@ -439,7 +439,7 @@ export class ApiService {
     });
   }
 
-  // ==================== Admin ====================
+  // ==================== TG Ads Admin ====================
 
   getAdminStats() {
     return this.request("/admin/stats");
