@@ -1180,11 +1180,54 @@ async function dispatchCampaign(campaignDoc) {
   }
 }
 
+async function fetchForwardedMessageViews(channelChatId, messageId, candidateCheckChats = [], logId = "") {
+  const uniqueChats = Array.from(
+    new Set((candidateCheckChats || []).map((c) => sanitizeEnvId(c)).filter(Boolean))
+  );
+
+  if (uniqueChats.length === 0) {
+    console.info(
+      `[syncViewsAndSettle views fallback] (log=${logId}, from=${channelChatId}, msg=${messageId}): no target chat available for forwardMessage probe; preserving previously recorded views.`
+    );
+    return null;
+  }
+
+  for (const checkChatId of uniqueChats) {
+    try {
+      const forwarded = await telegramApi("forwardMessage", {
+        chat_id: checkChatId,
+        from_chat_id: channelChatId,
+        message_id: messageId,
+        disable_notification: true
+      });
+
+      if (forwarded?.message_id) {
+        await telegramApi("deleteMessage", {
+          chat_id: checkChatId,
+          message_id: forwarded.message_id
+        }).catch(() => {});
+      }
+
+      if (typeof forwarded?.views === "number" && Number.isFinite(forwarded.views)) {
+        return Math.max(0, Number(forwarded.views));
+      }
+    } catch (err) {
+      console.warn(
+        `[syncViewsAndSettle forwardMessage fallback] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}):`,
+        err?.message || err
+      );
+    }
+  }
+
+  return null;
+}
+
 async function syncViewsAndSettle() {
   if (!BOT_TOKEN) return { syncedLogs: 0 };
 
   const logsSnap = await collections.postLogs.get();
   let syncedLogs = 0;
+  const exhaustedCampaignIds = new Set();
 
   for (const logDoc of logsSnap.docs) {
     const log = logDoc.data();
@@ -1209,47 +1252,38 @@ async function syncViewsAndSettle() {
     const previousRecordedViews = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
     let currentViews = previousRecordedViews;
 
-    const candidateCheckChats = Array.from(
-      new Set(
-        [
-          VIEWS_CHECK_CHAT_ID,
-          OWNER_ID,
-          channel.ownerId,
-          channel.ownerTelegramId,
-          campaign.advertiserId
-        ].filter(Boolean)
-      )
+    const candidateCheckChats = [
+      VIEWS_CHECK_CHAT_ID,
+      OWNER_ID,
+      channel.ownerId,
+      channel.ownerTelegramId,
+      campaign.advertiserId
+    ];
+
+    const forwardedViews = await fetchForwardedMessageViews(
+      channel.chatId,
+      log.messageId,
+      candidateCheckChats,
+      logDoc.id
     );
 
-    for (const checkChatId of candidateCheckChats) {
-      try {
-        const forwarded = await telegramApi("forwardMessage", {
-          chat_id: checkChatId,
-          from_chat_id: channel.chatId,
-          message_id: log.messageId,
-          disable_notification: true
-        });
-        if (forwarded?.message_id) {
-          await telegramApi("deleteMessage", {
-            chat_id: checkChatId,
-            message_id: forwarded.message_id
-          }).catch(() => {});
-        }
-        if (typeof forwarded?.views === "number") {
-          const cumulativeViews = previousRunViews + forwarded.views;
-          currentViews = Math.max(previousRecordedViews, cumulativeViews, currentViews);
-          break;
-        }
-      } catch (err) {
-        console.warn(
-          `[syncViewsAndSettle forwardMessage warning] (log=${logDoc.id}, chat=${checkChatId}, from=${channel.chatId}, msg=${log.messageId}):`,
-          err?.message || err
-        );
-      }
+    if (typeof forwardedViews === "number") {
+      const cumulativeViews = previousRunViews + forwardedViews;
+      currentViews = Math.max(previousRecordedViews, cumulativeViews, currentViews);
     }
 
     const newViews = Math.max(0, currentViews - previousRecordedViews);
     if (newViews <= 0) continue;
+
+    const publisherId = String(
+      channel.ownerId || channel.ownerTelegramId || ""
+    ).trim();
+    if (publisherId) {
+      await ensureUserDoc(publisherId, {
+        telegram_user_id: publisherId,
+        telegramId: publisherId
+      });
+    }
 
     const now = new Date();
     const nowIso = now.toISOString();
@@ -1294,11 +1328,11 @@ async function syncViewsAndSettle() {
           ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
           : Math.max(0, Number(rawCharge.toFixed(8)));
 
-      const publisherId = String(
+      const txPublisherId = String(
         freshChannel.data()?.ownerId || freshChannel.data()?.ownerTelegramId || ""
-      );
-      const publisherRef = collections.users.doc(publisherId);
-      const publisherSnap = publisherId ? await tx.get(publisherRef) : { exists: false };
+      ).trim();
+      const publisherRef = txPublisherId ? collections.users.doc(txPublisherId) : null;
+      const publisherSnap = publisherRef ? await tx.get(publisherRef) : { exists: false };
 
       let referralCommission = 0;
       let referrerId = null;
@@ -1308,7 +1342,7 @@ async function syncViewsAndSettle() {
       if (chargeableCost > 0 && publisherSnap.exists) {
         const pubData = publisherSnap.data() || {};
         const refCandidate = pubData.referredBy || pubData.referredByPublisherId;
-        if (refCandidate && String(refCandidate) !== publisherId) {
+        if (refCandidate && String(refCandidate) !== txPublisherId) {
           referrerId = String(refCandidate);
           referrerRef = collections.users.doc(referrerId);
           referrerSnap = await tx.get(referrerRef);
@@ -1365,7 +1399,7 @@ async function syncViewsAndSettle() {
         updatedAt: Date.now()
       });
 
-      if (chargeableCost > 0 && publisherSnap.exists && netPublisherEarnings > 0) {
+      if (chargeableCost > 0 && publisherRef && publisherSnap.exists && netPublisherEarnings > 0) {
         const pubData = publisherSnap.data() || {};
         const nextPending = roundMoney((pubData.pendingEarningsUsd || 0) + netPublisherEarnings);
         const nextTotalEarned = roundMoney((pubData.totalEarnedUsd || 0) + netPublisherEarnings);
@@ -1381,7 +1415,7 @@ async function syncViewsAndSettle() {
           collections.earningHolds.doc(holdId),
           createEarningHoldRecord({
             id: holdId,
-            userId: publisherId,
+            userId: txPublisherId,
             sourceType: "ad_payout",
             sourceId: logDoc.id,
             grossAmountUsd: chargeableCost,
@@ -1398,8 +1432,8 @@ async function syncViewsAndSettle() {
           collections.transactions.doc(pubTxId),
           createTransactionRecord({
             id: pubTxId,
-            userId: publisherId,
-            userTelegramId: publisherId,
+            userId: txPublisherId,
+            userTelegramId: txPublisherId,
             walletType: "publisher",
             type: TRANSACTION_TYPES.EARNING,
             status: TRANSACTION_STATUS.COMPLETED,
@@ -1460,9 +1494,9 @@ async function syncViewsAndSettle() {
             amountUsd: referralCommission,
             feeUsd: 0,
             netAmountUsd: referralCommission,
-            fromUserId: publisherId,
+            fromUserId: txPublisherId,
             campaignId: log.campaignId,
-            notes: `عمولة إحالة 10% من أرباح الناشر ${publisherId}`,
+            notes: `عمولة إحالة 10% من أرباح الناشر ${txPublisherId}`,
             createdAt: nowIso,
             updatedAt: nowIso
           })
@@ -1472,8 +1506,14 @@ async function syncViewsAndSettle() {
       syncedLogs += 1;
     });
 
-    if (budgetExhausted) {
-      await removeCampaignPostsFromChannels(log.campaignId, "paused");
+    if (budgetExhausted && log.campaignId) {
+      exhaustedCampaignIds.add(String(log.campaignId).trim());
+    }
+  }
+
+  for (const exhaustedCampaignId of exhaustedCampaignIds) {
+    if (exhaustedCampaignId) {
+      await removeCampaignPostsFromChannels(exhaustedCampaignId, "paused");
     }
   }
 
@@ -3179,6 +3219,7 @@ app.post(
     }
 
     const nowIso = new Date().toISOString();
+    const txId = generateId("tx");
     try {
       if (addBudget > 0) {
         await db.runTransaction(async (tx) => {
@@ -3192,12 +3233,31 @@ app.post(
             throw new Error("رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
           }
           const nextBal = roundMoney(currentBal - addBudget);
+          const campaignTitle = campaign.title || campaignId;
+
+          const spendTx = createTransactionRecord({
+            id: txId,
+            userId: req.uid,
+            userTelegramId: req.uid,
+            walletType: "advertiser",
+            type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
+            status: TRANSACTION_STATUS.COMPLETED,
+            amountUsd: addBudget,
+            feeUsd: 0,
+            netAmountUsd: addBudget,
+            campaignId,
+            notes: `إضافة ميزانية للحملة الإعلانية عند الاستئناف: ${campaignTitle}`,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+
           tx.update(userRef, {
             balanceUsd: nextBal,
             advertiserBalance: nextBal,
             totalSpentUsd: roundMoney((userData.totalSpentUsd || 0) + addBudget),
             updatedAt: nowIso
           });
+          tx.set(collections.transactions.doc(txId), spendTx);
           tx.update(campaignRef, {
             budgetUsd: roundMoney(Number(campaign.budgetUsd || 0) + addBudget),
             totalBudget: roundMoney(Number(campaign.totalBudget || 0) + addBudget),
