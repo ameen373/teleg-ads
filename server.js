@@ -314,6 +314,66 @@ function resolveDefaultFileName(kind, fileName = "", mimeType = "") {
   return `upload_${Date.now()}.${ext}`;
 }
 
+function extractTelegramFilePathFromUrl(mediaUrl) {
+  const raw = String(mediaUrl || "").trim();
+  if (!raw.startsWith("/api/telegram/file")) return null;
+  try {
+    const parsed = new URL(raw, "http://localhost");
+    const filePath = String(parsed.searchParams.get("path") || "").trim();
+    if (
+      !filePath ||
+      filePath.includes("..") ||
+      filePath.includes("\\") ||
+      filePath.startsWith("http") ||
+      filePath.startsWith("/")
+    ) {
+      return null;
+    }
+    return filePath;
+  } catch {
+    return null;
+  }
+}
+
+async function buildTelegramMediaInput(mediaUrl, mediaType = "photo") {
+  const safeUrl = String(mediaUrl || "").trim();
+  const kind = mediaType === "video" ? "video" : "photo";
+  const tgFilePath = extractTelegramFilePathFromUrl(safeUrl);
+
+  if (tgFilePath) {
+    if (!BOT_TOKEN) {
+      throw new Error("BOT_TOKEN is not configured");
+    }
+    const tgFileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${tgFilePath}`;
+    const tgRes = await fetch(tgFileUrl);
+    if (!tgRes.ok) {
+      throw new Error(`Failed to fetch media file from Telegram (${tgRes.status})`);
+    }
+    const ext = path.extname(tgFilePath).toLowerCase();
+    const headerMime = tgRes.headers.get("content-type");
+    const contentType =
+      headerMime && headerMime !== "application/octet-stream"
+        ? headerMime
+        : mimeTypesByExt[ext] || (kind === "video" ? "video/mp4" : "image/jpeg");
+    const arrayBuffer = await tgRes.arrayBuffer();
+    const fileName = resolveDefaultFileName(kind, path.basename(tgFilePath), contentType);
+    const blob = new Blob([Buffer.from(arrayBuffer)], { type: contentType });
+    return {
+      isBlob: true,
+      blob,
+      fileName,
+      value: blob
+    };
+  }
+
+  return {
+    isBlob: false,
+    blob: null,
+    fileName: resolveDefaultFileName(kind, path.basename(safeUrl)),
+    value: safeUrl
+  };
+}
+
 async function saveBufferToStorage(buffer, filePath, contentType) {
   if (!BOT_TOKEN) {
     throw new Error("BOT_TOKEN غير مضبوط لرفع الملفات عبر تيليجرام");
@@ -1061,15 +1121,36 @@ export async function handleBotMyChatMemberUpdate(update) {
 
 // ==================== منطق نشر الحملات وجلب المشاهدات والخصم الذري ====================
 
-async function removeCampaignPostsFromChannels(campaignId, mode = "paused") {
+async function syncCampaignPublishedStats(campaignId) {
   const safeCampaignId = String(campaignId || "").trim();
-  if (!safeCampaignId) return { removedCount: 0 };
+  if (!safeCampaignId) return 0;
+
+  const logsSnap = await collections.postLogs
+    .where("campaignId", "==", safeCampaignId)
+    .get();
+
+  const publishedCount = logsSnap.docs.filter(
+    (d) => String(d.data()?.status || "").toLowerCase() === "published"
+  ).length;
+
+  await collections.campaigns.doc(safeCampaignId).update({
+    "stats.channelsPublished": publishedCount
+  });
+
+  return publishedCount;
+}
+
+async function removeCampaignPostsFromChannels(campaignId, mode = "paused", deleteLogs = false) {
+  const safeCampaignId = String(campaignId || "").trim();
+  if (!safeCampaignId) return { removedCount: 0, deletedLogsCount: 0 };
 
   const logsSnap = await collections.postLogs
     .where("campaignId", "==", safeCampaignId)
     .get();
 
   let removedCount = 0;
+  let deletedLogsCount = 0;
+
   for (const logDoc of logsSnap.docs) {
     const log = logDoc.data() || {};
     const chatId = log.chatId;
@@ -1089,26 +1170,31 @@ async function removeCampaignPostsFromChannels(campaignId, mode = "paused") {
       }
     }
 
-    const accumulatedViews = Number(
-      log.countedViews ?? log.trackedViews ?? log.previousRunViews ?? 0
-    );
-
-    await logDoc.ref.update({
-      previousRunViews: accumulatedViews,
-      countedViews: accumulatedViews,
-      trackedViews: accumulatedViews,
-      messageId: null,
-      status: mode,
-      removedAt: Date.now(),
-      updatedAt: Date.now()
-    });
-
     if (messageId) {
       removedCount += 1;
     }
+
+    if (deleteLogs) {
+      await logDoc.ref.delete();
+      deletedLogsCount += 1;
+    } else {
+      const accumulatedViews = Number(
+        log.countedViews ?? log.trackedViews ?? log.previousRunViews ?? 0
+      );
+
+      await logDoc.ref.update({
+        previousRunViews: accumulatedViews,
+        countedViews: accumulatedViews,
+        trackedViews: accumulatedViews,
+        messageId: null,
+        status: mode,
+        removedAt: Date.now(),
+        updatedAt: Date.now()
+      });
+    }
   }
 
-  return { removedCount };
+  return { removedCount, deletedLogsCount };
 }
 
 async function publishCampaignToChannel(campaignDoc, channelDoc) {
@@ -1197,21 +1283,47 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
 
   let sentMessage;
   if (campaign.mediaType === "photo" && campaign.mediaUrl) {
-    sentMessage = await telegramApi("sendPhoto", {
-      chat_id: channel.chatId,
-      photo: campaign.mediaUrl,
-      caption: formattedText,
-      parse_mode: "HTML",
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
-    });
+    const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "photo");
+    if (mediaInput.isBlob) {
+      const formData = new FormData();
+      formData.append("chat_id", String(channel.chatId));
+      formData.append("photo", mediaInput.blob, mediaInput.fileName);
+      formData.append("caption", formattedText);
+      formData.append("parse_mode", "HTML");
+      if (replyMarkup) {
+        formData.append("reply_markup", JSON.stringify(replyMarkup));
+      }
+      sentMessage = await telegramApi("sendPhoto", formData);
+    } else {
+      sentMessage = await telegramApi("sendPhoto", {
+        chat_id: channel.chatId,
+        photo: mediaInput.value,
+        caption: formattedText,
+        parse_mode: "HTML",
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+      });
+    }
   } else if (campaign.mediaType === "video" && campaign.mediaUrl) {
-    sentMessage = await telegramApi("sendVideo", {
-      chat_id: channel.chatId,
-      video: campaign.mediaUrl,
-      caption: formattedText,
-      parse_mode: "HTML",
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
-    });
+    const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "video");
+    if (mediaInput.isBlob) {
+      const formData = new FormData();
+      formData.append("chat_id", String(channel.chatId));
+      formData.append("video", mediaInput.blob, mediaInput.fileName);
+      formData.append("caption", formattedText);
+      formData.append("parse_mode", "HTML");
+      if (replyMarkup) {
+        formData.append("reply_markup", JSON.stringify(replyMarkup));
+      }
+      sentMessage = await telegramApi("sendVideo", formData);
+    } else {
+      sentMessage = await telegramApi("sendVideo", {
+        chat_id: channel.chatId,
+        video: mediaInput.value,
+        caption: formattedText,
+        parse_mode: "HTML",
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+      });
+    }
   } else {
     sentMessage = await telegramApi("sendMessage", {
       chat_id: channel.chatId,
@@ -1247,16 +1359,10 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     { merge: true }
   );
 
-  if (!isRepublish) {
-    await campaignDoc.ref.update({
-      "stats.channelsPublished": FieldValue.increment(1),
-      updatedAt: Date.now()
-    });
-  } else {
-    await campaignDoc.ref.update({
-      updatedAt: Date.now()
-    });
-  }
+  await syncCampaignPublishedStats(campaignDoc.id);
+  await campaignDoc.ref.update({
+    updatedAt: Date.now()
+  });
 
   if (publisherId) {
     await sendSystemNotification(
@@ -1268,6 +1374,23 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
   }
 
   return { ok: true, messageId: sentMessage.message_id };
+}
+
+function normalizeChannelIdentifier(rawVal) {
+  return String(rawVal || "")
+    .trim()
+    .replace(/^@/, "")
+    .toLowerCase();
+}
+
+function matchesSpecificChannel(specificIds, chDoc, ch) {
+  if (!Array.isArray(specificIds) || specificIds.length === 0) return false;
+  const candidateIdentifiers = new Set(
+    [chDoc.id, ch?.id, ch?.chatId, ch?.username]
+      .map(normalizeChannelIdentifier)
+      .filter(Boolean)
+  );
+  return specificIds.some((id) => candidateIdentifiers.has(normalizeChannelIdentifier(id)));
 }
 
 async function dispatchCampaign(campaignDoc) {
@@ -1284,18 +1407,18 @@ async function dispatchCampaign(campaignDoc) {
   let eligibleChannelsCount = 0;
   let publishedChannelsCount = 0;
 
+  const specificIds = Array.isArray(t.specificChannelIds)
+    ? t.specificChannelIds
+    : Array.isArray(campaign.selectedChannelIds)
+      ? campaign.selectedChannelIds
+      : [];
+
   for (const chDoc of approvedSnap.docs) {
     const ch = chDoc.data();
     const hasAdmin = Boolean(ch.botHasAdmin ?? ch.botIsAdmin);
     if (!hasAdmin) continue;
 
-    const specificIds = Array.isArray(t.specificChannelIds)
-      ? t.specificChannelIds
-      : Array.isArray(campaign.selectedChannelIds)
-        ? campaign.selectedChannelIds
-        : [];
-
-    const matchesSpecific = specificIds.includes(chDoc.id);
+    const matchesSpecific = matchesSpecificChannel(specificIds, chDoc, ch);
     const matchesOpen =
       Boolean(t.openTargeting || campaign.openTargeting) &&
       budgetUsd > CONFIG.OPEN_TARGETING_MIN_BUDGET;
@@ -3250,9 +3373,25 @@ app.get(
         publishedAt: l.data().publishedAt
       }));
 
+      const actualPublishedCount = postLogs.filter(
+        (l) => String(l.status || "").toLowerCase() === "published"
+      ).length;
+
+      const docData = doc.data() || {};
+      const storedStats = docData.stats || {};
+      if (Number(storedStats.channelsPublished ?? -1) !== actualPublishedCount) {
+        await doc.ref.update({
+          "stats.channelsPublished": actualPublishedCount
+        }).catch(() => {});
+      }
+
       campaigns.push({
         id: doc.id,
-        ...doc.data(),
+        ...docData,
+        stats: {
+          ...storedStats,
+          channelsPublished: actualPublishedCount
+        },
         logs: postLogs,
         postLogs
       });
@@ -3447,6 +3586,8 @@ app.post(
         id: created.id,
         campaign: latestCampaign,
         transaction: created.transaction,
+        eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
+        publishedChannelsCount: dispatchSummary.publishedChannelsCount,
         dispatchSummary
       });
     } catch (err) {
@@ -3460,12 +3601,7 @@ app.patch(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const campaignId = (req.params.id || "").toString().trim();
-    const nextStatus = (req.body?.status || "").toString().trim();
-    const allowedStatuses = new Set(["active", "paused", "draft"]);
-
-    if (!allowedStatuses.has(nextStatus)) {
-      return res.status(400).json({ error: "حالة الحملة غير صالحة" });
-    }
+    const body = req.body || {};
 
     const campaignRef = collections.campaigns.doc(campaignId);
     const snap = await campaignRef.get();
@@ -3473,31 +3609,259 @@ app.patch(
       return res.status(404).json({ error: "الحملة غير موجودة" });
     }
 
-    const campaign = snap.data() || {};
-    if (!req.isAdmin && String(campaign.advertiserId) !== req.uid) {
+    const existingCampaign = snap.data() || {};
+    const ownerId = String(existingCampaign.advertiserId || existingCampaign.advertiserTelegramId || "");
+    if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة" });
     }
 
-    if (nextStatus === "paused") {
+    const allowedStatuses = new Set(["active", "paused", "draft"]);
+    let nextStatus = existingCampaign.status || "draft";
+    if (body.status !== undefined) {
+      const candidateStatus = String(body.status || "").trim();
+      if (!allowedStatuses.has(candidateStatus)) {
+        return res.status(400).json({ error: "حالة الحملة غير صالحة" });
+      }
+      nextStatus = candidateStatus;
+    }
+
+    if (String(nextStatus).toLowerCase() === "paused") {
       await syncViewsAndSettle();
       await removeCampaignPostsFromChannels(campaignId, "paused");
     }
 
-    await campaignRef.update({
-      status: nextStatus,
-      updatedAt: Date.now()
-    });
+    const nowIso = new Date().toISOString();
+    const hasBudgetUpdate = body.budgetUsd !== undefined || body.budget !== undefined;
+    const requestedBudget = hasBudgetUpdate
+      ? roundMoney(body.budgetUsd ?? body.budget)
+      : null;
 
-    const updatedSnap = await campaignRef.get();
-    if (nextStatus === "active") {
-      await dispatchCampaign(updatedSnap);
+    if (hasBudgetUpdate && (!Number.isFinite(requestedBudget) || requestedBudget < 0)) {
+      return res.status(400).json({ error: "قيمة الميزانية غير صالحة" });
     }
 
-    return res.json({
-      success: true,
-      id: campaignId,
-      campaign: updatedSnap.data()
-    });
+    const budgetTxId = generateId("tx");
+
+    try {
+      await db.runTransaction(async (tx) => {
+        const freshSnap = await tx.get(campaignRef);
+        if (!freshSnap.exists) {
+          throw new Error("الحملة غير موجودة");
+        }
+        const curr = freshSnap.data() || {};
+        const currStatusLower = String(curr.status || "").toLowerCase();
+        const nextStatusLower = String(nextStatus).toLowerCase();
+
+        const currBudget = roundMoney(curr.budgetUsd ?? curr.totalBudget ?? curr.budget ?? 0);
+        const currSpent = roundMoney(curr.spentUsd ?? curr.spentBudget ?? curr.spentAmount ?? 0);
+        const currRemaining = roundMoney(
+          curr.remainingBudgetUsd ?? curr.remainingBudget ?? Math.max(0, currBudget - currSpent)
+        );
+
+        let nextBudget = currBudget;
+        let nextRemaining = currRemaining;
+
+        const targetOwnerId = String(curr.advertiserId || curr.advertiserTelegramId || req.uid);
+        const userRef = collections.users.doc(targetOwnerId);
+        const userSnap = await tx.get(userRef);
+
+        if (hasBudgetUpdate && requestedBudget !== currBudget) {
+          const diff = roundMoney(requestedBudget - currBudget);
+
+          if (diff > 0) {
+            if (nextStatusLower !== "draft") {
+              if (!userSnap.exists) {
+                throw new Error("حساب المعلن غير موجود");
+              }
+              const userData = userSnap.data() || {};
+              const currentBalance = roundMoney(
+                userData.balanceUsd ?? userData.advertiserBalance ?? 0
+              );
+              if (currentBalance < diff) {
+                throw new Error("رصيد المحفظة غير كافٍ لتغطية الزيادة في ميزانية الحملة");
+              }
+              const nextBalance = roundMoney(currentBalance - diff);
+              tx.update(userRef, {
+                balanceUsd: nextBalance,
+                advertiserBalance: nextBalance,
+                totalSpentUsd: roundMoney((userData.totalSpentUsd || 0) + diff),
+                updatedAt: nowIso
+              });
+              tx.set(
+                collections.transactions.doc(budgetTxId),
+                createTransactionRecord({
+                  id: budgetTxId,
+                  userId: targetOwnerId,
+                  userTelegramId: targetOwnerId,
+                  walletType: "advertiser",
+                  type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
+                  status: TRANSACTION_STATUS.COMPLETED,
+                  amountUsd: diff,
+                  feeUsd: 0,
+                  netAmountUsd: diff,
+                  campaignId,
+                  notes: `زيادة ميزانية الحملة الإعلانية: ${curr.title || campaignId}`,
+                  createdAt: nowIso,
+                  updatedAt: nowIso
+                })
+              );
+            }
+            nextBudget = requestedBudget;
+            nextRemaining = roundMoney(currRemaining + diff);
+          } else if (diff < 0) {
+            const reduction = roundMoney(Math.abs(diff));
+            const maxReducible = Math.min(reduction, currRemaining);
+            nextBudget = roundMoney(Math.max(currSpent, currBudget - maxReducible));
+            nextRemaining = roundMoney(Math.max(0, currRemaining - maxReducible));
+
+            if (
+              maxReducible > 0 &&
+              (currStatusLower === "draft" || currStatusLower === "paused") &&
+              userSnap.exists
+            ) {
+              const userData = userSnap.data() || {};
+              const currentBalance = roundMoney(
+                userData.balanceUsd ?? userData.advertiserBalance ?? 0
+              );
+              const nextBalance = roundMoney(currentBalance + maxReducible);
+              tx.update(userRef, {
+                balanceUsd: nextBalance,
+                advertiserBalance: nextBalance,
+                totalSpentUsd: roundMoney(
+                  Math.max(0, (userData.totalSpentUsd || 0) - maxReducible)
+                ),
+                updatedAt: nowIso
+              });
+              tx.set(
+                collections.transactions.doc(budgetTxId),
+                createTransactionRecord({
+                  id: budgetTxId,
+                  userId: targetOwnerId,
+                  userTelegramId: targetOwnerId,
+                  walletType: "advertiser",
+                  type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
+                  status: TRANSACTION_STATUS.COMPLETED,
+                  amountUsd: maxReducible,
+                  feeUsd: 0,
+                  netAmountUsd: maxReducible,
+                  campaignId,
+                  notes: `استرداد فرق تقليل ميزانية الحملة: ${curr.title || campaignId}`,
+                  createdAt: nowIso,
+                  updatedAt: nowIso
+                })
+              );
+            }
+          }
+        }
+
+        const updates = {
+          status: nextStatus,
+          budgetUsd: nextBudget,
+          totalBudget: nextBudget,
+          budget: nextBudget,
+          remainingBudgetUsd: nextRemaining,
+          remainingBudget: nextRemaining,
+          updatedAt: Date.now()
+        };
+
+        if (body.title !== undefined) {
+          updates.title = String(body.title || "").trim().slice(0, 100);
+        }
+
+        const rawText = body.adText ?? body.postText ?? body.content;
+        if (rawText !== undefined) {
+          const cleanText = String(rawText || "").trim().slice(0, 1000);
+          updates.adText = cleanText;
+          updates.postText = cleanText;
+          updates.content = cleanText;
+        }
+
+        if (body.mediaUrl !== undefined) {
+          updates.mediaUrl = String(body.mediaUrl || "").trim();
+        }
+        if (body.mediaType !== undefined) {
+          updates.mediaType = String(body.mediaType || "none").trim().toLowerCase() || "none";
+        }
+        if (body.buttonText !== undefined) {
+          updates.buttonText = String(body.buttonText || "").trim();
+        }
+        if (body.buttonUrl !== undefined) {
+          updates.buttonUrl = String(body.buttonUrl || "").trim();
+        }
+
+        if (body.targeting !== undefined && body.targeting && typeof body.targeting === "object") {
+          const prevTargeting = curr.targeting || {};
+          const mergedTargeting = {
+            ...prevTargeting,
+            ...body.targeting
+          };
+          if (Array.isArray(body.targeting.specificChannelIds)) {
+            mergedTargeting.specificChannelIds = body.targeting.specificChannelIds;
+            updates.selectedChannelIds = body.targeting.specificChannelIds;
+          }
+          if (Array.isArray(body.targeting.languages)) {
+            mergedTargeting.languages = body.targeting.languages;
+          }
+          if (Array.isArray(body.targeting.categories)) {
+            mergedTargeting.categories = body.targeting.categories;
+          }
+          if (body.targeting.minPrice !== undefined) {
+            mergedTargeting.minPrice = Number(body.targeting.minPrice);
+            updates.targetPriceMin = Number(body.targeting.minPrice);
+          }
+          if (body.targeting.maxPrice !== undefined) {
+            mergedTargeting.maxPrice = Number(body.targeting.maxPrice);
+            updates.targetPriceMax = Number(body.targeting.maxPrice);
+          }
+          if (body.targeting.openTargeting !== undefined) {
+            mergedTargeting.openTargeting = Boolean(body.targeting.openTargeting);
+            updates.openTargeting = Boolean(body.targeting.openTargeting);
+          }
+          updates.targeting = mergedTargeting;
+        }
+
+        if (body.scheduleType !== undefined) {
+          updates.scheduleType = String(body.scheduleType || "immediate").trim();
+        }
+        if (body.scheduledAt !== undefined) {
+          updates.scheduledAt = body.scheduledAt || null;
+        }
+
+        tx.update(campaignRef, updates);
+      });
+
+      const updatedSnap = await campaignRef.get();
+      let dispatchSummary = {
+        eligibleChannelsCount: 0,
+        publishedChannelsCount: 0
+      };
+
+      if (String(nextStatus).toLowerCase() === "active") {
+        dispatchSummary = await dispatchCampaign(updatedSnap);
+      }
+
+      const finalSnap = await campaignRef.get();
+      const publishedCount = await syncCampaignPublishedStats(campaignId);
+      const finalData = finalSnap.data() || {};
+
+      return res.json({
+        success: true,
+        id: campaignId,
+        campaign: {
+          id: campaignId,
+          ...finalData,
+          stats: {
+            ...(finalData.stats || {}),
+            channelsPublished: publishedCount
+          }
+        },
+        eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
+        publishedChannelsCount: dispatchSummary.publishedChannelsCount,
+        dispatchSummary
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || "تعذر تعديل الحملة" });
+    }
   })
 );
 
@@ -3513,7 +3877,7 @@ app.post(
     if (!campaignSnap.exists) return res.status(404).json({ error: "الحملة غير موجودة" });
 
     const campaign = campaignSnap.data();
-    if (String(campaign.advertiserId) !== req.uid) {
+    if (String(campaign.advertiserId) !== req.uid && !req.isAdmin) {
       return res.status(403).json({ error: "غير مصرح لك باستئناف هذه الحملة" });
     }
 
@@ -3572,10 +3936,26 @@ app.post(
       }
 
       const refreshedSnap = await campaignRef.get();
-      await dispatchCampaign(refreshedSnap);
+      const dispatchSummary = await dispatchCampaign(refreshedSnap);
 
       const updatedSnap = await campaignRef.get();
-      res.json({ success: true, id: campaignId, campaign: updatedSnap.data() });
+      const publishedCount = await syncCampaignPublishedStats(campaignId);
+      const updatedData = updatedSnap.data() || {};
+      res.json({
+        success: true,
+        id: campaignId,
+        campaign: {
+          id: campaignId,
+          ...updatedData,
+          stats: {
+            ...(updatedData.stats || {}),
+            channelsPublished: publishedCount
+          }
+        },
+        eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
+        publishedChannelsCount: dispatchSummary.publishedChannelsCount,
+        dispatchSummary
+      });
     } catch (err) {
       res.status(400).json({ error: err.message || "تعذر استئناف الحملة" });
     }
@@ -3720,6 +4100,126 @@ app.post(
       });
     } catch (err) {
       return res.status(400).json({ error: err.message || "تعذر تسوية ميزانية الحملة" });
+    }
+  })
+);
+
+app.delete(
+  "/api/campaigns/:id",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const campaignId = (req.params.id || "").toString().trim();
+    if (!campaignId) {
+      return res.status(400).json({ error: "معرف الحملة مطلوب" });
+    }
+
+    const campaignRef = collections.campaigns.doc(campaignId);
+    const snap = await campaignRef.get();
+    if (!snap.exists) {
+      return res.status(404).json({ error: "الحملة غير موجودة" });
+    }
+
+    const campaign = snap.data() || {};
+    const ownerId = String(campaign.advertiserId || campaign.advertiserTelegramId || "");
+    if (!req.isAdmin && ownerId !== req.uid) {
+      return res.status(403).json({ error: "غير مصرح لك بحذف هذه الحملة" });
+    }
+
+    const statusLower = String(campaign.status || "").toLowerCase();
+    const isDraft = statusLower === "draft";
+    const isPublishedOrPaused =
+      statusLower === "active" ||
+      statusLower === "published" ||
+      statusLower === "paused" ||
+      statusLower === "scheduled";
+
+    if (isPublishedOrPaused) {
+      await syncViewsAndSettle().catch(() => {});
+      await removeCampaignPostsFromChannels(campaignId, "deleted", true);
+    } else {
+      await removeCampaignPostsFromChannels(campaignId, "deleted", true);
+    }
+
+    const nowIso = new Date().toISOString();
+    const refundTxId = generateId("tx");
+
+    try {
+      const deleteResult = await db.runTransaction(async (tx) => {
+        const freshSnap = await tx.get(campaignRef);
+        if (!freshSnap.exists) {
+          throw new Error("الحملة غير موجودة");
+        }
+        const freshCampaign = freshSnap.data() || {};
+        const freshStatusLower = String(freshCampaign.status || "").toLowerCase();
+        const freshIsDraft = freshStatusLower === "draft";
+        const remainingBudgetUsd = roundMoney(
+          freshCampaign.remainingBudgetUsd ?? freshCampaign.remainingBudget ?? 0
+        );
+        const notSettled = !freshCampaign.settled;
+
+        let refundedAmountUsd = 0;
+        let refundTransaction = null;
+
+        if (!freshIsDraft && notSettled && remainingBudgetUsd > 0) {
+          const targetOwnerId = String(
+            freshCampaign.advertiserId || freshCampaign.advertiserTelegramId || req.uid
+          );
+          const userRef = collections.users.doc(targetOwnerId);
+          const userSnap = await tx.get(userRef);
+
+          if (userSnap.exists) {
+            const userData = userSnap.data() || {};
+            const currentBal = roundMoney(
+              userData.balanceUsd ?? userData.advertiserBalance ?? 0
+            );
+            const nextBal = roundMoney(currentBal + remainingBudgetUsd);
+            const nextTotalSpent = roundMoney(
+              Math.max(0, (userData.totalSpentUsd || 0) - remainingBudgetUsd)
+            );
+
+            tx.update(userRef, {
+              balanceUsd: nextBal,
+              advertiserBalance: nextBal,
+              totalSpentUsd: nextTotalSpent,
+              updatedAt: nowIso
+            });
+
+            refundedAmountUsd = remainingBudgetUsd;
+            refundTransaction = createTransactionRecord({
+              id: refundTxId,
+              userId: targetOwnerId,
+              userTelegramId: targetOwnerId,
+              walletType: "advertiser",
+              type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
+              status: TRANSACTION_STATUS.COMPLETED,
+              amountUsd: refundedAmountUsd,
+              feeUsd: 0,
+              netAmountUsd: refundedAmountUsd,
+              campaignId,
+              notes: `إعادة الميزانية المتبقية عند حذف الحملة: ${freshCampaign.title || campaignId}`,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+
+            tx.set(collections.transactions.doc(refundTxId), refundTransaction);
+          }
+        }
+
+        tx.delete(campaignRef);
+        return {
+          refundedAmountUsd,
+          refundTransaction
+        };
+      });
+
+      return res.json({
+        success: true,
+        id: campaignId,
+        deleted: true,
+        ...deleteResult
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || "تعذر حذف الحملة" });
     }
   })
 );
