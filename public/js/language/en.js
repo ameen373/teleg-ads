@@ -52,6 +52,10 @@ export const en = {
   confirmAndLaunch: "Confirm & Launch Campaign",
   saveDraftBtn: "Save as Draft",
   btnSaveDraft: "Save as Draft",
+  editCampaignBtn: "Edit Campaign",
+  deleteCampaignBtn: "Delete Campaign",
+  selectAllChannelsBtn: "Select All",
+  deselectAllChannelsBtn: "Deselect All",
   btnNext: "Next",
   btnPrev: "Previous",
   btn_share_ref_link: "Share Referral Link",
@@ -174,6 +178,9 @@ export const en = {
   support_sent: "Your ticket has been sent to Support!",
   empty_channels: "No channels connected yet.",
   empty_campaigns: "No active campaigns yet.",
+  campaignUpdatedSuccess: "Campaign updated successfully",
+  campaignDeletedSuccess: "Campaign deleted successfully",
+  confirmDeleteCampaign: "Are you sure you want to delete this campaign?",
 
   permissionsItems: [
     "Post, edit, and delete messages inside the channel.",
@@ -193,6 +200,7 @@ export const en = {
   statusPaused: "Paused",
   statusScheduled: "Scheduled",
   statusDraft: "Draft",
+  statusEnded: "Ended",
 
   statusLabels: {
     pending: "Pending Review",
@@ -206,7 +214,8 @@ export const en = {
     draft: "Draft",
     scheduled: "Scheduled",
     active: "Active",
-    paused: "Paused"
+    paused: "Paused",
+    ended: "Ended"
   },
 
   // Modals, Notifications & Empty States
