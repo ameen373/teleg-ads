@@ -12,6 +12,7 @@ import {
 
 const LIVE_STATS_INTERVAL_MS = 15 * 1000;
 const MAX_MEDIA_SIZE_BYTES = 20 * 1024 * 1024;
+const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 
 let activeUserId = null;
 let campaignsCache = [];
@@ -260,6 +261,18 @@ function mergeCampaignsWithLiveStats(currentCampaigns = [], liveStatsPayload = {
   });
 }
 
+function extractBalanceFromPayload(payload = {}) {
+  const candidate =
+    payload?.wallet?.balanceUsd ??
+    payload?.wallet?.advertiserBalance ??
+    payload?.advertiserBalanceUsd ??
+    payload?.balanceUsd;
+  if (candidate !== undefined && candidate !== null && Number.isFinite(Number(candidate))) {
+    return Number(candidate);
+  }
+  return null;
+}
+
 export async function createCampaign(advertiserIdOrPayload, title, budgetUsd, extraPayload = {}) {
   try {
     if (advertiserIdOrPayload && typeof advertiserIdOrPayload === "object") {
@@ -373,7 +386,7 @@ export function setFavoriteChannelsList(ids = []) {
 export async function loadAndRenderCampaigns(userId) {
   try {
     if (userId) activeUserId = String(userId);
-    const data = await apiFetchCampaigns(activeUserId || userId);
+    const data = await apiFetchCampaigns(activeUserId || userId, FORCE_SYNC_OPTIONS);
     campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
   } catch (err) {
     showToast(err?.message || "تعذر تحميل الحملات");
@@ -410,6 +423,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   let isUploadingMedia = false;
   let liveStatsTimerId = null;
   let liveStatsVisibilityBound = false;
+  let liveStatsEventBound = false;
 
   // أزرار التنقل الرئيسية في قسم الترويج
   const toggleCreateBtn =
@@ -779,10 +793,18 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
   async function refreshAdvertiserBalance() {
     const uid = resolveAdvertiserId(apiService, ctxObj);
-    if (!uid || typeof apiService?.fetchWalletOverview !== "function") return;
+    if (!uid) return;
     try {
-      const data = await apiService.fetchWalletOverview(uid);
-      applyAdvertiserBalance(data?.wallet?.balanceUsd ?? data?.wallet?.advertiserBalance ?? 0);
+      const data =
+        typeof apiService?.fetchWalletOverview === "function"
+          ? await apiService.fetchWalletOverview(uid, "", FORCE_SYNC_OPTIONS)
+          : await requestApi(
+              `/wallet/overview?userId=${encodeURIComponent(uid)}&forceSync=1`
+            );
+      const bal = extractBalanceFromPayload(data);
+      if (bal !== null) {
+        applyAdvertiserBalance(bal);
+      }
     } catch {
       // تجاهل أخطاء تحديث الرصيد الصامتة
     }
@@ -1276,11 +1298,14 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
     try {
       let campaigns = [];
-      if (typeof apiService?.getCampaigns === "function") {
-        const res = await apiService.getCampaigns();
+      if (typeof apiService?.getMyCampaigns === "function") {
+        const res = await apiService.getMyCampaigns(userId, FORCE_SYNC_OPTIONS);
+        campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
+      } else if (typeof apiService?.getCampaigns === "function") {
+        const res = await apiService.getCampaigns(FORCE_SYNC_OPTIONS);
         campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
       } else {
-        const res = await apiFetchCampaigns(userId);
+        const res = await apiFetchCampaigns(userId, FORCE_SYNC_OPTIONS);
         campaigns = Array.isArray(res?.campaigns) ? res.campaigns : [];
       }
 
@@ -1291,38 +1316,82 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
   }
 
+  function applyLiveStatsPayload(liveData) {
+    if (!liveData || typeof liveData !== "object") return;
+    const userId = resolveAdvertiserId(apiService, ctxObj);
+
+    const liveBalance = extractBalanceFromPayload(liveData);
+    if (liveBalance !== null) {
+      applyAdvertiserBalance(liveBalance);
+    }
+
+    const prevList = [...campaignsCache];
+    const nextList = mergeCampaignsWithLiveStats(prevList, liveData);
+    if (hasCampaignMetricsChanged(prevList, nextList)) {
+      campaignsCache = nextList;
+      paintCampaignsFromCache(userId);
+    }
+  }
+
   async function syncLiveCampaignStats() {
     const userId = resolveAdvertiserId(apiService, ctxObj);
     if (!userId) return null;
 
     try {
-      const liveData = await fetchLiveStats(userId);
+      const [liveData, freshCampaignsRes] = await Promise.all([
+        typeof apiService?.fetchLiveStats === "function"
+          ? apiService.fetchLiveStats(userId, FORCE_SYNC_OPTIONS)
+          : fetchLiveStats(userId, FORCE_SYNC_OPTIONS),
+        typeof apiService?.getMyCampaigns === "function"
+          ? apiService.getMyCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
+          : apiFetchCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
+      ]);
+
+      const freshCampaigns = Array.isArray(freshCampaignsRes?.campaigns)
+        ? freshCampaignsRes.campaigns
+        : null;
+
+      if (freshCampaigns) {
+        const mergedWithLive = liveData
+          ? mergeCampaignsWithLiveStats(freshCampaigns, liveData)
+          : freshCampaigns;
+        if (hasCampaignMetricsChanged(campaignsCache, mergedWithLive)) {
+          campaignsCache = mergedWithLive;
+          paintCampaignsFromCache(userId);
+        }
+        if (liveData) {
+          const liveBalance = extractBalanceFromPayload(liveData);
+          if (liveBalance !== null) {
+            applyAdvertiserBalance(liveBalance);
+          }
+        }
+        return liveData || { campaigns: mergedWithLive };
+      }
+
       if (!liveData) return null;
-
-      const liveBalance =
-        liveData?.wallet?.balanceUsd ??
-        liveData?.wallet?.advertiserBalance ??
-        liveData?.advertiserBalanceUsd ??
-        liveData?.balanceUsd;
-
-      if (liveBalance !== undefined && liveBalance !== null && Number.isFinite(Number(liveBalance))) {
-        applyAdvertiserBalance(Number(liveBalance));
-      }
-
-      const prevList = [...campaignsCache];
-      const nextList = mergeCampaignsWithLiveStats(prevList, liveData);
-      if (hasCampaignMetricsChanged(prevList, nextList)) {
-        campaignsCache = nextList;
-        paintCampaignsFromCache(userId);
-      }
-
+      applyLiveStatsPayload(liveData);
       return liveData;
     } catch {
       return null;
     }
   }
 
+  function bindLiveStatsEventListener() {
+    if (liveStatsEventBound || typeof window === "undefined") return;
+    liveStatsEventBound = true;
+
+    window.addEventListener("tgads:live-stats-updated", (event) => {
+      const detail = event?.detail;
+      if (detail && typeof detail === "object") {
+        applyLiveStatsPayload(detail);
+      }
+      syncLiveCampaignStats().catch(() => {});
+    });
+  }
+
   function startLiveCampaignStatsPolling() {
+    bindLiveStatsEventListener();
+
     if (!liveStatsVisibilityBound && typeof document !== "undefined") {
       liveStatsVisibilityBound = true;
       document.addEventListener("visibilitychange", () => {
