@@ -343,9 +343,19 @@ export class ApiService {
   }
 
   updateCampaign(campaignId, payload = {}) {
+    const uid = this.resolveUserId(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId);
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}`, {
       method: "PATCH",
+      headers: buildUserIdHeader(uid),
       body: JSON.stringify(payload)
+    });
+  }
+
+  deleteCampaign(campaignId, advertiserId = "") {
+    const resolvedId = this.resolveUserId(advertiserId);
+    return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}`, {
+      method: "DELETE",
+      headers: buildUserIdHeader(resolvedId)
     });
   }
 
@@ -553,7 +563,9 @@ export const api = {
   createCampaign: (payload) =>
     getSharedApiClient(payload?.userId || payload?.advertiserId).createCampaign(payload),
   updateCampaign: (campaignId, payload) =>
-    getSharedApiClient().updateCampaign(campaignId, payload),
+    getSharedApiClient(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId).updateCampaign(campaignId, payload),
+  deleteCampaign: (campaignId, advertiserId = "") =>
+    getSharedApiClient(advertiserId).deleteCampaign(campaignId, advertiserId),
   getMyCampaigns: (advertiserId) =>
     getSharedApiClient(advertiserId).getMyCampaigns(advertiserId),
   resumeCampaign: (campaignId, advertiserId, addBudget = 0) =>
@@ -617,8 +629,9 @@ export function fetchMyChannels(ownerTelegramId) {
   return getSharedApiClient(ownerTelegramId).getMyChannels(ownerTelegramId);
 }
 
-export function fetchVerifiedChannels() {
-  return requestApi("/channels/verified");
+export function fetchVerifiedChannels(params = {}) {
+  const qs = buildQueryString(params);
+  return requestApi(`/channels/verified${qs}`);
 }
 
 export function checkChannelDiscovery(userId, channelHint = "") {
@@ -683,6 +696,14 @@ export function updateCampaign(campaignId, payload) {
     method: "PATCH",
     body: JSON.stringify(payload),
     headers: buildUserIdHeader(uid)
+  });
+}
+
+export function deleteCampaign(campaignId, advertiserId = "") {
+  const resolvedId = normalizeUserId(advertiserId, getSavedUserId());
+  return requestApi(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}`, {
+    method: "DELETE",
+    headers: buildUserIdHeader(resolvedId)
   });
 }
 
