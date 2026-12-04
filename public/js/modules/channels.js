@@ -8,6 +8,7 @@ import {
 
 const LIVE_STATS_INTERVAL_MS = 15 * 1000;
 const UNCONFIGURED_CHANNEL_STATUSES = new Set(["awaiting_setup", "discovered"]);
+const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
@@ -505,15 +506,21 @@ export async function syncLiveChannelStats(userId = "") {
     if (!uid) return null;
     activeUserId = uid;
 
-    const liveData = await fetchLiveStats(uid);
-    if (!liveData) return null;
+    const [liveData, freshChannelsRes] = await Promise.all([
+      fetchLiveStats(uid, FORCE_SYNC_OPTIONS).catch(() => null),
+      fetchMyChannels(uid, FORCE_SYNC_OPTIONS).catch(() => null)
+    ]);
 
-    const prevChannels = [...latestChannelsState.channels];
-    const nextChannels = mergeChannelsWithLiveStats(prevChannels, liveData).filter(
-      isRegisteredChannel
-    );
+    const freshChannels = Array.isArray(freshChannelsRes?.channels)
+      ? freshChannelsRes.channels.filter(isRegisteredChannel)
+      : null;
 
-    if (hasChannelStatsChanged(prevChannels, nextChannels)) {
+    const baseChannels = freshChannels || [...latestChannelsState.channels];
+    const nextChannels = liveData
+      ? mergeChannelsWithLiveStats(baseChannels, liveData).filter(isRegisteredChannel)
+      : baseChannels;
+
+    if (hasChannelStatsChanged(latestChannelsState.channels, nextChannels)) {
       latestChannelsState.channels = nextChannels;
       renderMyChannelsListElement(
         document.getElementById("my-channels-list"),
@@ -521,7 +528,7 @@ export async function syncLiveChannelStats(userId = "") {
       );
     }
 
-    return liveData;
+    return liveData || (freshChannels ? { channels: nextChannels } : null);
   } catch {
     return null;
   }
@@ -530,7 +537,7 @@ export async function syncLiveChannelStats(userId = "") {
 export async function loadAndRenderMyChannels(userId) {
   try {
     if (userId) activeUserId = String(userId);
-    const data = await fetchMyChannels(activeUserId || userId);
+    const data = await fetchMyChannels(activeUserId || userId, FORCE_SYNC_OPTIONS);
     const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
     latestChannelsState.channels = rawChannels.filter(isRegisteredChannel);
     renderMyChannelsListElement(
@@ -590,6 +597,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   let selectedDetectedChannel = null;
   let liveStatsTimerId = null;
   let liveStatsVisibilityBound = false;
+  let liveStatsEventBound = false;
 
   resetChannelSetupInputsWithoutDefaults();
 
@@ -634,7 +642,41 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
+  function applyLiveStatsPayload(liveData) {
+    if (!liveData || typeof liveData !== "object") return;
+    const prevChannels = [...moduleState.channels];
+    const nextChannels = mergeChannelsWithLiveStats(prevChannels, liveData).filter(
+      isRegisteredChannel
+    );
+
+    if (hasChannelStatsChanged(prevChannels, nextChannels)) {
+      moduleState.channels = nextChannels;
+      if (isContextObj) {
+        apiServiceOrCtx.myChannels = nextChannels;
+      }
+      renderMyChannelsList();
+    }
+  }
+
+  function bindLiveStatsEventListener() {
+    if (liveStatsEventBound || typeof window === "undefined") return;
+    liveStatsEventBound = true;
+
+    window.addEventListener("tgads:live-stats-updated", (event) => {
+      const detail = event?.detail;
+      if (detail && typeof detail === "object") {
+        applyLiveStatsPayload(detail);
+      }
+      const uid = resolveUserId();
+      if (uid) {
+        syncLiveChannelStats(uid).catch(() => {});
+      }
+    });
+  }
+
   function startLiveChannelStatsPolling() {
+    bindLiveStatsEventListener();
+
     if (!liveStatsVisibilityBound && typeof document !== "undefined") {
       liveStatsVisibilityBound = true;
       document.addEventListener("visibilitychange", () => {
@@ -950,11 +992,13 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   async function loadChannels() {
     try {
+      const userId = resolveUserId();
+      if (userId) activeUserId = userId;
+
       if (typeof apiService?.getMyChannels === "function") {
-        const userId = resolveUserId();
         if (userId) {
           try {
-            const res = await apiService.getMyChannels(userId);
+            const res = await apiService.getMyChannels(userId, FORCE_SYNC_OPTIONS);
             if (Array.isArray(res?.channels)) {
               const registeredOnly = res.channels.filter(isRegisteredChannel);
               moduleState.channels = registeredOnly;
@@ -970,22 +1014,28 @@ export function initChannelsModule(apiServiceOrCtx) {
         }
       }
 
-      if (typeof apiService?.getChannels !== "function") {
-        moduleState.channels = moduleState.channels.filter(isRegisteredChannel);
+      if (typeof apiService?.getChannels === "function") {
+        const res = await apiService.getChannels(FORCE_SYNC_OPTIONS);
+        const channels = Array.isArray(res?.channels)
+          ? res.channels.filter(isRegisteredChannel)
+          : moduleState.channels.filter(isRegisteredChannel);
+        moduleState.channels = channels;
+        if (isContextObj) {
+          apiServiceOrCtx.myChannels = channels;
+        }
         renderMyChannelsList();
+
         return { channels: [...moduleState.channels] };
       }
 
-      const res = await apiService.getChannels();
-      const channels = Array.isArray(res?.channels)
-        ? res.channels.filter(isRegisteredChannel)
-        : moduleState.channels.filter(isRegisteredChannel);
-      moduleState.channels = channels;
+      const data = await fetchMyChannels(userId, FORCE_SYNC_OPTIONS);
+      const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
+      const registeredOnly = rawChannels.filter(isRegisteredChannel);
+      moduleState.channels = registeredOnly;
       if (isContextObj) {
-        apiServiceOrCtx.myChannels = channels;
+        apiServiceOrCtx.myChannels = registeredOnly;
       }
       renderMyChannelsList();
-
       return { channels: [...moduleState.channels] };
     } catch {
       moduleState.channels = [];
