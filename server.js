@@ -77,7 +77,11 @@ const mimeTypesByExt = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
   ".woff": "font/woff",
-  ".ttf": "font/ttf"
+  ".ttf": "font/ttf",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska"
 };
 
 function applyStaticContentType(res, filePath) {
@@ -172,6 +176,11 @@ const OWNER_ID = sanitizeEnvId(
   process.env.OWNER_TELEGRAM_ID || process.env.ADMIN_TELEGRAM_ID || ""
 );
 
+const MEDIA_STORAGE_CHAT_ID =
+  sanitizeEnvId(process.env.MEDIA_STORAGE_CHAT_ID || "") ||
+  VIEWS_CHECK_CHAT_ID ||
+  OWNER_ID;
+
 const EXTRA_ADMIN_IDS = (process.env.ADMIN_TELEGRAM_IDS || "")
   .split(",")
   .map((id) => sanitizeEnvId(id))
@@ -247,44 +256,109 @@ function escapeHtmlText(value) {
     .replace(/>/g, "&gt;");
 }
 
-async function saveBufferToStorage(buffer, filePath, contentType) {
-  if (!bucket) {
-    throw new Error("خدمة تخزين الملفات غير مهيأة حالياً");
-  }
-
-  const file = bucket.file(filePath);
-  await file.save(buffer, {
-    metadata: { contentType: contentType || "application/octet-stream" }
-  });
-
-  try {
-    await file.makePublic();
-    return `https://storage.googleapis.com/${bucket.name}/${filePath}`;
-  } catch {
-    const [signedUrl] = await file.getSignedUrl({
-      action: "read",
-      expires: "2099-12-31"
-    });
-    return signedUrl;
-  }
-}
-
 // ==================== استدعاء Telegram Bot API مباشرة ====================
 
 async function telegramApi(method, body = {}) {
   if (!BOT_TOKEN) {
     throw new Error("BOT_TOKEN is not configured");
   }
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
   const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
+    ...(isFormData
+      ? { body }
+      : {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        })
   });
   const data = await res.json();
   if (!data.ok) {
     throw new Error(data.description || `Telegram API error on ${method}`);
   }
   return data.result;
+}
+
+function detectMediaKind(mimeType = "", fileName = "") {
+  const cleanMime = String(mimeType || "").trim().toLowerCase();
+  const cleanName = String(fileName || "").trim().toLowerCase();
+  if (cleanMime.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v)(\?|$)/i.test(cleanName)) {
+    return "video";
+  }
+  if (cleanMime.startsWith("image/") || /\.(jpg|jpeg|png|gif|webp|bmp)(\?|$)/i.test(cleanName)) {
+    return "photo";
+  }
+  return null;
+}
+
+function resolveDefaultFileName(kind, fileName = "", mimeType = "") {
+  const sanitized = String(fileName || "")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .trim();
+  if (sanitized) return sanitized;
+  if (kind === "video") {
+    const ext = mimeType.includes("webm")
+      ? "webm"
+      : mimeType.includes("quicktime")
+        ? "mov"
+        : "mp4";
+    return `upload_${Date.now()}.${ext}`;
+  }
+  const ext = mimeType.includes("png")
+    ? "png"
+    : mimeType.includes("webp")
+      ? "webp"
+      : mimeType.includes("gif")
+        ? "gif"
+        : "jpg";
+  return `upload_${Date.now()}.${ext}`;
+}
+
+async function saveBufferToStorage(buffer, filePath, contentType) {
+  if (!BOT_TOKEN) {
+    throw new Error("BOT_TOKEN غير مضبوط لرفع الملفات عبر تيليجرام");
+  }
+  if (!MEDIA_STORAGE_CHAT_ID) {
+    throw new Error(
+      "لم تتوفر دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID) لرفع الملفات عبر تيليجرام"
+    );
+  }
+
+  const kind = detectMediaKind(contentType, filePath) || "photo";
+  const isVideo = kind === "video";
+  const safeFileName = resolveDefaultFileName(kind, path.basename(String(filePath || "")), contentType);
+  const effectiveContentType =
+    contentType || (isVideo ? "video/mp4" : "image/jpeg");
+
+  const formData = new FormData();
+  formData.append("chat_id", MEDIA_STORAGE_CHAT_ID);
+  const blob = new Blob([buffer], { type: effectiveContentType });
+  formData.append(isVideo ? "video" : "photo", blob, safeFileName);
+
+  const sentMessage = await telegramApi(isVideo ? "sendVideo" : "sendPhoto", formData);
+
+  let fileId = "";
+  if (isVideo) {
+    fileId = sentMessage?.video?.file_id || sentMessage?.document?.file_id || "";
+  } else {
+    const photos = Array.isArray(sentMessage?.photo) ? sentMessage.photo : [];
+    fileId = photos.length > 0 ? photos[photos.length - 1]?.file_id || "" : "";
+  }
+
+  if (!fileId) {
+    throw new Error("فشل استخراج معرف الملف من استجابة تيليجرام");
+  }
+
+  const fileInfo = await telegramApi("getFile", { file_id: fileId });
+  if (!fileInfo?.file_path) {
+    throw new Error("فشل الحصول على مسار الملف file_path من تيليجرام");
+  }
+
+  return {
+    mediaUrl: "/api/telegram/file?path=" + encodeURIComponent(fileInfo.file_path),
+    mediaType: isVideo ? "video" : "photo",
+    filePath: fileInfo.file_path
+  };
 }
 
 function isBotMemberAuthorized(member) {
@@ -1743,7 +1817,12 @@ app.get(
     if (!tgRes.ok) {
       return res.status(404).json({ error: "File not found" });
     }
-    const contentType = tgRes.headers.get("content-type") || "image/jpeg";
+    const extContentType = mimeTypesByExt[path.extname(rawPath).toLowerCase()];
+    const headerContentType = tgRes.headers.get("content-type");
+    const contentType =
+      headerContentType && headerContentType !== "application/octet-stream"
+        ? headerContentType
+        : extContentType || "application/octet-stream";
     const arrayBuffer = await tgRes.arrayBuffer();
     res.setHeader("Content-Type", contentType);
     res.setHeader("Cache-Control", "public, max-age=3600");
@@ -3112,21 +3191,30 @@ app.post(
     if (!req.file) {
       return res.status(400).json({ error: "لم يتم اختيار ملف صورة أو فيديو" });
     }
-    if (!bucket) {
-      return res.status(503).json({ error: "خدمة تخزين الملفات غير مهيأة حالياً" });
+    if (!BOT_TOKEN) {
+      return res.status(503).json({ error: "BOT_TOKEN غير مضبوط على الخادم" });
+    }
+    if (!MEDIA_STORAGE_CHAT_ID) {
+      return res.status(503).json({
+        error: "لم يتم ضبط دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID)"
+      });
     }
 
-    const isVideo = req.file.mimetype.startsWith("video/");
-    const isImage = req.file.mimetype.startsWith("image/");
-    if (!isVideo && !isImage) {
+    const mediaKind = detectMediaKind(req.file.mimetype, req.file.originalname);
+    if (!mediaKind) {
       return res.status(400).json({ error: "يُسمح فقط برفع الصور أو مقاطع الفيديو" });
     }
+    const isVideo = mediaKind === "video";
 
-    const fileName = `campaigns/${Date.now()}_${req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-    const publicUrl = await saveBufferToStorage(req.file.buffer, fileName, req.file.mimetype);
+    const fileName = `campaigns/${Date.now()}_${resolveDefaultFileName(
+      mediaKind,
+      req.file.originalname,
+      req.file.mimetype
+    )}`;
+    const uploaded = await saveBufferToStorage(req.file.buffer, fileName, req.file.mimetype);
 
-    res.json({
-      mediaUrl: publicUrl,
+    return res.json({
+      mediaUrl: uploaded.mediaUrl,
       mediaType: isVideo ? "video" : "photo"
     });
   })
@@ -3182,20 +3270,39 @@ app.post(
     await ensureUserDoc(req.uid);
 
     let mediaUrl = String(payload.mediaUrl || "").trim();
-    if (payload.mediaBase64 && payload.mediaFileName && bucket) {
-      const base64Data = payload.mediaBase64.replace(/^data:.*?;base64,/, "");
+    let uploadedMediaType = "";
+    if (payload.mediaBase64) {
+      if (!BOT_TOKEN) {
+        return res.status(503).json({ error: "BOT_TOKEN غير مضبوط على الخادم" });
+      }
+      if (!MEDIA_STORAGE_CHAT_ID) {
+        return res.status(503).json({
+          error: "لم يتم ضبط دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID)"
+        });
+      }
+      const rawMime = String(payload.mediaMimeType || "").trim();
+      const inferredKind =
+        detectMediaKind(rawMime, payload.mediaFileName || payload.mediaType || "") || "photo";
+      const base64Data = String(payload.mediaBase64).replace(/^data:.*?;base64,/, "");
       const buffer = Buffer.from(base64Data, "base64");
-      const safeFileName = String(payload.mediaFileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+      const safeFileName = resolveDefaultFileName(
+        inferredKind,
+        payload.mediaFileName,
+        rawMime
+      );
       const filePath = `campaigns/${req.uid}/${Date.now()}_${safeFileName}`;
-      mediaUrl = await saveBufferToStorage(
+      const uploaded = await saveBufferToStorage(
         buffer,
         filePath,
-        payload.mediaMimeType || "application/octet-stream"
+        rawMime || (inferredKind === "video" ? "video/mp4" : "image/jpeg")
       );
+      mediaUrl = uploaded.mediaUrl;
+      uploadedMediaType = uploaded.mediaType;
     }
 
     const rawMimeType = String(payload.mediaMimeType || "").toLowerCase();
-    let resolvedMediaType = String(payload.mediaType || "").trim().toLowerCase();
+    let resolvedMediaType =
+      uploadedMediaType || String(payload.mediaType || "").trim().toLowerCase();
     if ((!resolvedMediaType || resolvedMediaType === "none") && (mediaUrl || payload.mediaBase64)) {
       if (rawMimeType.startsWith("video/") || /\.(mp4|mov|webm|mkv)(\?|$)/i.test(mediaUrl)) {
         resolvedMediaType = "video";
