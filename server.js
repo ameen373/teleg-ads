@@ -907,6 +907,14 @@ export async function handleBotMyChatMemberUpdate(update) {
 
     if (chat.type !== "channel") return;
 
+    const cleanChatId = sanitizeEnvId(chat.id);
+    const systemChannelIds = new Set(
+      [MEDIA_STORAGE_CHAT_ID, VIEWS_CHECK_CHAT_ID]
+        .map((id) => sanitizeEnvId(id))
+        .filter(Boolean)
+    );
+    const isSystemChannel = Boolean(cleanChatId && systemChannelIds.has(cleanChatId));
+
     const channelDocId = String(chat.id);
     const channelRef = collections.channels.doc(channelDocId);
     let existingSnap = await channelRef.get();
@@ -926,6 +934,9 @@ export async function handleBotMyChatMemberUpdate(update) {
       newStatus === "creator" || Boolean(update.new_chat_member?.can_post_messages);
 
     if (!chat.username) {
+      if (isSystemChannel) {
+        return;
+      }
       if (isAdminNow && actor?.id) {
         await sendSystemNotification(
           String(actor.id),
