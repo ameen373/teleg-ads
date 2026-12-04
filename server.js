@@ -738,12 +738,18 @@ async function syncChannelFromTelegram(channelDocId, channelData) {
   );
   const { subscribers, botHasAdmin: isAdmin, photoUrl } = snapshot;
 
+  const isUnconfigured =
+    channelData.status === "awaiting_setup" || channelData.status === "discovered";
+
   let nextStatus = channelData.status;
   if (!isAdmin) {
-    nextStatus = "permission_lost";
+    if (!isUnconfigured) {
+      nextStatus = "permission_lost";
+    }
   } else if (
     channelData.status !== "rejected" &&
-    channelData.status !== "awaiting_setup"
+    channelData.status !== "awaiting_setup" &&
+    channelData.status !== "discovered"
   ) {
     nextStatus =
       subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
@@ -877,7 +883,10 @@ export async function handleBotMyChatMemberUpdate(update) {
 
     const prev = existingSnap.data();
     const targetRef = existingSnap.ref;
-    const ownerId = actor?.id ? String(actor.id) : prev.ownerId || prev.ownerTelegramId || "";
+    const existingOwnerId = String(prev.ownerId || prev.ownerTelegramId || "").trim();
+    const actorOwnerId = actor?.id ? String(actor.id).trim() : "";
+    const ownerId = existingOwnerId || actorOwnerId;
+
     const updates = {
       ownerId,
       ownerTelegramId: ownerId,
@@ -891,9 +900,17 @@ export async function handleBotMyChatMemberUpdate(update) {
     };
 
     if (!isAdminNow || !canPostMessages) {
-      updates.status = "permission_lost";
+      const wasAlreadyLost = prev.status === "permission_lost";
+      if (prev.status !== "awaiting_setup" && prev.status !== "discovered") {
+        updates.status = "permission_lost";
+      }
       await targetRef.update(updates);
-      if (ownerId) {
+      if (
+        ownerId &&
+        !wasAlreadyLost &&
+        prev.status !== "awaiting_setup" &&
+        prev.status !== "discovered"
+      ) {
         await sendSystemNotification(
           ownerId,
           "تنبيه صلاحيات البوت في TG Ads",
@@ -2532,18 +2549,27 @@ app.get(
   "/api/channels/detected",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const ownerSnap = await collections.channels.where("ownerId", "==", req.uid).get();
-    const awaitingSnap = await collections.channels
-      .where("status", "==", "awaiting_setup")
-      .get();
+    const allowedUnconfiguredStatuses = new Set(["awaiting_setup", "discovered"]);
+    const excludedRegisteredStatuses = new Set([
+      "approved",
+      "pending_admin",
+      "pending_review",
+      "rejected"
+    ]);
+
+    const [ownerSnap, awaitingSnap, discoveredSnap] = await Promise.all([
+      collections.channels.where("ownerId", "==", req.uid).get(),
+      collections.channels.where("status", "==", "awaiting_setup").get(),
+      collections.channels.where("status", "==", "discovered").get()
+    ]);
 
     const docMap = new Map();
     for (const d of ownerSnap.docs) {
       docMap.set(d.id, d);
     }
-    for (const d of awaitingSnap.docs) {
+    for (const d of [...awaitingSnap.docs, ...discoveredSnap.docs]) {
       const data = d.data() || {};
-      const ownerId = String(data.ownerId || data.ownerTelegramId || "");
+      const ownerId = String(data.ownerId || data.ownerTelegramId || "").trim();
       if (!ownerId || ownerId === req.uid) {
         docMap.set(d.id, d);
       }
@@ -2554,10 +2580,12 @@ app.get(
 
     for (const [docId, docSnap] of docMap.entries()) {
       const data = docSnap.data() || {};
+      const currentStatus = String(data.status || "awaiting_setup").trim();
       const chatId = data.chatId || docId;
       let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
       let subscribers = Number(data.subscribers || 0);
       let title = data.title || data.username || String(chatId);
+      let username = data.username || "";
       let photoUrl = String(data.photoUrl || "");
 
       if (BOT_TOKEN && botInfo?.id && chatId) {
@@ -2565,34 +2593,72 @@ app.get(
           const snapshot = await fetchTelegramChannelSnapshot(chatId, botInfo.id, photoUrl);
           subscribers = snapshot.subscribers;
           title = snapshot.chatInfo.title || title;
+          username = snapshot.chatInfo.username || username;
           botHasAdmin = snapshot.botHasAdmin;
           photoUrl = snapshot.photoUrl || photoUrl;
 
-          await docSnap.ref.update({
-            ownerId: data.ownerId || req.uid,
-            ownerTelegramId: data.ownerTelegramId || req.uid,
+          const effectiveOwnerId =
+            String(data.ownerId || data.ownerTelegramId || "").trim() || req.uid;
+
+          const updates = {
+            ownerId: effectiveOwnerId,
+            ownerTelegramId: effectiveOwnerId,
             title,
+            username,
             photoUrl,
             subscribers,
             botHasAdmin,
             botIsAdmin: botHasAdmin,
             updatedAt: Date.now()
-          });
-        } catch {}
+          };
+
+          if (
+            !botHasAdmin &&
+            !allowedUnconfiguredStatuses.has(currentStatus) &&
+            currentStatus !== "permission_lost"
+          ) {
+            updates.status = "permission_lost";
+          }
+
+          await docSnap.ref.update(updates);
+        } catch {
+          if (
+            !allowedUnconfiguredStatuses.has(currentStatus) &&
+            currentStatus !== "permission_lost"
+          ) {
+            await docSnap.ref
+              .update({
+                botHasAdmin: false,
+                botIsAdmin: false,
+                status: "permission_lost",
+                updatedAt: Date.now()
+              })
+              .catch(() => {});
+          }
+          botHasAdmin = false;
+        }
       }
 
-      if (botHasAdmin) {
+      if (excludedRegisteredStatuses.has(currentStatus)) {
+        continue;
+      }
+
+      if (!allowedUnconfiguredStatuses.has(currentStatus)) {
+        continue;
+      }
+
+      if (botHasAdmin === true) {
         detected.push({
           id: docId,
           chatId,
-          username: data.username || "",
+          username,
           title,
           photoUrl,
           subscribers,
           cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: data.language || "ar",
           category: data.category || "other",
-          status: data.status || "awaiting_setup",
+          status: currentStatus,
           botHasAdmin: true,
           botIsAdmin: true
         });
@@ -2608,26 +2674,32 @@ app.get(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const snap = await collections.channels.where("ownerId", "==", req.uid).get();
-    const channels = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        chatId: data.chatId || d.id,
-        username: data.username || "",
-        title: data.title,
-        photoUrl: String(data.photoUrl || ""),
-        subscribers: data.subscribers || 0,
-        cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
-        language: data.language || "ar",
-        category: data.category || "other",
-        status: data.status,
-        botHasAdmin: Boolean(data.botHasAdmin ?? data.botIsAdmin),
-        promoPostSent: Boolean(data.promoPostSent ?? data.welcomePostSent),
-        totalViewsDelivered: data.totalViewsDelivered || 0,
-        totalEarned: data.totalEarned || 0,
-        updatedAt: data.updatedAt
-      };
-    });
+    const channels = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          chatId: data.chatId || d.id,
+          username: data.username || "",
+          title: data.title,
+          photoUrl: String(data.photoUrl || ""),
+          subscribers: data.subscribers || 0,
+          cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
+          language: data.language || "ar",
+          category: data.category || "other",
+          status: data.status,
+          botHasAdmin: Boolean(data.botHasAdmin ?? data.botIsAdmin),
+          promoPostSent: Boolean(data.promoPostSent ?? data.welcomePostSent),
+          totalViewsDelivered: data.totalViewsDelivered || 0,
+          totalEarned: data.totalEarned || 0,
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt
+        };
+      })
+      .sort(
+        (a, b) =>
+          toTimeMs(b.createdAt || b.updatedAt) - toTimeMs(a.createdAt || a.updatedAt)
+      );
     res.json({ channels });
   })
 );
@@ -2778,6 +2850,8 @@ app.post(
     let subscribers = data.subscribers || 0;
     let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
     let title = data.title;
+    let username = String(data.username || "").trim().replace(/^@/, "");
+    let chatType = "channel";
     let photoUrl = String(data.photoUrl || "");
 
     if (BOT_TOKEN && data.chatId) {
@@ -2785,15 +2859,37 @@ app.post(
         const snapshot = await fetchTelegramChannelSnapshot(data.chatId, null, photoUrl);
         subscribers = snapshot.subscribers;
         title = snapshot.chatInfo.title || title;
+        username = String(snapshot.chatInfo.username || "").trim().replace(/^@/, "");
+        chatType = snapshot.chatInfo.type || "channel";
         botHasAdmin = snapshot.botHasAdmin;
         photoUrl = snapshot.photoUrl || photoUrl;
       } catch {}
+    }
+
+    if (chatType !== "channel" || !username) {
+      await channelRef.update({
+        ownerId: ownerId || req.uid,
+        ownerTelegramId: ownerId || req.uid,
+        title,
+        username: "",
+        photoUrl,
+        subscribers,
+        botHasAdmin: false,
+        botIsAdmin: false,
+        status: "rejected",
+        rejectionReason: "private_or_non_public_channel",
+        updatedAt: Date.now()
+      });
+      return res.status(400).json({
+        error: "يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username)"
+      });
     }
 
     if (!botHasAdmin) {
       await channelRef.update({
         ownerId: ownerId || req.uid,
         ownerTelegramId: ownerId || req.uid,
+        username,
         photoUrl,
         cpmPrice: priceNum,
         language,
@@ -2816,6 +2912,7 @@ app.post(
       ownerId: ownerId || req.uid,
       ownerTelegramId: ownerId || req.uid,
       title,
+      username,
       photoUrl,
       subscribers,
       cpmPrice: priceNum,
@@ -2832,6 +2929,7 @@ app.post(
       ownerId: ownerId || req.uid,
       ownerTelegramId: ownerId || req.uid,
       title,
+      username,
       photoUrl,
       subscribers,
       cpmPrice: priceNum,
@@ -2858,7 +2956,7 @@ app.post(
       );
       await notifyAdmins(
         "قناة جديدة بانتظار المراجعة الإدارية في TG Ads",
-        `القناة @${data.username || title} (${subscribers} مشترك) بانتظار قرار الإدارة.`
+        `القناة @${username || title} (${subscribers} مشترك) بانتظار قرار الإدارة.`
       );
     }
 
