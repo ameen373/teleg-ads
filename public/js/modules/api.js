@@ -43,6 +43,10 @@ function buildQueryString(paramsObj = {}) {
   return qs ? `?${qs}` : "";
 }
 
+function resolveForceSyncParam(options = {}) {
+  return options?.forceSync === true ? { forceSync: "1" } : {};
+}
+
 async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Request failed") {
   try {
     const isFormData = options.body instanceof FormData;
@@ -200,9 +204,12 @@ export class ApiService {
     });
   }
 
-  fetchLiveStats(userId = "") {
+  fetchLiveStats(userId = "", options = { forceSync: false }) {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId });
+    const qs = buildQueryString({
+      userId: resolvedUserId,
+      ...resolveForceSyncParam(options)
+    });
     return this.request(`/stats/live${qs}`, {
       headers: buildUserIdHeader(resolvedUserId)
     });
@@ -248,8 +255,9 @@ export class ApiService {
 
   // ==================== Channels (3-Step Discovery & Onboarding in TG Ads) ====================
 
-  getChannels() {
-    return this.request("/channels");
+  getChannels(options = { forceSync: false }) {
+    const qs = buildQueryString(resolveForceSyncParam(options));
+    return this.request(`/channels${qs}`);
   }
 
   addChannel(usernameOrPayload) {
@@ -263,9 +271,12 @@ export class ApiService {
     });
   }
 
-  getMyChannels(ownerId = "") {
+  getMyChannels(ownerId = "", options = { forceSync: false }) {
     const resolvedOwnerId = this.resolveUserId(ownerId);
-    const qs = buildQueryString({ ownerId: resolvedOwnerId });
+    const qs = buildQueryString({
+      ownerId: resolvedOwnerId,
+      ...resolveForceSyncParam(options)
+    });
     return this.request(`/channels${qs}`, {
       headers: buildUserIdHeader(resolvedOwnerId)
     });
@@ -331,8 +342,9 @@ export class ApiService {
     });
   }
 
-  getCampaigns() {
-    return this.request("/campaigns");
+  getCampaigns(options = { forceSync: false }) {
+    const qs = buildQueryString(resolveForceSyncParam(options));
+    return this.request(`/campaigns${qs}`);
   }
 
   createCampaign(payload = {}) {
@@ -359,9 +371,12 @@ export class ApiService {
     });
   }
 
-  getMyCampaigns(advertiserId = "") {
+  getMyCampaigns(advertiserId = "", options = { forceSync: false }) {
     const resolvedId = this.resolveUserId(advertiserId);
-    const qs = buildQueryString({ advertiserId: resolvedId });
+    const qs = buildQueryString({
+      advertiserId: resolvedId,
+      ...resolveForceSyncParam(options)
+    });
     return this.request(`/campaigns${qs}`, {
       headers: buildUserIdHeader(resolvedId)
     });
@@ -391,9 +406,13 @@ export class ApiService {
 
   // ==================== Wallet & Referrals ====================
 
-  fetchWalletOverview(userId, referredBy = "") {
+  fetchWalletOverview(userId, referredBy = "", options = { forceSync: false }) {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId, ref: referredBy });
+    const qs = buildQueryString({
+      userId: resolvedUserId,
+      ref: referredBy,
+      ...resolveForceSyncParam(options)
+    });
 
     return this.request(`/wallet/overview${qs}`, {
       headers: buildUserIdHeader(resolvedUserId)
@@ -547,8 +566,10 @@ function getSharedApiClient(userId = "") {
 export const api = {
   getMeta: () => getSharedApiClient().getMeta(),
   initUser: (telegramUser, startParam) => getSharedApiClient().initUser(telegramUser, startParam),
-  fetchLiveStats: (userId = "") => getSharedApiClient(userId).fetchLiveStats(userId),
-  getMyChannels: (ownerId) => getSharedApiClient(ownerId).getMyChannels(ownerId),
+  fetchLiveStats: (userId = "", options = { forceSync: false }) =>
+    getSharedApiClient(userId).fetchLiveStats(userId, options),
+  getMyChannels: (ownerId, options = { forceSync: false }) =>
+    getSharedApiClient(ownerId).getMyChannels(ownerId, options),
   checkChannelDiscovery: (userId, channelHint) =>
     getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint),
   getDetectedChannels: (userId) => getSharedApiClient(userId).getDetectedChannels(userId),
@@ -566,8 +587,8 @@ export const api = {
     getSharedApiClient(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId).updateCampaign(campaignId, payload),
   deleteCampaign: (campaignId, advertiserId = "") =>
     getSharedApiClient(advertiserId).deleteCampaign(campaignId, advertiserId),
-  getMyCampaigns: (advertiserId) =>
-    getSharedApiClient(advertiserId).getMyCampaigns(advertiserId),
+  getMyCampaigns: (advertiserId, options = { forceSync: false }) =>
+    getSharedApiClient(advertiserId).getMyCampaigns(advertiserId, options),
   resumeCampaign: (campaignId, advertiserId, addBudget = 0) =>
     getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget),
   settleCampaign: (campaignId, spentUsd) =>
@@ -605,8 +626,8 @@ export function initUser(userId, extra = {}) {
   return getSharedApiClient(userId).initUser(userId, extra);
 }
 
-export function fetchLiveStats(userId = "") {
-  return getSharedApiClient(userId).fetchLiveStats(userId);
+export function fetchLiveStats(userId = "", options = { forceSync: false }) {
+  return getSharedApiClient(userId).fetchLiveStats(userId, options);
 }
 
 export function fetchNotifications(telegramId) {
@@ -625,8 +646,8 @@ export function replySupportTicket(ticketId, reply) {
   return getSharedApiClient().replySupportTicket(ticketId, reply);
 }
 
-export function fetchMyChannels(ownerTelegramId) {
-  return getSharedApiClient(ownerTelegramId).getMyChannels(ownerTelegramId);
+export function fetchMyChannels(ownerTelegramId, options = { forceSync: false }) {
+  return getSharedApiClient(ownerTelegramId).getMyChannels(ownerTelegramId, options);
 }
 
 export function fetchVerifiedChannels(params = {}) {
@@ -677,8 +698,8 @@ export function toggleFavoriteChannel(userIdOrTelegramId, channelId) {
   });
 }
 
-export function fetchCampaigns(advertiserTelegramId) {
-  return getSharedApiClient(advertiserTelegramId).getMyCampaigns(advertiserTelegramId);
+export function fetchCampaigns(advertiserTelegramId, options = { forceSync: false }) {
+  return getSharedApiClient(advertiserTelegramId).getMyCampaigns(advertiserTelegramId, options);
 }
 
 export function createCampaign(payload) {
@@ -707,8 +728,8 @@ export function deleteCampaign(campaignId, advertiserId = "") {
   });
 }
 
-export function fetchWallet(telegramId) {
-  return getSharedApiClient(telegramId).fetchWalletOverview(telegramId);
+export function fetchWallet(telegramId, options = { forceSync: false }) {
+  return getSharedApiClient(telegramId).fetchWalletOverview(telegramId, "", options);
 }
 
 export function depositFunds(payload) {
@@ -729,8 +750,8 @@ export function withdrawFunds(payload) {
   });
 }
 
-export function fetchWalletOverview(userId, referredBy = "") {
-  return getSharedApiClient(userId).fetchWalletOverview(userId, referredBy);
+export function fetchWalletOverview(userId, referredBy = "", options = { forceSync: false }) {
+  return getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, options);
 }
 
 export function getDepositHistory(userId = "") {
