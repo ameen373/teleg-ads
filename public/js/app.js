@@ -405,6 +405,21 @@ function closeNotificationsSurfaces({ includeModal = false, includeDrawer = fals
   }
 }
 
+function isSectionCurrentlyActive(sectionId) {
+  const sectionEl = document.getElementById(sectionId);
+  if (!sectionEl) return false;
+  if (sectionEl.classList.contains("hidden") || sectionEl.classList.contains("active") === false) {
+    const hasActiveClass = sectionEl.classList.contains("active");
+    if (hasActiveClass) return true;
+    const style = typeof window.getComputedStyle === "function" ? window.getComputedStyle(sectionEl) : null;
+    if (style && style.display !== "none" && !sectionEl.classList.contains("hidden")) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 export async function bootstrapApp() {
   const tg = window.Telegram?.WebApp;
   if (tg) {
@@ -556,6 +571,18 @@ export async function bootstrapApp() {
     typeof initChannelsModule === "function" ? initChannelsModule(modCtx) : null;
   const campaignsCtrl =
     typeof initCampaignsModule === "function" ? initCampaignsModule(modCtx) : null;
+
+  if (typeof window !== "undefined" && !window.__TGADS_APP_LIVE_STATS_BOUND__) {
+    window.__TGADS_APP_LIVE_STATS_BOUND__ = true;
+    window.addEventListener("tgads:live-stats-updated", () => {
+      if (isSectionCurrentlyActive("section-campaigns")) {
+        campaignsCtrl?.loadCampaigns?.();
+      }
+      if (isSectionCurrentlyActive("section-channels")) {
+        channelsCtrl?.loadChannels?.();
+      }
+    });
+  }
 
   if (typeof initWalletAndReferralModule === "function") {
     initWalletAndReferralModule(
