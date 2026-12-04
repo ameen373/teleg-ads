@@ -35,7 +35,10 @@ function escapeHtml(value) {
 function isSafeMediaUrl(rawUrl) {
   const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
   if (!trimmed) return "";
-  if (/^(https?:\/\/|blob:|data:image\/|data:video\/|\/)/i.test(trimmed)) {
+  if (/^\/api\/telegram\/file\?path=.+/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^(https?:\/\/|blob:|data:image\/|data:video\/)/i.test(trimmed)) {
     return trimmed;
   }
   return "";
