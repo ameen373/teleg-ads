@@ -36,6 +36,7 @@ const POSITIVE_TX_TYPES = new Set([
 const LIVE_STATS_POLL_INTERVAL_MS = 15 * 1000;
 const DEFAULT_WITHDRAWAL_FEE_USD = 3;
 const DEFAULT_MIN_WITHDRAWAL_USD = 30;
+const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
@@ -703,7 +704,7 @@ export async function syncLiveWalletStats(userId = "") {
     if (!targetUserId) return null;
     activeUserId = targetUserId;
 
-    const stats = await fetchLiveStats(targetUserId);
+    const stats = await fetchLiveStats(targetUserId, FORCE_SYNC_OPTIONS);
     if (!stats) return null;
 
     if (stats.rules) {
@@ -881,7 +882,7 @@ export async function refreshWallet(userId, referredBy = "") {
     if (!userId) return null;
     activeUserId = userId;
 
-    const data = await fetchWalletOverview(userId, referredBy);
+    const data = await fetchWalletOverview(userId, referredBy, FORCE_SYNC_OPTIONS);
     if (!data) return null;
 
     if (data.botUsername) {
@@ -926,6 +927,16 @@ export async function refreshWallet(userId, referredBy = "") {
       renderWithdrawalsTableRows(cachedWithdrawals);
     } else {
       hideWalletHistoryPanels();
+    }
+
+    try {
+      window.dispatchEvent(
+        new CustomEvent("tgads:live-stats-updated", {
+          detail: data
+        })
+      );
+    } catch {
+      // تجاهل أخطاء الحدث
     }
 
     startLiveStatsPolling(userId);
