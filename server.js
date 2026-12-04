@@ -1465,50 +1465,47 @@ async function dispatchCampaign(campaignDoc) {
   };
 }
 
-async function fetchForwardedMessageViews(channelChatId, messageId, candidateCheckChats = [], logId = "") {
-  const uniqueChats = Array.from(
-    new Set((candidateCheckChats || []).map((c) => sanitizeEnvId(c)).filter(Boolean))
-  );
+async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") {
+  const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
 
-  if (uniqueChats.length === 0) {
-    console.info(
-      `[syncViewsAndSettle views fallback] (log=${logId}, from=${channelChatId}, msg=${messageId}): no target chat available for forwardMessage probe; preserving previously recorded views.`
+  if (!checkChatId) {
+    console.warn(
+      `[syncViewsAndSettle views skipped] (log=${logId}, from=${channelChatId}, msg=${messageId}): VIEWS_CHECK_CHAT_ID is not configured.`
     );
     return null;
   }
 
-  for (const checkChatId of uniqueChats) {
-    try {
-      const forwarded = await telegramApi("forwardMessage", {
+  let forwarded = null;
+  try {
+    forwarded = await telegramApi("forwardMessage", {
+      chat_id: checkChatId,
+      from_chat_id: channelChatId,
+      message_id: messageId,
+      disable_notification: true
+    });
+
+    if (typeof forwarded?.views === "number" && Number.isFinite(forwarded.views)) {
+      return Math.max(0, Number(forwarded.views));
+    }
+    return null;
+  } catch (err) {
+    console.warn(
+      `[syncViewsAndSettle forwardMessage error] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}):`,
+      err?.message || err
+    );
+    return null;
+  } finally {
+    if (forwarded?.message_id) {
+      await telegramApi("deleteMessage", {
         chat_id: checkChatId,
-        from_chat_id: channelChatId,
-        message_id: messageId,
-        disable_notification: true
-      });
-
-      if (forwarded?.message_id) {
-        await telegramApi("deleteMessage", {
-          chat_id: checkChatId,
-          message_id: forwarded.message_id
-        }).catch(() => {});
-      }
-
-      if (typeof forwarded?.views === "number" && Number.isFinite(forwarded.views)) {
-        return Math.max(0, Number(forwarded.views));
-      }
-    } catch (err) {
-      console.warn(
-        `[syncViewsAndSettle forwardMessage fallback] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}):`,
-        err?.message || err
-      );
+        message_id: forwarded.message_id
+      }).catch(() => {});
     }
   }
-
-  return null;
 }
 
 async function syncViewsAndSettle() {
-  if (!BOT_TOKEN) return { syncedLogs: 0 };
+  if (!BOT_TOKEN || !sanitizeEnvId(VIEWS_CHECK_CHAT_ID)) return { syncedLogs: 0 };
 
   const logsSnap = await collections.postLogs.get();
   let syncedLogs = 0;
@@ -1537,18 +1534,9 @@ async function syncViewsAndSettle() {
     const previousRecordedViews = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
     let currentViews = previousRecordedViews;
 
-    const candidateCheckChats = [
-      VIEWS_CHECK_CHAT_ID,
-      OWNER_ID,
-      channel.ownerId,
-      channel.ownerTelegramId,
-      campaign.advertiserId
-    ];
-
     const forwardedViews = await fetchForwardedMessageViews(
       channel.chatId,
       log.messageId,
-      candidateCheckChats,
       logDoc.id
     );
 
@@ -1887,33 +1875,44 @@ const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 const LIVE_STATS_SYNC_INTERVAL_MS = 60 * 1000;
 let inMemoryLastSyncAt = 0;
 
+function isForceSyncRequested(req) {
+  const raw = String(req?.query?.forceSync ?? req?.query?.sync ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
 async function triggerPassiveMonitoringIfDue({
   includeChannelPermissions = false,
-  minIntervalMs = AUTO_SYNC_INTERVAL_MS
+  minIntervalMs = AUTO_SYNC_INTERVAL_MS,
+  force = false
 } = {}) {
   const now = Date.now();
   const effectiveIntervalMs = Math.max(1000, Number(minIntervalMs) || AUTO_SYNC_INTERVAL_MS);
 
-  if (now - inMemoryLastSyncAt < effectiveIntervalMs) {
+  if (!force && now - inMemoryLastSyncAt < effectiveIntervalMs) {
     return;
   }
 
   const stateRef = collections.systemState.doc("monitoring_lock");
   let shouldRun = false;
 
-  try {
-    shouldRun = await db.runTransaction(async (tx) => {
-      const snap = await tx.get(stateRef);
-      const data = snap.exists ? snap.data() || {} : {};
-      const lastRunAt = Number(data.lastRunAt || 0);
-      if (now - lastRunAt < effectiveIntervalMs) {
-        return false;
-      }
-      tx.set(stateRef, { lastRunAt: now }, { merge: true });
-      return true;
-    });
-  } catch {
+  if (force) {
     shouldRun = true;
+    await stateRef.set({ lastRunAt: now }, { merge: true }).catch(() => {});
+  } else {
+    try {
+      shouldRun = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(stateRef);
+        const data = snap.exists ? snap.data() || {} : {};
+        const lastRunAt = Number(data.lastRunAt || 0);
+        if (now - lastRunAt < effectiveIntervalMs) {
+          return false;
+        }
+        tx.set(stateRef, { lastRunAt: now }, { merge: true });
+        return true;
+      });
+    } catch {
+      shouldRun = true;
+    }
   }
 
   inMemoryLastSyncAt = now;
@@ -2252,7 +2251,10 @@ app.get(
   "/api/stats/live",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue({ minIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS });
+    await triggerPassiveMonitoringIfDue({
+      minIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS,
+      force: isForceSyncRequested(req)
+    });
     await ensureUserDoc(req.uid);
     await releaseMatureEarningsForUser(req.uid);
 
@@ -2354,7 +2356,7 @@ app.get(
   "/api/wallet/overview",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
+    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
     await ensureUserDoc(req.uid, {
       referredBy: req.query?.ref || req.query?.referredBy
     });
@@ -2946,6 +2948,7 @@ app.get(
   "/api/channels",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
     const snap = await collections.channels.where("ownerId", "==", req.uid).get();
     const channels = snap.docs
       .map((d) => {
@@ -3358,7 +3361,7 @@ app.get(
   "/api/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
+    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
     const snap = await collections.campaigns.where("advertiserId", "==", req.uid).get();
     const campaigns = [];
 
