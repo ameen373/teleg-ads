@@ -155,6 +155,90 @@ function enforceAdminVisibility(isOwner) {
   }
 }
 
+function escapeSelectHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function normalizeLanguageOption(item, activeLang = "en") {
+  if (typeof item === "string" || typeof item === "number") {
+    const code = String(item).trim();
+    if (!code) return null;
+    return { code, label: code };
+  }
+  if (!item || typeof item !== "object") return null;
+
+  const code = String(item.code ?? item.id ?? item.value ?? "").trim();
+  const rawLabel =
+    activeLang === "ar"
+      ? item.ar ?? item.label ?? item.name ?? item.en ?? code
+      : item.label ?? item.name ?? item.en ?? item.ar ?? code;
+
+  const label =
+    typeof rawLabel === "string" || typeof rawLabel === "number"
+      ? String(rawLabel).trim()
+      : String(code || "");
+
+  if (!code && !label) return null;
+  return { code: code || label, label: label || code };
+}
+
+function normalizeCategoryOption(item, activeLang = "en") {
+  if (typeof item === "string" || typeof item === "number") {
+    const id = String(item).trim();
+    if (!id) return null;
+    return { id, label: id };
+  }
+  if (!item || typeof item !== "object") return null;
+
+  const id = String(item.id ?? item.code ?? item.value ?? "").trim();
+  const rawLabel =
+    activeLang === "ar"
+      ? item.ar ?? item.label ?? item.name ?? item.en ?? id
+      : item.en ?? item.label ?? item.name ?? item.ar ?? id;
+
+  const label =
+    typeof rawLabel === "string" || typeof rawLabel === "number"
+      ? String(rawLabel).trim()
+      : String(id || "");
+
+  if (!id && !label) return null;
+  return { id: id || label, label: label || id };
+}
+
+function setSelectOptionsPreservingValue(selectEl, optionsList, { includeAll = false, preferredValue = "" } = {}) {
+  if (!selectEl) return;
+  const prevValue = preferredValue !== "" ? String(preferredValue) : String(selectEl.value ?? "");
+
+  const normalized = [];
+  const seen = new Set();
+
+  if (includeAll) {
+    normalized.push(`<option value="all">الكل / All</option>`);
+    seen.add("all");
+  }
+
+  for (const opt of optionsList) {
+    if (!opt || !opt.code || seen.has(opt.code)) continue;
+    seen.add(opt.code);
+    normalized.push(
+      `<option value="${escapeSelectHtml(opt.code)}">${escapeSelectHtml(opt.label)}</option>`
+    );
+  }
+
+  selectEl.innerHTML = normalized.join("");
+
+  if (prevValue && Array.from(selectEl.options).some((o) => o.value === prevValue)) {
+    selectEl.value = prevValue;
+  } else if (includeAll) {
+    selectEl.value = "all";
+  }
+}
+
 function populateSelectOptions() {
   const meta = window.__TELEGA_META__;
   const langSwitcher = document.getElementById("lang-switcher");
@@ -165,40 +249,53 @@ function populateSelectOptions() {
 
   const activeLang = typeof getLang === "function" ? getLang() : "en";
 
-  if (langSwitcher && Array.isArray(ALL_19_LANGUAGES)) {
-    langSwitcher.innerHTML = ALL_19_LANGUAGES.map(
-      (l) => `<option value="${l.code}" ${l.code === activeLang ? "selected" : ""}>${l.label}</option>`
-    ).join("");
+  const baseLangOptions = Array.isArray(ALL_19_LANGUAGES)
+    ? ALL_19_LANGUAGES.map((l) => normalizeLanguageOption(l, activeLang)).filter(Boolean)
+    : [];
+
+  const metaLangOptions = Array.isArray(meta?.languages)
+    ? meta.languages.map((l) => normalizeLanguageOption(l, activeLang)).filter(Boolean)
+    : [];
+
+  const effectiveLangOptions = metaLangOptions.length ? metaLangOptions : baseLangOptions;
+
+  if (langSwitcher && baseLangOptions.length) {
+    setSelectOptionsPreservingValue(langSwitcher, baseLangOptions, {
+      includeAll: false,
+      preferredValue: activeLang
+    });
   }
 
-  if (chLang && Array.isArray(ALL_19_LANGUAGES)) {
-    chLang.innerHTML = ALL_19_LANGUAGES.map(
-      (l) => `<option value="${l.code}">${l.label}</option>`
-    ).join("");
+  if (chLang && effectiveLangOptions.length) {
+    setSelectOptionsPreservingValue(chLang, effectiveLangOptions, {
+      includeAll: false
+    });
   }
 
-  if (targetLang && Array.isArray(ALL_19_LANGUAGES)) {
-    targetLang.innerHTML =
-      `<option value="all">الكل / All</option>` +
-      ALL_19_LANGUAGES.map((l) => `<option value="${l.code}">${l.label}</option>`).join("");
+  if (targetLang && effectiveLangOptions.length) {
+    setSelectOptionsPreservingValue(targetLang, effectiveLangOptions, {
+      includeAll: true
+    });
   }
 
-  if (meta?.categories) {
-    const catOptions = (meta.categories || []).map(
-      (c) => `<option value="${c.id}">${activeLang === "ar" ? c.ar : c.en}</option>`
-    );
-    if (chCat) chCat.innerHTML = catOptions.join("");
-    if (targetCat) targetCat.innerHTML = `<option value="all">الكل / All</option>` + catOptions.join("");
-  }
+  if (Array.isArray(meta?.categories) && meta.categories.length) {
+    const catOptions = meta.categories
+      .map((c) => {
+        const norm = normalizeCategoryOption(c, activeLang);
+        return norm ? { code: norm.id, label: norm.label } : null;
+      })
+      .filter(Boolean);
 
-  if (Array.isArray(meta?.languages) && Array.isArray(meta?.categories)) {
-    if (chLang && meta.languages.length) {
-      chLang.innerHTML = meta.languages.map((l) => `<option value="${l}">${l}</option>`).join("");
+    if (chCat && catOptions.length) {
+      setSelectOptionsPreservingValue(chCat, catOptions, {
+        includeAll: false
+      });
     }
-    if (targetLang && meta.languages.length) {
-      targetLang.innerHTML =
-        `<option value="all">الكل / All</option>` +
-        meta.languages.map((l) => `<option value="${l}">${l}</option>`).join("");
+
+    if (targetCat && catOptions.length) {
+      setSelectOptionsPreservingValue(targetCat, catOptions, {
+        includeAll: true
+      });
     }
   }
 }
