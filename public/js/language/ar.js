@@ -52,6 +52,10 @@ export const ar = {
   confirmAndLaunch: "تأكيد وإطلاق الحملة",
   saveDraftBtn: "حفظ كمسودة",
   btnSaveDraft: "حفظ كمسودة",
+  editCampaignBtn: "تعديل الحملة",
+  deleteCampaignBtn: "حذف الحملة",
+  selectAllChannelsBtn: "تحديد الكل",
+  deselectAllChannelsBtn: "إلغاء تحديد الكل",
   btnNext: "التالي",
   btnPrev: "السابق",
   btn_share_ref_link: "مشاركة رابط الإحالة",
@@ -174,6 +178,9 @@ export const ar = {
   support_sent: "تم إرسال رسالتك إلى فريق الدعم بنجاح!",
   empty_channels: "لم تقم بإضافة أي قنوات بعد.",
   empty_campaigns: "لا توجد حملات ترويجية نشطة حالياً.",
+  campaignUpdatedSuccess: "تم تحديث الحملة بنجاح",
+  campaignDeletedSuccess: "تم حذف الحملة بنجاح",
+  confirmDeleteCampaign: "هل أنت متأكد من حذف هذه الحملة؟",
 
   permissionsItems: [
     "نشر الرسائل وتعديلها وحذفها داخل القناة.",
@@ -193,6 +200,7 @@ export const ar = {
   statusPaused: "متوقفة",
   statusScheduled: "مجدولة",
   statusDraft: "مسودة",
+  statusEnded: "منتهية",
 
   statusLabels: {
     pending: "قيد المراجعة",
@@ -206,7 +214,8 @@ export const ar = {
     draft: "مسودة",
     scheduled: "مجدولة",
     active: "نشطة",
-    paused: "متوقفة"
+    paused: "متوقفة",
+    ended: "منتهية"
   },
 
   // النوافذ المنبثقة (Modals) والإشعارات
