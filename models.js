@@ -23,11 +23,7 @@ if (!admin.apps.length) {
     });
   }
 
-  if (process.env.FIREBASE_STORAGE_BUCKET) {
-    appOptions.storageBucket = process.env.FIREBASE_STORAGE_BUCKET.trim();
-  }
-
-  if (appOptions.credential || appOptions.storageBucket) {
+  if (appOptions.credential) {
     admin.initializeApp(appOptions);
   } else {
     admin.initializeApp();
@@ -42,9 +38,7 @@ try {
   // تجاهل في حال تم ضبط إعدادات Firestore مسبقاً
 }
 
-export const bucket = process.env.FIREBASE_STORAGE_BUCKET
-  ? admin.storage().bucket()
-  : null;
+export const bucket = null;
 
 export const FieldValue = admin.firestore.FieldValue;
 
