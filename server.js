@@ -247,6 +247,28 @@ function escapeHtmlText(value) {
     .replace(/>/g, "&gt;");
 }
 
+async function saveBufferToStorage(buffer, filePath, contentType) {
+  if (!bucket) {
+    throw new Error("خدمة تخزين الملفات غير مهيأة حالياً");
+  }
+
+  const file = bucket.file(filePath);
+  await file.save(buffer, {
+    metadata: { contentType: contentType || "application/octet-stream" }
+  });
+
+  try {
+    await file.makePublic();
+    return `https://storage.googleapis.com/${bucket.name}/${filePath}`;
+  } catch {
+    const [signedUrl] = await file.getSignedUrl({
+      action: "read",
+      expires: "2099-12-31"
+    });
+    return signedUrl;
+  }
+}
+
 // ==================== استدعاء Telegram Bot API مباشرة ====================
 
 async function telegramApi(method, body = {}) {
@@ -683,8 +705,27 @@ function buildReferralInvitePayload(publisherId, lang = "ar") {
 
 function formatAdvertiserPost(campaign, publisherId) {
   const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
-  const bodyText = escapeHtmlText(campaign.adText || campaign.postText || campaign.content || "");
-  return `${bodyText}\n\n—\nPowered by <a href="${refLink}">TG Ads</a>`;
+  const rawTitle = String(campaign.title || "").trim();
+  const rawBody = String(campaign.adText || campaign.postText || campaign.content || "").trim();
+
+  let postContent = "";
+  if (rawTitle) {
+    const startsWithTitle =
+      rawBody === rawTitle ||
+      rawBody.startsWith(`${rawTitle}\n`) ||
+      rawBody.startsWith(`${rawTitle} `);
+    if (startsWithTitle) {
+      postContent = escapeHtmlText(rawBody);
+    } else if (rawBody) {
+      postContent = `<b>${escapeHtmlText(rawTitle)}</b>\n\n${escapeHtmlText(rawBody)}`;
+    } else {
+      postContent = `<b>${escapeHtmlText(rawTitle)}</b>`;
+    }
+  } else {
+    postContent = escapeHtmlText(rawBody);
+  }
+
+  return `${postContent}\n\n—\nPowered by <a href="${refLink}">TG Ads</a>`;
 }
 
 // ==================== منطق البوت الذكي ومزامنة القنوات ====================
@@ -1155,6 +1196,9 @@ async function dispatchCampaign(campaignDoc) {
     .where("status", "==", "approved")
     .get();
 
+  let eligibleChannelsCount = 0;
+  let publishedChannelsCount = 0;
+
   for (const chDoc of approvedSnap.docs) {
     const ch = chDoc.data();
     const hasAdmin = Boolean(ch.botHasAdmin ?? ch.botIsAdmin);
@@ -1192,9 +1236,25 @@ async function dispatchCampaign(campaignDoc) {
       (!cats.length || cats.includes(ch.category));
 
     if (matchesSpecific || matchesOpen || matchesCriteria) {
-      await publishCampaignToChannel(campaignDoc, chDoc);
+      eligibleChannelsCount += 1;
+      try {
+        const publishResult = await publishCampaignToChannel(campaignDoc, chDoc);
+        if (publishResult?.ok) {
+          publishedChannelsCount += 1;
+        }
+      } catch (err) {
+        console.error(
+          `[dispatchCampaign publish error] (campaign=${campaignDoc.id}, channel=${chDoc.id}):`,
+          err?.message || err
+        );
+      }
     }
   }
+
+  return {
+    eligibleChannelsCount,
+    publishedChannelsCount
+  };
 }
 
 async function fetchForwardedMessageViews(channelChatId, messageId, candidateCheckChats = [], logId = "") {
@@ -1616,7 +1676,7 @@ async function runFullMonitoringCycle() {
 // ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
 
 const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
-const LIVE_STATS_SYNC_INTERVAL_MS = 5 * 1000;
+const LIVE_STATS_SYNC_INTERVAL_MS = 60 * 1000;
 let inMemoryLastSyncAt = 0;
 
 async function triggerPassiveMonitoringIfDue({
@@ -3063,14 +3123,8 @@ app.post(
     }
 
     const fileName = `campaigns/${Date.now()}_${req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-    const file = bucket.file(fileName);
+    const publicUrl = await saveBufferToStorage(req.file.buffer, fileName, req.file.mimetype);
 
-    await file.save(req.file.buffer, {
-      metadata: { contentType: req.file.mimetype }
-    });
-    await file.makePublic();
-
-    const publicUrl = `https://storage.googleapis.com/${bucket.name}/${fileName}`;
     res.json({
       mediaUrl: publicUrl,
       mediaType: isVideo ? "video" : "photo"
@@ -3127,17 +3181,35 @@ app.post(
 
     await ensureUserDoc(req.uid);
 
-    let mediaUrl = payload.mediaUrl || "";
+    let mediaUrl = String(payload.mediaUrl || "").trim();
     if (payload.mediaBase64 && payload.mediaFileName && bucket) {
       const base64Data = payload.mediaBase64.replace(/^data:.*?;base64,/, "");
       const buffer = Buffer.from(base64Data, "base64");
-      const filePath = `campaigns/${req.uid}/${Date.now()}_${payload.mediaFileName}`;
-      const file = bucket.file(filePath);
-      await file.save(buffer, {
-        metadata: { contentType: payload.mediaMimeType || "application/octet-stream" }
-      });
-      await file.makePublic();
-      mediaUrl = `https://storage.googleapis.com/${bucket.name}/${filePath}`;
+      const safeFileName = String(payload.mediaFileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+      const filePath = `campaigns/${req.uid}/${Date.now()}_${safeFileName}`;
+      mediaUrl = await saveBufferToStorage(
+        buffer,
+        filePath,
+        payload.mediaMimeType || "application/octet-stream"
+      );
+    }
+
+    const rawMimeType = String(payload.mediaMimeType || "").toLowerCase();
+    let resolvedMediaType = String(payload.mediaType || "").trim().toLowerCase();
+    if ((!resolvedMediaType || resolvedMediaType === "none") && (mediaUrl || payload.mediaBase64)) {
+      if (rawMimeType.startsWith("video/") || /\.(mp4|mov|webm|mkv)(\?|$)/i.test(mediaUrl)) {
+        resolvedMediaType = "video";
+      } else if (
+        rawMimeType.startsWith("image/") ||
+        /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(mediaUrl)
+      ) {
+        resolvedMediaType = "photo";
+      } else {
+        resolvedMediaType = "photo";
+      }
+    }
+    if (!resolvedMediaType) {
+      resolvedMediaType = "none";
     }
 
     const status = isDraft
@@ -3159,7 +3231,7 @@ app.post(
       adText: adText.slice(0, 1000),
       postText: adText.slice(0, 1000),
       mediaUrl,
-      mediaType: payload.mediaType || "none",
+      mediaType: resolvedMediaType,
       buttonText: payload.buttonText || "Open",
       buttonUrl: payload.buttonUrl || "",
       budget: budgetUsd,
@@ -3237,16 +3309,27 @@ app.post(
         return { id: campaignId, campaign: campaignRecord, transaction: spendTx };
       });
 
+      let dispatchSummary = {
+        eligibleChannelsCount: 0,
+        publishedChannelsCount: 0
+      };
+
       if (status === "active") {
         const campaignSnap = await collections.campaigns.doc(campaignId).get();
-        await dispatchCampaign(campaignSnap);
+        dispatchSummary = await dispatchCampaign(campaignSnap);
       }
+
+      const freshCampaignSnap = await collections.campaigns.doc(campaignId).get();
+      const latestCampaign = freshCampaignSnap.exists
+        ? { id: freshCampaignSnap.id, ...freshCampaignSnap.data() }
+        : created.campaign;
 
       return res.status(201).json({
         success: true,
         id: created.id,
-        campaign: created.campaign,
-        transaction: created.transaction
+        campaign: latestCampaign,
+        transaction: created.transaction,
+        dispatchSummary
       });
     } catch (err) {
       return res.status(400).json({ error: err.message || "تعذر إنشاء الحملة" });
