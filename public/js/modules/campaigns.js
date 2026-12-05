@@ -424,6 +424,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   let liveStatsTimerId = null;
   let liveStatsVisibilityBound = false;
   let liveStatsEventBound = false;
+  let selectChannelEventBound = false;
 
   // أزرار التنقل الرئيسية في قسم الترويج
   const toggleCreateBtn =
@@ -471,6 +472,14 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const publishLogsListEl = document.getElementById("publish-logs-list");
 
   const panelsGroupSelector = "#section-campaigns .collapsible-panel";
+
+  function isUserEditingInsideCampaignsList() {
+    if (!myCampaignsListEl || typeof document === "undefined") return false;
+    const activeEl = document.activeElement;
+    if (!activeEl || !myCampaignsListEl.contains(activeEl)) return false;
+    const tag = String(activeEl.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(activeEl.isContentEditable);
+  }
 
   function getEditingCampaignId() {
     return String(editingIdInput?.value || "").trim();
@@ -1329,7 +1338,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const nextList = mergeCampaignsWithLiveStats(prevList, liveData);
     if (hasCampaignMetricsChanged(prevList, nextList)) {
       campaignsCache = nextList;
-      paintCampaignsFromCache(userId);
+      if (!isUserEditingInsideCampaignsList()) {
+        paintCampaignsFromCache(userId);
+      }
     }
   }
 
@@ -1357,7 +1368,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
           : freshCampaigns;
         if (hasCampaignMetricsChanged(campaignsCache, mergedWithLive)) {
           campaignsCache = mergedWithLive;
-          paintCampaignsFromCache(userId);
+          if (!isUserEditingInsideCampaignsList()) {
+            paintCampaignsFromCache(userId);
+          }
         }
         if (liveData) {
           const liveBalance = extractBalanceFromPayload(liveData);
@@ -1374,6 +1387,51 @@ export function initCampaignsModule(apiServiceOrCtx) {
     } catch {
       return null;
     }
+  }
+
+  async function handleSelectCampaignChannelFromExternalEvent(channelId) {
+    const cleanChannelId = String(channelId || "").trim();
+    if (!cleanChannelId) return;
+
+    if (!getEditingCampaignId()) {
+      resetCampaignForm();
+    }
+
+    selectedChannelIdsForCampaign.add(cleanChannelId);
+    if (openTargetCheckbox) {
+      openTargetCheckbox.checked = false;
+    }
+    syncBudgetAndBalanceState();
+
+    if (!verifiedChannelsCache.length) {
+      await fetchAndRenderVerifiedChannels();
+    } else {
+      renderWizardSelectableChannels();
+    }
+    updateSelectedChannelsBadge();
+
+    showOnlyPanel("create-campaign-panel", panelsGroupSelector);
+    highlightTopNavButton(null);
+    goToCampaignStep(currentCampaignStep || 1);
+    if (currentCampaignStep === 3) {
+      renderStep3SummaryAndPreview();
+    }
+    await refreshAdvertiserBalance();
+    showToast("تم تحديد القناة للحملة — أكمل بيانات إعلانك");
+  }
+
+  function bindSelectChannelEventListener() {
+    if (selectChannelEventBound || typeof window === "undefined") return;
+    selectChannelEventBound = true;
+
+    window.addEventListener("telega:select-campaign-channel", (event) => {
+      const detail = event?.detail;
+      const channelId =
+        typeof detail === "string"
+          ? detail
+          : detail?.channelId ?? detail?.id ?? "";
+      handleSelectCampaignChannelFromExternalEvent(channelId).catch(() => {});
+    });
   }
 
   function bindLiveStatsEventListener() {
@@ -1414,6 +1472,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }, LIVE_STATS_INTERVAL_MS);
   }
 
+  bindSelectChannelEventListener();
   startLiveCampaignStatsPolling();
 
   function renderVerifiedChannelsList() {
