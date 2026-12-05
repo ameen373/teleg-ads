@@ -433,7 +433,6 @@ export async function bootstrapApp() {
     }
   }
 
-  // 1. Smart User & Referral Detection
   const tgUser = tg?.initDataUnsafe?.user || {};
   const fullName =
     [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") || "Telegram User";
@@ -446,7 +445,6 @@ export async function bootstrapApp() {
   const incomingRef = getReferralCodeFromUrl(tg);
   const getUserId = () => currentUserId;
 
-  // 2. Smart Language Detection & Translations
   const detectedLang = detectSmartLanguage(tgUser.language_code);
   setLanguage(detectedLang);
   if (typeof applyTranslations === "function") {
@@ -457,7 +455,6 @@ export async function bootstrapApp() {
     }
   }
 
-  // 3. Render Public Profile Info, User Badge & Bottom Nav Avatar
   const nameEl = document.getElementById("user-display-name");
   const avatarEl = document.getElementById("user-avatar");
   const navAvatarEl = document.getElementById("nav-user-avatar");
@@ -474,7 +471,6 @@ export async function bootstrapApp() {
   const uidInput = document.getElementById("activeUserIdInput");
   if (uidInput) uidInput.value = currentUserId;
 
-  // 4. Sync with Backend & Verify Strict Owner Privilege via initData
   const initDataRaw = typeof tg?.initData === "string" ? tg.initData : "";
   const apiClient = new ApiService(initDataRaw);
   if (typeof apiClient.setUserId === "function") {
@@ -542,7 +538,6 @@ export async function bootstrapApp() {
     }
   }
 
-  // حسم إظهار أو إزالة عناصر الإدارة فوراً بناءً على تحقق الخادم الصارم
   enforceAdminVisibility(isOwner);
 
   const refreshWalletAndReferrals = async () => {
@@ -552,7 +547,6 @@ export async function bootstrapApp() {
     await renderReferralSection(currentUserId, botUsername);
   };
 
-  // 5. Initialize Modules
   const modCtx = {
     api: apiClient,
     userId: currentUserId,
@@ -581,15 +575,14 @@ export async function bootstrapApp() {
       if (isSectionCurrentlyActive("section-channels")) {
         channelsCtrl?.loadChannels?.();
       }
+      if (isSectionCurrentlyActive("section-wallet") && typeof refreshWallet === "function") {
+        refreshWallet(currentUserId, incomingRef).catch(() => {});
+      }
     });
   }
 
   if (typeof initWalletAndReferralModule === "function") {
-    initWalletAndReferralModule(
-      secretTelegramId || currentUserId,
-      botUsername,
-      incomingRef
-    );
+    initWalletAndReferralModule(currentUserId, botUsername, incomingRef);
   }
 
   if (typeof bindWalletEvents === "function") {
@@ -626,6 +619,9 @@ export async function bootstrapApp() {
         sectionId === "section-referral" ||
         sectionId === "section-referrals"
       ) {
+        if (sectionId === "section-wallet" && typeof refreshWallet === "function") {
+          refreshWallet(currentUserId, incomingRef).catch(() => {});
+        }
         renderReferralSection(currentUserId, botUsername).catch(() => {});
       }
     });
@@ -648,7 +644,6 @@ export async function bootstrapApp() {
     });
   }
 
-  // 6. Account, Notifications & Referral Interactive Controls
   const triggerLanguageModal = () => {
     if (typeof openLanguageModal === "function") {
       openLanguageModal(() => {
@@ -787,9 +782,11 @@ export async function bootstrapApp() {
     closeNotificationsSurfaces({ includeModal: true, includeDrawer: true });
   });
 
+  if (typeof refreshWallet === "function") {
+    refreshWallet(currentUserId, incomingRef).catch(() => {});
+  }
   renderReferralSection(currentUserId, botUsername).catch(() => {});
 
-  // 7. Reveal App Smoothly & Position Active Pill
   document.getElementById("app-loader")?.classList.add("hidden");
   document.getElementById("app-container")?.classList.remove("hidden");
   requestAnimationFrame(() => {
