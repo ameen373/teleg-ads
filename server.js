@@ -1351,8 +1351,10 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       trackedViews: preservedPreviousViews,
       settledAmount: preservedSettledAmount,
       unbilledCostUsd: preservedUnbilledCostUsd,
+      deletedFromChannel: false,
       status: "published",
       publishedAt: Date.now(),
+      lastCheckedAt: Date.now(),
       lastViewSyncAt: Date.now(),
       updatedAt: Date.now()
     },
@@ -1465,6 +1467,16 @@ async function dispatchCampaign(campaignDoc) {
   };
 }
 
+function isTelegramMessageMissingError(errorMessage) {
+  const msg = String(errorMessage || "").toLowerCase();
+  return (
+    msg.includes("message to forward not found") ||
+    msg.includes("message_id_invalid") ||
+    msg.includes("message not found") ||
+    msg.includes("message identifier is not specified")
+  );
+}
+
 async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
 
@@ -1472,7 +1484,7 @@ async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") 
     console.warn(
       `[syncViewsAndSettle views skipped] (log=${logId}, from=${channelChatId}, msg=${messageId}): VIEWS_CHECK_CHAT_ID is not configured.`
     );
-    return null;
+    return { views: null, deletedFromChannel: false };
   }
 
   let forwarded = null;
@@ -1485,15 +1497,19 @@ async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") 
     });
 
     if (typeof forwarded?.views === "number" && Number.isFinite(forwarded.views)) {
-      return Math.max(0, Number(forwarded.views));
+      return { views: Math.max(0, Number(forwarded.views)), deletedFromChannel: false };
     }
-    return null;
+    return { views: null, deletedFromChannel: false };
   } catch (err) {
+    const errMsg = err?.message || String(err);
     console.warn(
       `[syncViewsAndSettle forwardMessage error] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}):`,
-      err?.message || err
+      errMsg
     );
-    return null;
+    if (isTelegramMessageMissingError(errMsg)) {
+      return { views: null, deletedFromChannel: true };
+    }
+    return { views: null, deletedFromChannel: false };
   } finally {
     if (forwarded?.message_id) {
       await telegramApi("deleteMessage", {
@@ -1504,6 +1520,8 @@ async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") 
   }
 }
 
+const VIEWS_SYNC_BATCH_SIZE = 20;
+
 async function syncViewsAndSettle() {
   if (!BOT_TOKEN || !sanitizeEnvId(VIEWS_CHECK_CHAT_ID)) return { syncedLogs: 0 };
 
@@ -1511,15 +1529,45 @@ async function syncViewsAndSettle() {
   let syncedLogs = 0;
   const exhaustedCampaignIds = new Set();
 
-  for (const logDoc of logsSnap.docs) {
-    const log = logDoc.data();
-    if (!log.messageId || log.status === "completed" || log.status === "ended") continue;
+  const eligibleLogs = logsSnap.docs
+    .map((docSnap) => ({ docSnap, data: docSnap.data() || {} }))
+    .filter(({ data }) => {
+      const statusLower = String(data.status || "").toLowerCase();
+      if (!data.messageId) return false;
+      if (data.deletedFromChannel === true) return false;
+      if (
+        statusLower === "completed" ||
+        statusLower === "ended" ||
+        statusLower === "paused" ||
+        statusLower === "deleted" ||
+        statusLower === "deleted_by_publisher"
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const aChecked = toTimeMs(a.data.lastCheckedAt ?? a.data.lastViewSyncAt ?? 0);
+      const bChecked = toTimeMs(b.data.lastCheckedAt ?? b.data.lastViewSyncAt ?? 0);
+      return aChecked - bChecked;
+    })
+    .slice(0, VIEWS_SYNC_BATCH_SIZE);
 
+  for (const { docSnap: logDoc, data: log } of eligibleLogs) {
+    const checkTimestamp = Date.now();
     const campaignRef = collections.campaigns.doc(log.campaignId);
     const channelRef = collections.channels.doc(log.channelId);
 
     const [campaignSnap, channelSnap] = await Promise.all([campaignRef.get(), channelRef.get()]);
-    if (!campaignSnap.exists || !channelSnap.exists) continue;
+    if (!campaignSnap.exists || !channelSnap.exists) {
+      await logDoc.ref
+        .update({
+          lastCheckedAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        })
+        .catch(() => {});
+      continue;
+    }
 
     const campaign = campaignSnap.data();
     const channel = channelSnap.data();
@@ -1528,17 +1576,40 @@ async function syncViewsAndSettle() {
     const campaignRemaining = Number(
       campaign.remainingBudgetUsd ?? campaign.remainingBudget ?? 0
     );
-    if (!isCampaignActive || campaignRemaining <= 0) continue;
+    if (!isCampaignActive || campaignRemaining <= 0) {
+      await logDoc.ref
+        .update({
+          lastCheckedAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        })
+        .catch(() => {});
+      continue;
+    }
 
     const previousRunViews = Number(log.previousRunViews || 0);
     const previousRecordedViews = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
     let currentViews = previousRecordedViews;
 
-    const forwardedViews = await fetchForwardedMessageViews(
+    const { views: forwardedViews, deletedFromChannel } = await fetchForwardedMessageViews(
       channel.chatId,
       log.messageId,
       logDoc.id
     );
+
+    if (deletedFromChannel) {
+      await logDoc.ref
+        .update({
+          deletedFromChannel: true,
+          status: "deleted_by_publisher",
+          lastCheckedAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        })
+        .catch(() => {});
+      if (log.campaignId) {
+        await syncCampaignPublishedStats(log.campaignId).catch(() => {});
+      }
+      continue;
+    }
 
     if (typeof forwardedViews === "number") {
       const cumulativeViews = previousRunViews + forwardedViews;
@@ -1546,7 +1617,16 @@ async function syncViewsAndSettle() {
     }
 
     const newViews = Math.max(0, currentViews - previousRecordedViews);
-    if (newViews <= 0) continue;
+    if (newViews <= 0) {
+      await logDoc.ref
+        .update({
+          lastCheckedAt: checkTimestamp,
+          lastViewSyncAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        })
+        .catch(() => {});
+      continue;
+    }
 
     const publisherId = String(
       channel.ownerId || channel.ownerTelegramId || ""
@@ -1579,13 +1659,24 @@ async function syncViewsAndSettle() {
       );
       const effectiveCurrentViews = Math.max(latestCountedViews, currentViews);
       const deltaViews = effectiveCurrentViews - latestCountedViews;
-      if (deltaViews <= 0) return;
+      if (deltaViews <= 0) {
+        tx.update(logDoc.ref, {
+          lastCheckedAt: checkTimestamp,
+          lastViewSyncAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        });
+        return;
+      }
 
       const campData = freshCampaign.data() || {};
       const latestRemaining = Number(
         campData.remainingBudgetUsd ?? campData.remainingBudget ?? 0
       );
       if (latestRemaining <= 0) {
+        tx.update(logDoc.ref, {
+          lastCheckedAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        });
         tx.update(campaignRef, { status: "paused", updatedAt: Date.now() });
         budgetExhausted = true;
         return;
@@ -1649,8 +1740,9 @@ async function syncViewsAndSettle() {
         trackedViews: effectiveCurrentViews,
         unbilledCostUsd: nextUnbilledCostUsd,
         settledAmount: roundMoney(Number(freshLogData.settledAmount || 0) + chargeableCost),
-        lastViewSyncAt: Date.now(),
-        updatedAt: Date.now()
+        lastCheckedAt: checkTimestamp,
+        lastViewSyncAt: checkTimestamp,
+        updatedAt: checkTimestamp
       });
 
       tx.update(campaignRef, {
@@ -4480,17 +4572,36 @@ app.get(
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
     await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
-    const [usersSnap, channelsSnap, campaignsSnap] = await Promise.all([
+    const [usersSnap, channelsSnap, campaignsCountSnap, allCampaignsSnap] = await Promise.all([
       collections.users.count().get(),
       collections.channels.count().get(),
-      collections.campaigns.count().get()
+      collections.campaigns.count().get(),
+      collections.campaigns.get()
     ]);
+
+    const totalVolume = roundMoney(
+      allCampaignsSnap.docs.reduce((sum, docSnap) => {
+        const c = docSnap.data() || {};
+        const statusLower = String(c.status || "").toLowerCase();
+        if (statusLower === "draft") return sum;
+        const campaignValue = Number(
+          c.spentUsd ??
+            c.spentBudget ??
+            c.spentAmount ??
+            c.budgetUsd ??
+            c.totalBudget ??
+            c.budget ??
+            0
+        );
+        return sum + (Number.isFinite(campaignValue) && campaignValue > 0 ? campaignValue : 0);
+      }, 0)
+    );
 
     res.json({
       totalUsers: usersSnap.data().count,
       totalChannels: channelsSnap.data().count,
-      activeCampaigns: campaignsSnap.data().count,
-      totalVolume: 0
+      activeCampaigns: campaignsCountSnap.data().count,
+      totalVolume
     });
   })
 );
