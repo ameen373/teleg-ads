@@ -192,7 +192,7 @@ export function createViewsManager({
           .update({
             messageId: null,
             lastCheckedAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: new Date().toISOString()
           })
           .catch(() => {});
         continue;
@@ -206,7 +206,7 @@ export function createViewsManager({
         await logDoc.ref
           .update({
             lastCheckedAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: new Date().toISOString()
           })
           .catch(() => {});
         continue;
@@ -224,7 +224,7 @@ export function createViewsManager({
         await logDoc.ref
           .update({
             lastCheckedAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: new Date().toISOString()
           })
           .catch(() => {});
         continue;
@@ -248,7 +248,7 @@ export function createViewsManager({
           .update({
             messageId: null,
             lastCheckedAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: new Date().toISOString()
           })
           .catch(() => {});
         continue;
@@ -261,7 +261,7 @@ export function createViewsManager({
             deletedFromChannel: true,
             status: "deleted_by_publisher",
             lastCheckedAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: new Date().toISOString()
           })
           .catch(() => {});
         if (log.campaignId && typeof syncCampaignPublishedStats === "function") {
@@ -283,7 +283,7 @@ export function createViewsManager({
             messageId: validMessageId,
             lastCheckedAt: checkTimestamp,
             lastViewSyncAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: new Date().toISOString()
           })
           .catch(() => {});
         continue;
@@ -334,7 +334,7 @@ export function createViewsManager({
             messageId: freshValidMsgId,
             lastCheckedAt: checkTimestamp,
             lastViewSyncAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: nowIso
           });
           return;
         }
@@ -346,9 +346,9 @@ export function createViewsManager({
             trackedViews: effectiveCurrentViews,
             lastCheckedAt: checkTimestamp,
             lastViewSyncAt: checkTimestamp,
-            updatedAt: checkTimestamp
+            updatedAt: nowIso
           });
-          tx.update(campaignRef, { status: "paused", updatedAt: Date.now() });
+          tx.update(campaignRef, { status: "paused", updatedAt: nowIso });
           budgetExhausted = true;
           return;
         }
@@ -432,7 +432,7 @@ export function createViewsManager({
           settledAmount: nextLogSettledExact,
           lastCheckedAt: checkTimestamp,
           lastViewSyncAt: checkTimestamp,
-          updatedAt: checkTimestamp
+          updatedAt: nowIso
         });
 
         tx.update(campaignRef, {
@@ -444,7 +444,7 @@ export function createViewsManager({
           totalViews: Number(campData.totalViews || 0) + deltaViews,
           "stats.totalViews": Number(campData.stats?.totalViews || 0) + deltaViews,
           status: newRemainingBudgetExact <= 0 ? "paused" : campData.status,
-          updatedAt: Date.now()
+          updatedAt: nowIso
         });
 
         const chData = freshChannel.data() || {};
@@ -454,7 +454,7 @@ export function createViewsManager({
             roundExact(chData.totalEarned || 0, 6) + netPublisherEarningsExact,
             6
           ),
-          updatedAt: Date.now()
+          updatedAt: nowIso
         });
 
         if (
@@ -487,9 +487,9 @@ export function createViewsManager({
               userId: txPublisherId,
               sourceType: "ad_payout",
               sourceId: logDoc.id,
-              grossAmountUsd: settledChargeExact,
-              commissionPaidUsd: referralCommissionExact,
-              netAmountUsd: netPublisherEarningsExact,
+              grossAmountUsd: roundExact(settledChargeExact, 6),
+              commissionPaidUsd: roundExact(referralCommissionExact, 6),
+              netAmountUsd: roundExact(netPublisherEarningsExact, 6),
               released: false,
               earnedAt: nowIso,
               releaseAt: releaseAtIso
@@ -552,9 +552,9 @@ export function createViewsManager({
               userId: referrerId,
               sourceType: "referral_commission",
               sourceId: logDoc.id,
-              grossAmountUsd: referralCommissionExact,
-              commissionPaidUsd: 0,
-              netAmountUsd: referralCommissionExact,
+              grossAmountUsd: roundExact(referralCommissionExact, 6),
+              commissionPaidUsd: roundExact(0, 6),
+              netAmountUsd: roundExact(referralCommissionExact, 6),
               released: false,
               earnedAt: nowIso,
               releaseAt: releaseAtIso
@@ -628,7 +628,7 @@ export function createViewsManager({
           botHasAdmin: hasAdmin,
           botIsAdmin: hasAdmin,
           status: nextStatus,
-          updatedAt: Date.now()
+          updatedAt: new Date().toISOString()
         });
 
         const ownerId = ch.ownerId || ch.ownerTelegramId;
@@ -645,7 +645,7 @@ export function createViewsManager({
           botHasAdmin: false,
           botIsAdmin: false,
           status: "permission_lost",
-          updatedAt: Date.now()
+          updatedAt: new Date().toISOString()
         });
       }
     }
@@ -653,6 +653,7 @@ export function createViewsManager({
 
   async function activateDueScheduledCampaigns() {
     const now = new Date();
+    const nowIso = now.toISOString();
     const schedSnap = await collections.campaigns
       .where("status", "==", "scheduled")
       .get();
@@ -660,11 +661,135 @@ export function createViewsManager({
     for (const campDoc of schedSnap.docs) {
       const camp = campDoc.data();
       const dueTime = camp.scheduledAt || camp.scheduleAt;
-      if (dueTime && new Date(dueTime) <= now) {
-        await campDoc.ref.update({
-          status: "active",
-          updatedAt: Date.now()
+      if (!dueTime || new Date(dueTime) > now) continue;
+
+      const advertiserId = String(
+        camp.advertiserId || camp.advertiserTelegramId || ""
+      ).trim();
+      const campaignBudgetExact = roundExact(
+        camp.budgetUsd ?? camp.totalBudget ?? camp.budget ?? 0,
+        6
+      );
+
+      if (advertiserId && typeof ensureUserDoc === "function") {
+        await ensureUserDoc(advertiserId, {
+          telegram_user_id: advertiserId,
+          telegramId: advertiserId
+        }).catch(() => {});
+      }
+
+      let activated = false;
+
+      await db.runTransaction(async (tx) => {
+        const freshCampSnap = await tx.get(campDoc.ref);
+        if (!freshCampSnap.exists) return;
+
+        const freshCamp = freshCampSnap.data() || {};
+        if (String(freshCamp.status || "").toLowerCase() !== "scheduled") return;
+
+        const freshDueTime = freshCamp.scheduledAt || freshCamp.scheduleAt;
+        if (!freshDueTime || new Date(freshDueTime) > now) return;
+
+        const txAdvertiserId = String(
+          freshCamp.advertiserId || freshCamp.advertiserTelegramId || advertiserId || ""
+        ).trim();
+        const budgetToChargeExact = roundExact(
+          freshCamp.budgetUsd ??
+            freshCamp.totalBudget ??
+            freshCamp.budget ??
+            campaignBudgetExact,
+          6
+        );
+
+        if (!txAdvertiserId || budgetToChargeExact <= 0) {
+          tx.update(campDoc.ref, {
+            status: "paused",
+            updatedAt: nowIso
+          });
+          return;
+        }
+
+        const userRef = collections.users.doc(txAdvertiserId);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists) {
+          tx.update(campDoc.ref, {
+            status: "paused",
+            updatedAt: nowIso
+          });
+          return;
+        }
+
+        const userData = userSnap.data() || {};
+        const currentBalanceExact = roundExact(
+          userData.balanceUsd ?? userData.advertiserBalance ?? 0,
+          6
+        );
+
+        if (currentBalanceExact < budgetToChargeExact) {
+          tx.update(campDoc.ref, {
+            status: "paused",
+            updatedAt: nowIso
+          });
+          return;
+        }
+
+        const nextBalanceExact = roundExact(currentBalanceExact - budgetToChargeExact, 6);
+        const nextTotalSpentExact = roundExact(
+          roundExact(userData.totalSpentUsd ?? 0, 6) + budgetToChargeExact,
+          6
+        );
+        const remainingBudgetExact = roundExact(
+          freshCamp.remainingBudgetUsd ??
+            freshCamp.remainingBudget ??
+            budgetToChargeExact,
+          6
+        );
+
+        tx.update(userRef, {
+          balanceUsd: nextBalanceExact,
+          advertiserBalance: nextBalanceExact,
+          totalSpentUsd: nextTotalSpentExact,
+          updatedAt: nowIso
         });
+
+        tx.update(campDoc.ref, {
+          status: "active",
+          budget: budgetToChargeExact,
+          budgetUsd: budgetToChargeExact,
+          totalBudget: budgetToChargeExact,
+          remainingBudget: remainingBudgetExact,
+          remainingBudgetUsd: remainingBudgetExact,
+          updatedAt: nowIso
+        });
+
+        const spendTxId =
+          typeof generateId === "function"
+            ? generateId("tx")
+            : `tx_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+        tx.set(
+          collections.transactions.doc(spendTxId),
+          createTransactionRecord({
+            id: spendTxId,
+            userId: txAdvertiserId,
+            userTelegramId: txAdvertiserId,
+            walletType: "advertiser",
+            type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
+            status: TRANSACTION_STATUS.COMPLETED,
+            amountUsd: budgetToChargeExact,
+            feeUsd: 0,
+            netAmountUsd: budgetToChargeExact,
+            campaignId: campDoc.id,
+            notes: `خصم ميزانية الحملة المجدولة (${freshCamp.title || campDoc.id}) عند التفعيل`,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          })
+        );
+
+        activated = true;
+      });
+
+      if (activated) {
         const freshDoc = await campDoc.ref.get();
         if (typeof dispatchCampaign === "function") {
           await dispatchCampaign(freshDoc);
