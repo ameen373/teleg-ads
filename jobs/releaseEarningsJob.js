@@ -122,31 +122,25 @@ export async function triggerPassiveMonitoringIfDue({
     return;
   }
 
-  const stateRef = collections.systemState.doc("monitoring_lock");
-  let shouldRun = false;
+  inMemoryLastSyncAt = now;
 
-  if (force) {
-    shouldRun = true;
-    await stateRef.set({ lastRunAt: now }, { merge: true }).catch(() => {});
-  } else {
+  const stateRef = collections.systemState.doc("monitoring_lock");
+  let shouldRun = Boolean(force);
+
+  if (!shouldRun) {
     try {
-      shouldRun = await db.runTransaction(async (tx) => {
-        const snap = await tx.get(stateRef);
-        const data = snap.exists ? snap.data() || {} : {};
-        const lastRunAt = Number(data.lastRunAt || 0);
-        if (now - lastRunAt < effectiveIntervalMs) {
-          return false;
-        }
-        tx.set(stateRef, { lastRunAt: now }, { merge: true });
-        return true;
-      });
+      const snap = await stateRef.get();
+      const data = snap.exists ? snap.data() || {} : {};
+      const lastRunAt = Number(data.lastRunAt || 0);
+      shouldRun = now - lastRunAt >= effectiveIntervalMs;
     } catch {
       shouldRun = true;
     }
   }
 
-  inMemoryLastSyncAt = now;
   if (!shouldRun) return;
+
+  await stateRef.set({ lastRunAt: now }, { merge: true }).catch(() => {});
 
   try {
     await activateDueScheduledCampaigns();
