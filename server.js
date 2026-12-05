@@ -695,15 +695,14 @@ async function releaseMatureEarningsForUser(uid) {
       const holdData = freshSnap.data() || {};
       if (!holdData.released && toTimeMs(holdData.releaseAt) <= nowMs) {
         totalToReleaseExact = roundExact(
-          totalToReleaseExact + Number(holdData.netAmountUsd || 0),
+          totalToReleaseExact + roundExact(holdData.netAmountUsd || 0, 6),
           6
         );
         validDocs.push(ref);
       }
     }
 
-    const totalToRelease = roundMoney(totalToReleaseExact);
-    if (totalToRelease <= 0 || validDocs.length === 0) return;
+    if (totalToReleaseExact <= 0 || validDocs.length === 0) return;
 
     const userData = userSnap.data() || {};
     const currentPending = roundExact(userData.pendingEarningsUsd || 0, 6);
@@ -3830,10 +3829,23 @@ app.get(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     await triggerPassiveMonitoringIfDue();
-    const snap = await collections.postLogs.orderBy("publishedAt", "desc").limit(50).get();
-    const logs = snap.docs
-      .map((d) => d.data())
-      .filter((l) => l.advertiserId === req.uid || l.publisherId === req.uid);
+    const [advertiserSnap, publisherSnap] = await Promise.all([
+      collections.postLogs.where("advertiserId", "==", req.uid).get(),
+      collections.postLogs.where("publisherId", "==", req.uid).get()
+    ]);
+
+    const mergedByKey = new Map();
+    for (const docSnap of [...advertiserSnap.docs, ...publisherSnap.docs]) {
+      const logData = docSnap.data() || {};
+      const key = String(logData.id || docSnap.id);
+      if (!mergedByKey.has(key)) {
+        mergedByKey.set(key, { id: docSnap.id, ...logData });
+      }
+    }
+
+    const logs = Array.from(mergedByKey.values()).sort(
+      (a, b) => toTimeMs(b?.publishedAt) - toTimeMs(a?.publishedAt)
+    );
     res.json({ logs });
   })
 );
