@@ -742,8 +742,7 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
     }
 
     await userRef.update(profileUpdates);
-    const updatedSnap = await userRef.get();
-    return updatedSnap.data() || { ...snapshot.data(), ...profileUpdates };
+    return { ...snapshot.data(), ...profileUpdates };
   } catch (error) {
     console.error("[Firestore upsertTelegramUser Error]:", error);
     throw error;
