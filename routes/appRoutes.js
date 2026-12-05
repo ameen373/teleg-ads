@@ -109,7 +109,6 @@ router.post(
   "/auth/sync",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
     await upsertTelegramUser(req.tgUser);
     const fullName =
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
