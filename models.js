@@ -247,6 +247,14 @@ export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, start
 }
 
 // دوال التحقق وتقريب المبالغ
+export function roundExact(amount, decimals = 6) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return 0;
+  const safeDecimals = Math.max(0, Math.min(12, Math.floor(Number(decimals) || 6)));
+  const factor = Math.pow(10, safeDecimals);
+  return Math.round((num + Number.EPSILON) * factor) / factor;
+}
+
 export function roundMoney(amount) {
   const num = Number(amount);
   if (!Number.isFinite(num)) return 0;
