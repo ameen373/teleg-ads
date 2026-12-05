@@ -573,25 +573,39 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
 export async function syncViewsAndSettle() {
   if (!BOT_TOKEN || !sanitizeEnvId(VIEWS_CHECK_CHAT_ID)) return { syncedLogs: 0 };
 
-  const logsSnap = await collections.postLogs.get();
+  const batchSize = Math.max(1, Number(VIEWS_SYNC_BATCH_SIZE) || 20);
+  const fetchLimit = Math.max(batchSize * 3, 50);
+
+  let logsSnap;
+  try {
+    logsSnap = await collections.postLogs
+      .where("status", "==", "published")
+      .orderBy("lastCheckedAt", "asc")
+      .limit(fetchLimit)
+      .get();
+  } catch {
+    logsSnap = await collections.postLogs
+      .where("status", "==", "published")
+      .limit(fetchLimit)
+      .get();
+  }
+
+  if (logsSnap.empty) {
+    return { syncedLogs: 0 };
+  }
+
   let syncedLogs = 0;
   const exhaustedCampaignIds = new Set();
+  const campaignCache = new Map();
+  const channelCache = new Map();
 
   const eligibleLogs = logsSnap.docs
     .map((docSnap) => ({ docSnap, data: docSnap.data() || {} }))
     .filter(({ data }) => {
       const statusLower = String(data.status || "").toLowerCase();
+      if (statusLower !== "published") return false;
       if (!data.messageId) return false;
       if (data.deletedFromChannel === true) return false;
-      if (
-        statusLower === "completed" ||
-        statusLower === "ended" ||
-        statusLower === "paused" ||
-        statusLower === "deleted" ||
-        statusLower === "deleted_by_publisher"
-      ) {
-        return false;
-      }
       return true;
     })
     .sort((a, b) => {
@@ -599,14 +613,45 @@ export async function syncViewsAndSettle() {
       const bChecked = toTimeMs(b.data.lastCheckedAt ?? b.data.lastViewSyncAt ?? 0);
       return aChecked - bChecked;
     })
-    .slice(0, VIEWS_SYNC_BATCH_SIZE);
+    .slice(0, batchSize);
+
+  if (eligibleLogs.length === 0) {
+    return { syncedLogs: 0 };
+  }
 
   for (const { docSnap: logDoc, data: log } of eligibleLogs) {
     const checkTimestamp = Date.now();
-    const campaignRef = collections.campaigns.doc(log.campaignId);
-    const channelRef = collections.channels.doc(log.channelId);
+    const campaignId = String(log.campaignId || "").trim();
+    const channelId = String(log.channelId || "").trim();
 
-    const [campaignSnap, channelSnap] = await Promise.all([campaignRef.get(), channelRef.get()]);
+    if (!campaignId || !channelId) {
+      await logDoc.ref
+        .update({
+          lastCheckedAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        })
+        .catch(() => {});
+      continue;
+    }
+
+    const campaignRef = collections.campaigns.doc(campaignId);
+    const channelRef = collections.channels.doc(channelId);
+
+    const [campaignSnap, channelSnap] = await Promise.all([
+      campaignCache.has(campaignId)
+        ? Promise.resolve(campaignCache.get(campaignId))
+        : campaignRef.get().then((snap) => {
+            campaignCache.set(campaignId, snap);
+            return snap;
+          }),
+      channelCache.has(channelId)
+        ? Promise.resolve(channelCache.get(channelId))
+        : channelRef.get().then((snap) => {
+            channelCache.set(channelId, snap);
+            return snap;
+          })
+    ]);
+
     if (!campaignSnap.exists || !channelSnap.exists) {
       await logDoc.ref
         .update({
@@ -653,8 +698,8 @@ export async function syncViewsAndSettle() {
           updatedAt: checkTimestamp
         })
         .catch(() => {});
-      if (log.campaignId) {
-        await syncCampaignPublishedStats(log.campaignId).catch(() => {});
+      if (campaignId) {
+        await syncCampaignPublishedStats(campaignId).catch(() => {});
       }
       continue;
     }
@@ -919,8 +964,8 @@ export async function syncViewsAndSettle() {
       syncedLogs += 1;
     });
 
-    if (budgetExhausted && log.campaignId) {
-      exhaustedCampaignIds.add(String(log.campaignId).trim());
+    if (budgetExhausted && campaignId) {
+      exhaustedCampaignIds.add(campaignId);
     }
   }
 
