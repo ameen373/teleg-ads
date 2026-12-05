@@ -21,6 +21,7 @@ import {
   WITHDRAWAL_STEPS,
   SUPPORTED_LANGUAGES,
   CHANNEL_CATEGORIES,
+  roundExact,
   roundMoney,
   isValidTrc20Address,
   isValidTxid,
@@ -684,7 +685,7 @@ async function releaseMatureEarningsForUser(uid) {
     const userSnap = await tx.get(userRef);
     if (!userSnap.exists) return;
 
-    let totalToRelease = 0;
+    let totalToReleaseExact = 0;
     const validDocs = [];
 
     for (const ref of candidateRefs) {
@@ -692,20 +693,25 @@ async function releaseMatureEarningsForUser(uid) {
       if (!freshSnap.exists) continue;
       const holdData = freshSnap.data() || {};
       if (!holdData.released && toTimeMs(holdData.releaseAt) <= nowMs) {
-        totalToRelease = roundMoney(totalToRelease + Number(holdData.netAmountUsd || 0));
+        totalToReleaseExact = roundExact(
+          totalToReleaseExact + Number(holdData.netAmountUsd || 0),
+          6
+        );
         validDocs.push(ref);
       }
     }
 
+    const totalToRelease = roundMoney(totalToReleaseExact);
     if (totalToRelease <= 0 || validDocs.length === 0) return;
 
     const userData = userSnap.data() || {};
-    const currentPending = roundMoney(userData.pendingEarningsUsd || 0);
-    const currentAvailable = roundMoney(
-      userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
+    const currentPending = roundExact(userData.pendingEarningsUsd || 0, 6);
+    const currentAvailable = roundExact(
+      userData.availableEarningsUsd ?? userData.publisherBalance ?? 0,
+      6
     );
-    const newPending = roundMoney(Math.max(0, currentPending - totalToRelease));
-    const newAvailable = roundMoney(currentAvailable + totalToRelease);
+    const newPending = roundExact(Math.max(0, currentPending - totalToReleaseExact), 6);
+    const newAvailable = roundExact(currentAvailable + totalToReleaseExact, 6);
 
     for (const ref of validDocs) {
       tx.update(ref, {
@@ -1181,11 +1187,13 @@ async function removeCampaignPostsFromChannels(campaignId, mode = "paused", dele
       const accumulatedViews = Number(
         log.countedViews ?? log.trackedViews ?? log.previousRunViews ?? 0
       );
+      const preservedUnbilled = roundExact(log.unbilledCostUsd || 0, 6);
 
       await logDoc.ref.update({
         previousRunViews: accumulatedViews,
         countedViews: accumulatedViews,
         trackedViews: accumulatedViews,
+        unbilledCostUsd: preservedUnbilled,
         messageId: null,
         status: mode,
         removedAt: Date.now(),
@@ -1213,12 +1221,13 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     return { ok: false, reason: "channel_not_eligible" };
   }
 
-  const remaining = Number(
+  const remaining = roundExact(
     campaign.remainingBudgetUsd ??
       campaign.remainingBudget ??
-      Number(campaign.budget || 0) - Number(campaign.spentAmount || 0)
+      Number(campaign.budget || 0) - Number(campaign.spentAmount || 0),
+    6
   );
-  if (remaining < Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE)) {
+  if (remaining <= 0) {
     return { ok: false, reason: "insufficient_budget" };
   }
 
@@ -1243,8 +1252,8 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
         existingData.trackedViews ??
         0
     );
-    preservedSettledAmount = roundMoney(Number(existingData.settledAmount || 0));
-    preservedUnbilledCostUsd = Number(existingData.unbilledCostUsd || 0);
+    preservedSettledAmount = roundExact(Number(existingData.settledAmount || 0), 6);
+    preservedUnbilledCostUsd = roundExact(Number(existingData.unbilledCostUsd || 0), 6);
   } else {
     const duplicateQuery = await collections.postLogs
       .where("campaignId", "==", campaignDoc.id)
@@ -1260,8 +1269,8 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       preservedPreviousViews = Number(
         dupData.previousRunViews ?? dupData.countedViews ?? dupData.trackedViews ?? 0
       );
-      preservedSettledAmount = roundMoney(Number(dupData.settledAmount || 0));
-      preservedUnbilledCostUsd = Number(dupData.unbilledCostUsd || 0);
+      preservedSettledAmount = roundExact(Number(dupData.settledAmount || 0), 6);
+      preservedUnbilledCostUsd = roundExact(Number(dupData.unbilledCostUsd || 0), 6);
     }
   }
 
@@ -1397,8 +1406,9 @@ function matchesSpecificChannel(specificIds, chDoc, ch) {
 
 async function dispatchCampaign(campaignDoc) {
   const campaign = campaignDoc.data();
-  const budgetUsd = roundMoney(
-    campaign.budgetUsd ?? campaign.totalBudget ?? campaign.budget ?? 0
+  const budgetUsd = roundExact(
+    campaign.budgetUsd ?? campaign.totalBudget ?? campaign.budget ?? 0,
+    6
   );
   const t = campaign.targeting || {};
 
@@ -1573,8 +1583,9 @@ async function syncViewsAndSettle() {
     const channel = channelSnap.data();
 
     const isCampaignActive = String(campaign.status || "").toLowerCase() === "active";
-    const campaignRemaining = Number(
-      campaign.remainingBudgetUsd ?? campaign.remainingBudget ?? 0
+    const campaignRemaining = roundExact(
+      campaign.remainingBudgetUsd ?? campaign.remainingBudget ?? 0,
+      6
     );
     if (!isCampaignActive || campaignRemaining <= 0) {
       await logDoc.ref
@@ -1617,7 +1628,8 @@ async function syncViewsAndSettle() {
     }
 
     const newViews = Math.max(0, currentViews - previousRecordedViews);
-    if (newViews <= 0) {
+    const carriedUnbilled = roundExact(log.unbilledCostUsd || 0, 6);
+    if (newViews <= 0 && carriedUnbilled <= 0) {
       await logDoc.ref
         .update({
           lastCheckedAt: checkTimestamp,
@@ -1658,8 +1670,16 @@ async function syncViewsAndSettle() {
         freshLogData.countedViews ?? freshLogData.trackedViews ?? previousRunViews
       );
       const effectiveCurrentViews = Math.max(latestCountedViews, currentViews);
-      const deltaViews = effectiveCurrentViews - latestCountedViews;
-      if (deltaViews <= 0) {
+      const deltaViews = Math.max(0, effectiveCurrentViews - latestCountedViews);
+
+      const campData = freshCampaign.data() || {};
+      const latestRemainingExact = roundExact(
+        campData.remainingBudgetUsd ?? campData.remainingBudget ?? 0,
+        6
+      );
+      const prevUnbilledExact = roundExact(freshLogData.unbilledCostUsd || 0, 6);
+
+      if (deltaViews <= 0 && prevUnbilledExact <= 0) {
         tx.update(logDoc.ref, {
           lastCheckedAt: checkTimestamp,
           lastViewSyncAt: checkTimestamp,
@@ -1668,13 +1688,12 @@ async function syncViewsAndSettle() {
         return;
       }
 
-      const campData = freshCampaign.data() || {};
-      const latestRemaining = Number(
-        campData.remainingBudgetUsd ?? campData.remainingBudget ?? 0
-      );
-      if (latestRemaining <= 0) {
+      if (latestRemainingExact <= 0) {
         tx.update(logDoc.ref, {
+          countedViews: effectiveCurrentViews,
+          trackedViews: effectiveCurrentViews,
           lastCheckedAt: checkTimestamp,
+          lastViewSyncAt: checkTimestamp,
           updatedAt: checkTimestamp
         });
         tx.update(campaignRef, { status: "paused", updatedAt: Date.now() });
@@ -1682,15 +1701,20 @@ async function syncViewsAndSettle() {
         return;
       }
 
-      const cpm = Number(freshChannel.data()?.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
-      const prevUnbilled = Number(freshLogData.unbilledCostUsd || 0);
-      const rawCharge = (deltaViews / 1000) * cpm + prevUnbilled;
-      const desiredChargeableCost = roundMoney(rawCharge);
-      const chargeableCost = roundMoney(Math.min(latestRemaining, desiredChargeableCost));
-      const nextUnbilledCostUsd =
-        chargeableCost > 0
-          ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
-          : Math.max(0, Number(rawCharge.toFixed(8)));
+      const cpm = roundExact(freshChannel.data()?.cpmPrice ?? CONFIG.MIN_CPM_PRICE, 6);
+      const incrementalCostExact = roundExact((deltaViews / 1000) * cpm, 6);
+      const totalAccruedExact = roundExact(prevUnbilledExact + incrementalCostExact, 6);
+
+      // خصم وتحصيل كل ما يمكن تسويته بدقة (حتى الكسور الصغيرة جداً عبر roundExact بـ 6 خانات عشرية)
+      // مع الإبقاء على ما يتجاوز الميزانية المتبقية في unbilledCostUsd لعدم تجاوز الميزانية
+      const settledChargeExact = roundExact(
+        Math.min(latestRemainingExact, totalAccruedExact),
+        6
+      );
+      const nextUnbilledCostUsd = roundExact(
+        Math.max(0, totalAccruedExact - settledChargeExact),
+        6
+      );
 
       const txPublisherId = String(
         freshChannel.data()?.ownerId || freshChannel.data()?.ownerTelegramId || ""
@@ -1698,12 +1722,12 @@ async function syncViewsAndSettle() {
       const publisherRef = txPublisherId ? collections.users.doc(txPublisherId) : null;
       const publisherSnap = publisherRef ? await tx.get(publisherRef) : { exists: false };
 
-      let referralCommission = 0;
+      let referralCommissionExact = 0;
       let referrerId = null;
       let referrerRef = null;
       let referrerSnap = null;
 
-      if (chargeableCost > 0 && publisherSnap.exists) {
+      if (settledChargeExact > 0 && publisherSnap.exists) {
         const pubData = publisherSnap.data() || {};
         const refCandidate = pubData.referredBy || pubData.referredByPublisherId;
         if (refCandidate && String(refCandidate) !== txPublisherId) {
@@ -1711,7 +1735,10 @@ async function syncViewsAndSettle() {
           referrerRef = collections.users.doc(referrerId);
           referrerSnap = await tx.get(referrerRef);
           if (referrerSnap.exists) {
-            referralCommission = roundMoney(chargeableCost * config.referralCommissionRate);
+            referralCommissionExact = roundExact(
+              settledChargeExact * roundExact(config.referralCommissionRate, 6),
+              6
+            );
           } else {
             referrerId = null;
             referrerRef = null;
@@ -1719,59 +1746,81 @@ async function syncViewsAndSettle() {
         }
       }
 
-      const netPublisherEarnings =
-        chargeableCost > 0 ? roundMoney(chargeableCost - referralCommission) : 0;
-      const newRemainingBudget =
-        chargeableCost > 0
-          ? roundMoney(Math.max(0, latestRemaining - chargeableCost))
-          : latestRemaining;
-      const prevSpent = roundMoney(
-        campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
-      );
-      const nextSpent =
-        chargeableCost > 0 ? roundMoney(prevSpent + chargeableCost) : prevSpent;
+      const netPublisherEarningsExact =
+        settledChargeExact > 0
+          ? roundExact(Math.max(0, settledChargeExact - referralCommissionExact), 6)
+          : 0;
 
-      if (newRemainingBudget <= 0) {
+      const newRemainingBudgetExact =
+        settledChargeExact > 0
+          ? roundExact(Math.max(0, latestRemainingExact - settledChargeExact), 6)
+          : latestRemainingExact;
+
+      const prevSpentExact = roundExact(
+        campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0,
+        6
+      );
+      const nextSpentExact =
+        settledChargeExact > 0 ? roundExact(prevSpentExact + settledChargeExact, 6) : prevSpentExact;
+
+      if (newRemainingBudgetExact <= 0) {
         budgetExhausted = true;
       }
+
+      const prevLogSettledExact = roundExact(freshLogData.settledAmount || 0, 6);
+      const nextLogSettledExact = roundExact(prevLogSettledExact + settledChargeExact, 6);
 
       tx.update(logDoc.ref, {
         countedViews: effectiveCurrentViews,
         trackedViews: effectiveCurrentViews,
         unbilledCostUsd: nextUnbilledCostUsd,
-        settledAmount: roundMoney(Number(freshLogData.settledAmount || 0) + chargeableCost),
+        settledAmount: nextLogSettledExact,
         lastCheckedAt: checkTimestamp,
         lastViewSyncAt: checkTimestamp,
         updatedAt: checkTimestamp
       });
 
       tx.update(campaignRef, {
-        remainingBudgetUsd: newRemainingBudget,
-        remainingBudget: newRemainingBudget,
-        spentUsd: nextSpent,
-        spentBudget: nextSpent,
-        spentAmount: nextSpent,
+        remainingBudgetUsd: newRemainingBudgetExact,
+        remainingBudget: newRemainingBudgetExact,
+        spentUsd: nextSpentExact,
+        spentBudget: nextSpentExact,
+        spentAmount: nextSpentExact,
         totalViews: Number(campData.totalViews || 0) + deltaViews,
         "stats.totalViews": Number(campData.stats?.totalViews || 0) + deltaViews,
-        status: newRemainingBudget <= 0 ? "paused" : campData.status,
+        status: newRemainingBudgetExact <= 0 ? "paused" : campData.status,
         updatedAt: Date.now()
       });
 
       const chData = freshChannel.data() || {};
       tx.update(channelRef, {
         totalViewsDelivered: Number(chData.totalViewsDelivered || 0) + deltaViews,
-        totalEarned: roundMoney(Number(chData.totalEarned || 0) + netPublisherEarnings),
+        totalEarned: roundExact(
+          roundExact(chData.totalEarned || 0, 6) + netPublisherEarningsExact,
+          6
+        ),
         updatedAt: Date.now()
       });
 
-      if (chargeableCost > 0 && publisherRef && publisherSnap.exists && netPublisherEarnings > 0) {
+      if (
+        settledChargeExact > 0 &&
+        publisherRef &&
+        publisherSnap.exists &&
+        netPublisherEarningsExact > 0
+      ) {
         const pubData = publisherSnap.data() || {};
-        const nextPending = roundMoney((pubData.pendingEarningsUsd || 0) + netPublisherEarnings);
-        const nextTotalEarned = roundMoney((pubData.totalEarnedUsd || 0) + netPublisherEarnings);
+        const nextPendingExact = roundExact(
+          roundExact(pubData.pendingEarningsUsd || 0, 6) + netPublisherEarningsExact,
+          6
+        );
+        const nextTotalEarnedExact = roundExact(
+          roundExact(pubData.totalEarnedUsd || 0, 6) + netPublisherEarningsExact,
+          6
+        );
 
         tx.update(publisherRef, {
-          pendingEarningsUsd: nextPending,
-          totalEarnedUsd: nextTotalEarned,
+          pendingEarningsUsd: nextPendingExact,
+          totalEarnedUsd: nextTotalEarnedExact,
           updatedAt: nowIso
         });
 
@@ -1783,9 +1832,9 @@ async function syncViewsAndSettle() {
             userId: txPublisherId,
             sourceType: "ad_payout",
             sourceId: logDoc.id,
-            grossAmountUsd: chargeableCost,
-            commissionPaidUsd: referralCommission,
-            netAmountUsd: netPublisherEarnings,
+            grossAmountUsd: settledChargeExact,
+            commissionPaidUsd: referralCommissionExact,
+            netAmountUsd: netPublisherEarningsExact,
             released: false,
             earnedAt: nowIso,
             releaseAt: releaseAtIso
@@ -1802,9 +1851,9 @@ async function syncViewsAndSettle() {
             walletType: "publisher",
             type: TRANSACTION_TYPES.EARNING,
             status: TRANSACTION_STATUS.COMPLETED,
-            amountUsd: netPublisherEarnings,
-            feeUsd: referralCommission,
-            netAmountUsd: netPublisherEarnings,
+            amountUsd: netPublisherEarningsExact,
+            feeUsd: referralCommissionExact,
+            netAmountUsd: netPublisherEarningsExact,
             campaignId: log.campaignId,
             notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُتاح للسحب بعد ${config.earningsHoldHours} ساعة`,
             createdAt: nowIso,
@@ -1813,19 +1862,30 @@ async function syncViewsAndSettle() {
         );
       }
 
-      if (chargeableCost > 0 && referrerRef && referrerId && referralCommission > 0) {
+      if (
+        settledChargeExact > 0 &&
+        referrerRef &&
+        referrerId &&
+        referralCommissionExact > 0
+      ) {
         const refData = referrerSnap.data() || {};
-        const nextRefPending = roundMoney(
-          (refData.pendingEarningsUsd || 0) + referralCommission
+        const nextRefPendingExact = roundExact(
+          roundExact(refData.pendingEarningsUsd || 0, 6) + referralCommissionExact,
+          6
         );
-        const nextRefTotal = roundMoney(
-          (refData.referralEarningsUsd || 0) + referralCommission
+        const nextRefTotalExact = roundExact(
+          roundExact(refData.referralEarningsUsd || 0, 6) + referralCommissionExact,
+          6
+        );
+        const nextRefAllEarnedExact = roundExact(
+          roundExact(refData.totalEarnedUsd || 0, 6) + referralCommissionExact,
+          6
         );
 
         tx.update(referrerRef, {
-          pendingEarningsUsd: nextRefPending,
-          referralEarningsUsd: nextRefTotal,
-          totalEarnedUsd: roundMoney((refData.totalEarnedUsd || 0) + referralCommission),
+          pendingEarningsUsd: nextRefPendingExact,
+          referralEarningsUsd: nextRefTotalExact,
+          totalEarnedUsd: nextRefAllEarnedExact,
           updatedAt: nowIso
         });
 
@@ -1837,9 +1897,9 @@ async function syncViewsAndSettle() {
             userId: referrerId,
             sourceType: "referral_commission",
             sourceId: logDoc.id,
-            grossAmountUsd: referralCommission,
+            grossAmountUsd: referralCommissionExact,
             commissionPaidUsd: 0,
-            netAmountUsd: referralCommission,
+            netAmountUsd: referralCommissionExact,
             released: false,
             earnedAt: nowIso,
             releaseAt: releaseAtIso
@@ -1856,9 +1916,9 @@ async function syncViewsAndSettle() {
             walletType: "publisher",
             type: TRANSACTION_TYPES.REFERRAL_COMMISSION,
             status: TRANSACTION_STATUS.COMPLETED,
-            amountUsd: referralCommission,
+            amountUsd: referralCommissionExact,
             feeUsd: 0,
-            netAmountUsd: referralCommission,
+            netAmountUsd: referralCommissionExact,
             fromUserId: txPublisherId,
             campaignId: log.campaignId,
             notes: `عمولة إحالة 10% من أرباح الناشر ${txPublisherId}`,
@@ -2755,7 +2815,7 @@ app.post(
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
     const targetUserId = (req.body?.userId || "").toString().trim();
-    const grossAmountUsd = roundMoney(req.body?.amountUsd);
+    const grossAmountUsd = roundExact(req.body?.amountUsd, 6);
     const sourceType = (req.body?.sourceType || "ad_earning").toString().trim();
     const sourceId = (req.body?.sourceId || generateId("src")).toString().trim();
 
@@ -2799,9 +2859,12 @@ app.post(
         }
 
         const commissionAmount = referrerId
-          ? roundMoney(grossAmountUsd * config.referralCommissionRate)
+          ? roundExact(grossAmountUsd * roundExact(config.referralCommissionRate, 6), 6)
           : 0;
-        const userNetEarning = roundMoney(grossAmountUsd - commissionAmount);
+        const userNetEarning = roundExact(
+          Math.max(0, grossAmountUsd - commissionAmount),
+          6
+        );
 
         const holdRecord = createEarningHoldRecord({
           id: holdId,
@@ -2832,8 +2895,14 @@ app.post(
         });
 
         tx.update(userRef, {
-          pendingEarningsUsd: roundMoney((userData.pendingEarningsUsd || 0) + userNetEarning),
-          totalEarnedUsd: roundMoney((userData.totalEarnedUsd || 0) + userNetEarning),
+          pendingEarningsUsd: roundExact(
+            roundExact(userData.pendingEarningsUsd || 0, 6) + userNetEarning,
+            6
+          ),
+          totalEarnedUsd: roundExact(
+            roundExact(userData.totalEarnedUsd || 0, 6) + userNetEarning,
+            6
+          ),
           updatedAt: nowIso
         });
         tx.set(collections.earningHolds.doc(holdId), holdRecord);
@@ -2875,9 +2944,18 @@ app.post(
           });
 
           tx.update(collections.users.doc(referrerId), {
-            pendingEarningsUsd: roundMoney((refData.pendingEarningsUsd || 0) + commissionAmount),
-            totalEarnedUsd: roundMoney((refData.totalEarnedUsd || 0) + commissionAmount),
-            referralEarningsUsd: roundMoney((refData.referralEarningsUsd || 0) + commissionAmount),
+            pendingEarningsUsd: roundExact(
+              roundExact(refData.pendingEarningsUsd || 0, 6) + commissionAmount,
+              6
+            ),
+            totalEarnedUsd: roundExact(
+              roundExact(refData.totalEarnedUsd || 0, 6) + commissionAmount,
+              6
+            ),
+            referralEarningsUsd: roundExact(
+              roundExact(refData.referralEarningsUsd || 0, 6) + commissionAmount,
+              6
+            ),
             updatedAt: nowIso
           });
           tx.set(collections.earningHolds.doc(refHoldId), commissionRecord);
