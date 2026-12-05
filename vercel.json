@@ -5,6 +5,12 @@
       "includeFiles": "public/**"
     }
   },
+  "crons": [
+    {
+      "path": "/api/cron/sync",
+      "schedule": "*/1 * * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",
