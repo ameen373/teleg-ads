@@ -1520,7 +1520,7 @@ async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") 
   }
 }
 
-const VIEWS_SYNC_BATCH_SIZE = 20;
+const VIEWS_SYNC_BATCH_SIZE = 10;
 
 async function syncViewsAndSettle() {
   if (!BOT_TOKEN || !sanitizeEnvId(VIEWS_CHECK_CHAT_ID)) return { syncedLogs: 0 };
@@ -1963,8 +1963,8 @@ async function runFullMonitoringCycle() {
 
 // ==================== المزامنة التلقائية الذكية (بديل Vercel Cron المجاني) ====================
 
-const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000;
-const LIVE_STATS_SYNC_INTERVAL_MS = 60 * 1000;
+const AUTO_SYNC_INTERVAL_MS = 10 * 1000;
+const LIVE_STATS_SYNC_INTERVAL_MS = 5 * 1000;
 let inMemoryLastSyncAt = 0;
 
 function isForceSyncRequested(req) {
