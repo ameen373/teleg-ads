@@ -257,6 +257,36 @@ function escapeHtmlText(value) {
     .replace(/>/g, "&gt;");
 }
 
+function normalizeValidMessageId(rawMessageId) {
+  if (rawMessageId === null || rawMessageId === undefined || rawMessageId === "") {
+    return null;
+  }
+  if (typeof rawMessageId === "boolean" || typeof rawMessageId === "object") {
+    return null;
+  }
+  const strVal = String(rawMessageId).trim();
+  if (!/^\d+$/.test(strVal)) {
+    return null;
+  }
+  const parsed = Number(strVal);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return null;
+  }
+  return parsed;
+}
+
+function normalizeChatIdValue(rawChatId) {
+  if (rawChatId === null || rawChatId === undefined) return "";
+  if (typeof rawChatId === "number") {
+    return Number.isSafeInteger(rawChatId) && rawChatId !== 0 ? String(rawChatId) : "";
+  }
+  const strVal = String(rawChatId).trim();
+  if (!strVal || strVal === "0" || strVal === "null" || strVal === "undefined") {
+    return "";
+  }
+  return strVal;
+}
+
 // ==================== استدعاء Telegram Bot API مباشرة ====================
 
 async function telegramApi(method, body = {}) {
@@ -886,11 +916,13 @@ async function publishPlatformFreePromo(channelRef, channelData) {
       reply_markup: buildOpenButtonMarkup(ownerId)
     });
 
+    const validMsgId = normalizeValidMessageId(sentMsg?.message_id);
+
     await channelRef.update({
       promoPostSent: true,
       welcomePostSent: true,
-      promoMessageId: sentMsg.message_id || null,
-      welcomeMessageId: sentMsg.message_id || null,
+      promoMessageId: validMsgId,
+      welcomeMessageId: validMsgId,
       updatedAt: Date.now()
     });
   } catch (err) {
@@ -1159,8 +1191,8 @@ async function removeCampaignPostsFromChannels(campaignId, mode = "paused", dele
 
   for (const logDoc of logsSnap.docs) {
     const log = logDoc.data() || {};
-    const chatId = log.chatId;
-    const messageId = log.messageId;
+    const chatId = normalizeChatIdValue(log.chatId);
+    const messageId = normalizeValidMessageId(log.messageId);
 
     if (BOT_TOKEN && chatId && messageId) {
       try {
@@ -1221,6 +1253,11 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     return { ok: false, reason: "channel_not_eligible" };
   }
 
+  const targetChatId = normalizeChatIdValue(channel.chatId || channelDoc.id);
+  if (!targetChatId) {
+    return { ok: false, reason: "invalid_channel_chat_id" };
+  }
+
   const remaining = roundExact(
     campaign.remainingBudgetUsd ??
       campaign.remainingBudget ??
@@ -1242,7 +1279,8 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
 
   if (existingLog.exists) {
     const existingData = existingLog.data() || {};
-    if (String(existingData.status || "").toLowerCase() === "published" && existingData.messageId) {
+    const existingMsgId = normalizeValidMessageId(existingData.messageId);
+    if (String(existingData.status || "").toLowerCase() === "published" && existingMsgId) {
       return { ok: false, reason: "already_published" };
     }
     isRepublish = true;
@@ -1262,7 +1300,8 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       .get();
     if (!duplicateQuery.empty) {
       const dupData = duplicateQuery.docs[0].data() || {};
-      if (String(dupData.status || "").toLowerCase() === "published" && dupData.messageId) {
+      const dupMsgId = normalizeValidMessageId(dupData.messageId);
+      if (String(dupData.status || "").toLowerCase() === "published" && dupMsgId) {
         return { ok: false, reason: "already_published" };
       }
       isRepublish = true;
@@ -1295,7 +1334,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "photo");
     if (mediaInput.isBlob) {
       const formData = new FormData();
-      formData.append("chat_id", String(channel.chatId));
+      formData.append("chat_id", targetChatId);
       formData.append("photo", mediaInput.blob, mediaInput.fileName);
       formData.append("caption", formattedText);
       formData.append("parse_mode", "HTML");
@@ -1305,7 +1344,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       sentMessage = await telegramApi("sendPhoto", formData);
     } else {
       sentMessage = await telegramApi("sendPhoto", {
-        chat_id: channel.chatId,
+        chat_id: targetChatId,
         photo: mediaInput.value,
         caption: formattedText,
         parse_mode: "HTML",
@@ -1316,7 +1355,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "video");
     if (mediaInput.isBlob) {
       const formData = new FormData();
-      formData.append("chat_id", String(channel.chatId));
+      formData.append("chat_id", targetChatId);
       formData.append("video", mediaInput.blob, mediaInput.fileName);
       formData.append("caption", formattedText);
       formData.append("parse_mode", "HTML");
@@ -1326,7 +1365,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       sentMessage = await telegramApi("sendVideo", formData);
     } else {
       sentMessage = await telegramApi("sendVideo", {
-        chat_id: channel.chatId,
+        chat_id: targetChatId,
         video: mediaInput.value,
         caption: formattedText,
         parse_mode: "HTML",
@@ -1335,7 +1374,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     }
   } else {
     sentMessage = await telegramApi("sendMessage", {
-      chat_id: channel.chatId,
+      chat_id: targetChatId,
       text: formattedText,
       parse_mode: "HTML",
       disable_web_page_preview: false,
@@ -1343,17 +1382,23 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     });
   }
 
+  const publishedMessageId = normalizeValidMessageId(sentMessage?.message_id);
+  if (!publishedMessageId) {
+    throw new Error("Telegram did not return a valid numeric message_id");
+  }
+
+  const publishedAtTs = Date.now();
   await logRef.set(
     {
       id: logId,
       campaignId: campaignDoc.id,
       channelId: channelDoc.id,
-      chatId: channel.chatId,
+      chatId: targetChatId,
       advertiserId,
       advertiserTelegramId: advertiserId,
       publisherId,
       publisherTelegramId: publisherId,
-      messageId: sentMessage.message_id,
+      messageId: publishedMessageId,
       cpmPrice: Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE),
       previousRunViews: preservedPreviousViews,
       countedViews: preservedPreviousViews,
@@ -1362,17 +1407,17 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
       unbilledCostUsd: preservedUnbilledCostUsd,
       deletedFromChannel: false,
       status: "published",
-      publishedAt: Date.now(),
-      lastCheckedAt: Date.now(),
-      lastViewSyncAt: Date.now(),
-      updatedAt: Date.now()
+      publishedAt: publishedAtTs,
+      lastCheckedAt: publishedAtTs,
+      lastViewSyncAt: publishedAtTs,
+      updatedAt: publishedAtTs
     },
     { merge: true }
   );
 
   await syncCampaignPublishedStats(campaignDoc.id);
   await campaignDoc.ref.update({
-    updatedAt: Date.now()
+    updatedAt: publishedAtTs
   });
 
   if (publisherId) {
@@ -1384,7 +1429,7 @@ async function publishCampaignToChannel(campaignDoc, channelDoc) {
     );
   }
 
-  return { ok: true, messageId: sentMessage.message_id };
+  return { ok: true, messageId: publishedMessageId };
 }
 
 function normalizeChannelIdentifier(rawVal) {
@@ -1489,42 +1534,56 @@ function isTelegramMessageMissingError(errorMessage) {
 
 async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
+  const fromChatId = normalizeChatIdValue(channelChatId);
+  const validMessageId = normalizeValidMessageId(messageId);
 
   if (!checkChatId) {
     console.warn(
-      `[syncViewsAndSettle views skipped] (log=${logId}, from=${channelChatId}, msg=${messageId}): VIEWS_CHECK_CHAT_ID is not configured.`
+      `[syncViewsAndSettle views skipped] (log=${logId}, from=${fromChatId || "missing"}, msg=${String(messageId ?? "")}): VIEWS_CHECK_CHAT_ID is not configured.`
     );
-    return { views: null, deletedFromChannel: false };
+    return { views: null, deletedFromChannel: false, invalidMessage: false };
+  }
+
+  if (!fromChatId || !validMessageId) {
+    console.warn(
+      `[syncViewsAndSettle forwardMessage skipped invalid reference] (log=${logId}, checkChat=${checkChatId}, from=${fromChatId || "missing"}, rawMsg=${String(messageId ?? "")})`
+    );
+    return { views: null, deletedFromChannel: false, invalidMessage: true };
   }
 
   let forwarded = null;
   try {
     forwarded = await telegramApi("forwardMessage", {
       chat_id: checkChatId,
-      from_chat_id: channelChatId,
-      message_id: messageId,
+      from_chat_id: fromChatId,
+      message_id: validMessageId,
       disable_notification: true
     });
 
     if (typeof forwarded?.views === "number" && Number.isFinite(forwarded.views)) {
-      return { views: Math.max(0, Number(forwarded.views)), deletedFromChannel: false };
+      return {
+        views: Math.max(0, Number(forwarded.views)),
+        deletedFromChannel: false,
+        invalidMessage: false
+      };
     }
-    return { views: null, deletedFromChannel: false };
+    return { views: null, deletedFromChannel: false, invalidMessage: false };
   } catch (err) {
     const errMsg = err?.message || String(err);
     console.warn(
-      `[syncViewsAndSettle forwardMessage error] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}):`,
+      `[syncViewsAndSettle forwardMessage error] (log=${logId}, checkChat=${checkChatId}, from=${fromChatId}, msg=${validMessageId}):`,
       errMsg
     );
     if (isTelegramMessageMissingError(errMsg)) {
-      return { views: null, deletedFromChannel: true };
+      return { views: null, deletedFromChannel: true, invalidMessage: false };
     }
-    return { views: null, deletedFromChannel: false };
+    return { views: null, deletedFromChannel: false, invalidMessage: false };
   } finally {
-    if (forwarded?.message_id) {
+    const forwardedMsgId = normalizeValidMessageId(forwarded?.message_id);
+    if (forwardedMsgId) {
       await telegramApi("deleteMessage", {
         chat_id: checkChatId,
-        message_id: forwarded.message_id
+        message_id: forwardedMsgId
       }).catch(() => {});
     }
   }
@@ -1543,7 +1602,8 @@ async function syncViewsAndSettle() {
     .map((docSnap) => ({ docSnap, data: docSnap.data() || {} }))
     .filter(({ data }) => {
       const statusLower = String(data.status || "").toLowerCase();
-      if (!data.messageId) return false;
+      const validMessageId = normalizeValidMessageId(data.messageId);
+      if (!validMessageId) return false;
       if (data.deletedFromChannel === true) return false;
       if (
         statusLower === "completed" ||
@@ -1565,6 +1625,18 @@ async function syncViewsAndSettle() {
 
   for (const { docSnap: logDoc, data: log } of eligibleLogs) {
     const checkTimestamp = Date.now();
+    const validMessageId = normalizeValidMessageId(log.messageId);
+    if (!validMessageId) {
+      await logDoc.ref
+        .update({
+          messageId: null,
+          lastCheckedAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        })
+        .catch(() => {});
+      continue;
+    }
+
     const campaignRef = collections.campaigns.doc(log.campaignId);
     const channelRef = collections.channels.doc(log.channelId);
 
@@ -1597,19 +1669,32 @@ async function syncViewsAndSettle() {
       continue;
     }
 
+    const sourceChatId = normalizeChatIdValue(channel.chatId || log.chatId || log.channelId);
     const previousRunViews = Number(log.previousRunViews || 0);
     const previousRecordedViews = Number(log.countedViews ?? log.trackedViews ?? previousRunViews);
     let currentViews = previousRecordedViews;
 
-    const { views: forwardedViews, deletedFromChannel } = await fetchForwardedMessageViews(
-      channel.chatId,
-      log.messageId,
-      logDoc.id
-    );
+    const {
+      views: forwardedViews,
+      deletedFromChannel,
+      invalidMessage
+    } = await fetchForwardedMessageViews(sourceChatId, validMessageId, logDoc.id);
+
+    if (invalidMessage) {
+      await logDoc.ref
+        .update({
+          messageId: null,
+          lastCheckedAt: checkTimestamp,
+          updatedAt: checkTimestamp
+        })
+        .catch(() => {});
+      continue;
+    }
 
     if (deletedFromChannel) {
       await logDoc.ref
         .update({
+          messageId: null,
           deletedFromChannel: true,
           status: "deleted_by_publisher",
           lastCheckedAt: checkTimestamp,
@@ -1632,6 +1717,7 @@ async function syncViewsAndSettle() {
     if (newViews <= 0 && carriedUnbilled <= 0) {
       await logDoc.ref
         .update({
+          messageId: validMessageId,
           lastCheckedAt: checkTimestamp,
           lastViewSyncAt: checkTimestamp,
           updatedAt: checkTimestamp
@@ -1666,6 +1752,7 @@ async function syncViewsAndSettle() {
       if (!freshLog.exists || !freshCampaign.exists || !freshChannel.exists) return;
 
       const freshLogData = freshLog.data() || {};
+      const freshValidMsgId = normalizeValidMessageId(freshLogData.messageId) || validMessageId;
       const latestCountedViews = Number(
         freshLogData.countedViews ?? freshLogData.trackedViews ?? previousRunViews
       );
@@ -1681,6 +1768,7 @@ async function syncViewsAndSettle() {
 
       if (deltaViews <= 0 && prevUnbilledExact <= 0) {
         tx.update(logDoc.ref, {
+          messageId: freshValidMsgId,
           lastCheckedAt: checkTimestamp,
           lastViewSyncAt: checkTimestamp,
           updatedAt: checkTimestamp
@@ -1690,6 +1778,7 @@ async function syncViewsAndSettle() {
 
       if (latestRemainingExact <= 0) {
         tx.update(logDoc.ref, {
+          messageId: freshValidMsgId,
           countedViews: effectiveCurrentViews,
           trackedViews: effectiveCurrentViews,
           lastCheckedAt: checkTimestamp,
@@ -1771,6 +1860,7 @@ async function syncViewsAndSettle() {
       const nextLogSettledExact = roundExact(prevLogSettledExact + settledChargeExact, 6);
 
       tx.update(logDoc.ref, {
+        messageId: freshValidMsgId,
         countedViews: effectiveCurrentViews,
         trackedViews: effectiveCurrentViews,
         unbilledCostUsd: nextUnbilledCostUsd,
@@ -1952,10 +2042,11 @@ async function monitorAllChannelsPermissions() {
 
   for (const doc of snap.docs) {
     const ch = doc.data();
-    if (!ch.chatId) continue;
+    const targetChatId = normalizeChatIdValue(ch.chatId || doc.id);
+    if (!targetChatId) continue;
     try {
       const { chatInfo, subscribers: subsCount, botHasAdmin: hasAdmin, photoUrl } =
-        await fetchTelegramChannelSnapshot(ch.chatId, botInfo.id, ch.photoUrl || "");
+        await fetchTelegramChannelSnapshot(targetChatId, botInfo.id, ch.photoUrl || "");
 
       const nextStatus = !hasAdmin
         ? "permission_lost"
@@ -3540,6 +3631,7 @@ app.get(
       const postLogs = logsSnap.docs.map((l) => ({
         id: l.id,
         channelId: l.data().channelId,
+        messageId: normalizeValidMessageId(l.data().messageId),
         countedViews: l.data().countedViews ?? l.data().trackedViews ?? 0,
         settledAmount: l.data().settledAmount ?? 0,
         status: l.data().status || "published",
@@ -4299,7 +4391,6 @@ app.delete(
     }
 
     const statusLower = String(campaign.status || "").toLowerCase();
-    const isDraft = statusLower === "draft";
     const isPublishedOrPaused =
       statusLower === "active" ||
       statusLower === "published" ||
