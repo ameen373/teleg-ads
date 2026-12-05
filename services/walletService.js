@@ -113,7 +113,10 @@ export async function releaseMatureEarningsForUser(uid) {
   const nowIso = new Date(nowMs).toISOString();
   const userRef = collections.users.doc(safeUid);
 
-  const userHoldsSnap = await collections.earningHolds.where("userId", "==", safeUid).get();
+  const userHoldsSnap = await collections.earningHolds
+    .where("userId", "==", safeUid)
+    .where("released", "==", false)
+    .get();
   if (userHoldsSnap.empty) return;
 
   const candidateRefs = userHoldsSnap.docs
