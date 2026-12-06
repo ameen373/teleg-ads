@@ -67,7 +67,7 @@ export async function handleBotMyChatMemberUpdate(update) {
       if (isAdminNow && actor?.id) {
         await sendSystemNotification(
           String(actor.id),
-          "تم رفض القناة الخاصة",
+          "تم رفض القناة الخاصة في TG Ads",
           `❌ يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`,
           "warning"
         );
@@ -81,8 +81,15 @@ export async function handleBotMyChatMemberUpdate(update) {
     let chatInfo = chat;
     let subscribersCount = existingSnap.exists ? existingSnap.data().subscribers || 0 : 0;
     try {
-      chatInfo = await telegramApi("getChat", { chat_id: chat.id });
-      subscribersCount = Number(await telegramApi("getChatMemberCount", { chat_id: chat.id }));
+      const [fetchedChat, fetchedCount] = await Promise.all([
+        telegramApi("getChat", { chat_id: chat.id }),
+        telegramApi("getChatMemberCount", { chat_id: chat.id })
+      ]);
+      chatInfo = fetchedChat || chat;
+      const numericCount = Number(fetchedCount);
+      if (Number.isFinite(numericCount)) {
+        subscribersCount = numericCount;
+      }
     } catch {}
 
     const photoUrl = await resolveTelegramChatPhotoUrl(
@@ -266,7 +273,7 @@ export const telegramWebhookHandler = asyncHandler(async (req, res) => {
     const msg = update.message;
     const text = msg.text.trim();
 
-    if (text.startsWith("/start")) {
+    if (text.startsWith("/start") || text.startsWith("/help")) {
       const parts = text.split(/\s+/);
       let referrerId = null;
       if (parts[1] && parts[1].startsWith("ref_")) {
@@ -280,11 +287,10 @@ export const telegramWebhookHandler = asyncHandler(async (req, res) => {
       if (!userSnap.exists) {
         let validReferrerId = null;
         if (referrerId && referrerId !== userId) {
-          const pubChannelSnap = await collections.channels
-            .where("ownerId", "==", referrerId)
-            .limit(1)
-            .get();
-          const refUserSnap = await collections.users.doc(referrerId).get();
+          const [pubChannelSnap, refUserSnap] = await Promise.all([
+            collections.channels.where("ownerId", "==", referrerId).limit(1).get(),
+            collections.users.doc(referrerId).get()
+          ]);
           if (!pubChannelSnap.empty || refUserSnap.exists) {
             validReferrerId = referrerId;
           }
@@ -309,6 +315,18 @@ export const telegramWebhookHandler = asyncHandler(async (req, res) => {
           );
         }
       }
+
+      const isEn = String(msg.from?.language_code || "ar").toLowerCase().startsWith("en");
+      const welcomeText = isEn
+        ? `Welcome to <b>TG Ads</b> (@${BOT_USERNAME})!\n\nLaunch targeted ad campaigns or monetize your public Telegram channels effortlessly.`
+        : `أهلاً بك في منصة <b>TG Ads</b> (@${BOT_USERNAME})!\n\nأطلق حملاتك الإعلانية المستهدفة أو حقق أرباحاً من قنواتك العامة على تيليجرام بكل سهولة.`;
+
+      await telegramApi("sendMessage", {
+        chat_id: msg.chat.id,
+        text: welcomeText,
+        parse_mode: "HTML",
+        reply_markup: buildOpenButtonMarkup(userId)
+      }).catch(() => {});
     }
   }
 
