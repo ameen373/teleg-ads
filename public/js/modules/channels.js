@@ -611,7 +611,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     try {
       const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
       if (uidInput) return uidInput;
-      const saved = localStorage.getItem("telega_ads_uid")?.trim();
+      const saved = localStorage.getItem("tg_ads_uid")?.trim() || localStorage.getItem("telega_ads_uid")?.trim();
       if (saved) return saved;
     } catch {
       // تجاهل أخطاء الوصول إلى DOM أو localStorage
@@ -1081,7 +1081,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       let targetChannelId = chosenId;
 
       if (!targetChannelId && manualIdentifier && typeof apiService?.addChannel === "function") {
-        const added = await apiService.addChannel(manualIdentifier);
+        const added = await apiService.addChannel(manualIdentifier, ownerId);
         targetChannelId = String(added?.id || added?.channel?.id || "");
       }
 
@@ -1099,7 +1099,7 @@ export function initChannelsModule(apiServiceOrCtx) {
             : "تمت إضافة القناة في TG Ads وحفظ إعداداتها بنجاح"
         );
       } else if (manualIdentifier && typeof apiService?.addChannel === "function") {
-        await apiService.addChannel(manualIdentifier);
+        await apiService.addChannel(manualIdentifier, ownerId);
         showToast("تمت إضافة القناة في TG Ads بنجاح");
       } else {
         showToast("يرجى إضافة بوت TG Ads كمسؤول أو إدخال معرف القناة أولاً");
@@ -1147,130 +1147,164 @@ export function initChannelsModule(apiServiceOrCtx) {
         document.getElementById("channel-select-detected"),
         { autoAdvance: true }
       );
-      if (detected) {
-        showToast("تم التعرف على بوت TG Ads والانتقال للخطوة الثانية");
-      } else {
-        showToast("لم يتم رصد قناة جديدة ببوت TG Ads كمسؤول بعد، تأكد من إضافته ثم أعد المحاولة");
+      if (!detected) {
+        showToast(`لم يتم رصد قناة جديدة بعد — تأكد من إضافة @${activeBotUsername} كمشرف في القناة العامة`);
       }
-    } catch (err) {
-      showToast(getErrorMessage(err));
     } finally {
       checkBotNowBtn.disabled = false;
     }
   });
 
-  const detectedSelectEl = document.getElementById("channel-select-detected");
-  bindOnceListener(detectedSelectEl, "bound", "change", (e) => {
-    const val = e.target.value;
-    const found = detectedChannelsList.find(
-      (ch) => isUnconfiguredChannel(ch) && getChannelId(ch) === String(val)
-    );
-    if (found) {
-      selectedDetectedChannel = found;
-      renderDetectedChannelPreview(found);
-    } else {
-      selectedDetectedChannel = null;
-      renderDetectedChannelPreview(null);
-    }
-  });
-
   bindOnceListener(nextToStep3Btn, "bound", "click", () => {
-    const selectEl = document.getElementById("channel-select-detected");
-    const manualVal = input?.value?.trim() || "";
-    if (!selectEl?.value && !selectedDetectedChannel && !manualVal) {
-      showToast("يرجى اختيار قناة مرصودة أو إدخال معرف القناة أولاً");
+    const rawPriceVal = document.getElementById("channel-cpm-price")?.value?.trim() ?? "";
+    const language = document.getElementById("channel-language")?.value || "";
+    const category = document.getElementById("channel-category")?.value || "";
+    const cpmPrice = Number(rawPriceVal);
+
+    if (rawPriceVal === "" || Number.isNaN(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
+      showToast("يرجى اختيار سعر CPM بين 1$ و 3$ أولاً");
+      return;
+    }
+    if (!language) {
+      showToast("يرجى اختيار لغة القناة أولاً");
+      return;
+    }
+    if (!category) {
+      showToast("يرجى اختيار تصنيف القناة أولاً");
       return;
     }
     goToStep(3);
   });
 
-  bindOnceListener(backToStep1Btn, "bound", "click", () => goToStep(1));
-  bindOnceListener(backToStep2Btn, "bound", "click", () => goToStep(2));
-  bindOnceListener(confirmAddChannelBtn, "bound", "click", finalizeChannelRegistration);
-
-  // ==================== إدارة القنوات المسجلة ====================
-  const closeAddChannelBtn = document.getElementById("btn-close-add-channel");
-  bindOnceListener(closeAddChannelBtn, "bound", "click", () => {
-    stopPolling();
-    clearDetectedUIState();
-    setPanelState("add-channel-panel", false);
+  bindOnceListener(backToStep1Btn, "bound", "click", () => {
+    goToStep(1);
   });
 
-  bindOnceListener(myChannelsListEl, "detailsBound", "click", async (e) => {
-    const expBtn = e.target.closest(".btn-toggle-channel-details");
-    if (expBtn) {
-      const id = expBtn.dataset.id;
-      if (expandedChannelIds.has(id)) expandedChannelIds.delete(id);
-      else expandedChannelIds.add(id);
-      renderMyChannelsList();
+  bindOnceListener(backToStep2Btn, "bound", "click", () => {
+    goToStep(2);
+  });
+
+  bindOnceListener(confirmAddChannelBtn, "bound", "click", finalizeChannelRegistration);
+  bindOnceListener(submitConfigBtn, "bound", "click", finalizeChannelRegistration);
+
+  // ==================== فتح لوحة إضافة قناة جديدة ====================
+  bindOnceListener(toggleBtn, "bound", "click", async () => {
+    if (!panel) return;
+    const isOpening = panel.classList.contains("hidden");
+    setPanelState("add-channel-panel", isOpening);
+    if (isOpening) {
+      clearDetectedUIState();
+      resetChannelSetupInputsWithoutDefaults();
+      syncBotLinks();
+      goToStep(1, { silent: true });
+      await loadDetectedChannels(document.getElementById("channel-select-detected"), {
+        autoAdvance: true
+      });
+    }
+  });
+
+  // ==================== فتح لوحة قنواتي ====================
+  bindOnceListener(toggleListBtn, "bound", "click", async () => {
+    stopPolling();
+    const listPanel = document.getElementById("my-channels-panel");
+    const isOpening = listPanel ? listPanel.classList.contains("hidden") : true;
+    setPanelState("my-channels-panel", isOpening);
+    if (isOpening) {
+      await loadChannels();
+    }
+  });
+
+  // ==================== تحديث قائمة القنوات المرصودة ====================
+  bindOnceListener(refreshDetectedBtn, "bound", "click", async () => {
+    refreshDetectedBtn.disabled = true;
+    try {
+      await loadDetectedChannels(document.getElementById("channel-select-detected"), {
+        autoAdvance: true
+      });
+      showToast("تم تحديث قائمة القنوات المرصودة");
+    } finally {
+      refreshDetectedBtn.disabled = false;
+    }
+  });
+
+  // ==================== اختيار قناة من القائمة المنسدلة ====================
+  const selectEl = document.getElementById("channel-select-detected");
+  bindOnceListener(selectEl, "bound", "change", () => {
+    const val = selectEl.value;
+    selectedDetectedChannel =
+      detectedChannelsList.find((c) => getChannelId(c) === String(val)) || null;
+    if (input && selectedDetectedChannel) {
+      input.value = selectedDetectedChannel.username
+        ? `@${String(selectedDetectedChannel.username).replace(/^@/, "")}`
+        : selectedDetectedChannel.chatId || "";
+    }
+    renderDetectedChannelPreview(selectedDetectedChannel);
+  });
+
+  // ==================== توسيع التفاصيل وتحديث السعر ====================
+  bindOnceListener(myChannelsListEl, "bound", "click", async (e) => {
+    const toggleDetailBtn = e.target.closest(".btn-toggle-channel-details");
+    if (toggleDetailBtn) {
+      const id = toggleDetailBtn.getAttribute("data-id");
+      const detailsEl = document.getElementById(`ch-details-${id}`);
+      if (detailsEl) {
+        const isNowHidden = detailsEl.classList.toggle("hidden");
+        if (isNowHidden) {
+          expandedChannelIds.delete(String(id));
+        } else {
+          expandedChannelIds.add(String(id));
+        }
+        toggleDetailBtn.textContent = isNowHidden ? "▼" : "▲";
+      }
       return;
     }
 
     const saveBtn = e.target.closest(".btn-save-channel-price");
     if (saveBtn) {
-      const id = saveBtn.dataset.id;
-      const selectEl = myChannelsListEl.querySelector(`.ch-edit-price[data-id="${id}"]`);
-      const cpmPrice = selectEl ? Number(selectEl.value) : NaN;
-      if (!Number.isFinite(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
-        showToast("يرجى اختيار سعر صالح بين 1$ و 3$");
+      const id = saveBtn.getAttribute("data-id");
+      const card = saveBtn.closest(".item-card");
+      const priceSelect = card?.querySelector(".ch-edit-price");
+      const rawPrice = priceSelect?.value?.trim() ?? "";
+      const cpmPrice = Number(rawPrice);
+
+      if (rawPrice === "" || Number.isNaN(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
+        showToast("يرجى اختيار سعر صحيح بين 1$ و 3$");
         return;
       }
-      const uid = resolveUserId();
+
+      saveBtn.disabled = true;
       try {
-        await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
-        await loadAndRenderMyChannels(uid);
-        showToast("تم تحديث سعر القناة في TG Ads");
+        const uid = resolveUserId();
+        if (typeof apiService?.updateChannel === "function") {
+          await apiService.updateChannel(id, {
+            cpmPrice,
+            ownerId: uid,
+            ownerTelegramId: uid
+          });
+        } else {
+          await updateChannelSettings(id, {
+            cpmPrice,
+            ownerId: uid,
+            ownerTelegramId: uid
+          });
+        }
+        showToast("تم تحديث سعر القناة بنجاح");
+        await loadChannels();
       } catch (err) {
         showToast(getErrorMessage(err));
+      } finally {
+        saveBtn.disabled = false;
       }
     }
   });
 
-  // ==================== أزرار قسم قنواتي ====================
-  bindOnceListener(toggleBtn, "channelToggleBound", "click", async () => {
-    clearDetectedUIState();
-    resetChannelSetupInputsWithoutDefaults();
-    setPanelState("add-channel-panel");
-
-    if (panel && !panel.classList.contains("hidden")) {
-      goToStep(1, { silent: true });
-      const selectEl = document.getElementById("channel-select-detected");
-      await loadDetectedChannels(selectEl, { autoAdvance: true }).catch(() => false);
-    }
-  });
-
-  bindOnceListener(refreshDetectedBtn, "channelRefreshBound", "click", async () => {
-    const selectEl = document.getElementById("channel-select-detected");
-    try {
-      const detected = await loadDetectedChannels(selectEl, { autoAdvance: true });
-      showToast(
-        detected
-          ? "تم التعرف على القناة الجديدة والانتقال للخطوة الثانية"
-          : "تم تحديث قائمة القنوات الجديدة المرصودة في TG Ads"
-      );
-    } catch (err) {
-      showToast(getErrorMessage(err));
-    }
-  });
-
-  bindOnceListener(toggleListBtn, "channelListToggleBound", "click", async () => {
-    stopPolling();
-    setPanelState("my-channels-panel");
-    const myPanel = document.getElementById("my-channels-panel");
-    if (myPanel && !myPanel.classList.contains("hidden")) {
-      await loadChannels().catch(() => {});
-    }
-  });
-
-  bindOnceListener(submitConfigBtn, "channelConfigBound", "click", finalizeChannelRegistration);
+  syncBotLinks();
 
   return {
     loadChannels,
+    loadDetectedChannels,
     syncLiveChannelStats,
     selectChannelForCampaign,
-    getActiveChannelsState: () => ({
-      channels: [...moduleState.channels],
-      preselectedCampaignChannelIds: [...moduleState.preselectedCampaignChannelIds]
-    })
+    getActiveChannelsState
   };
 }
