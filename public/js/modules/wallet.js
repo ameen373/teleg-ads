@@ -50,6 +50,7 @@ let activeWalletRules = {
 let liveStatsIntervalId = null;
 let liveStatsVisibilityBound = false;
 let externalWalletEventBound = false;
+let isSyncingLiveWallet = false;
 
 // حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
 let activeHistoryTab = null; // null | "deposits" | "withdrawals"
@@ -308,7 +309,7 @@ export async function triggerReferralShare(userId, getBotUsername) {
 
     window.open(fallbackShareUrl, "_blank", "noopener,noreferrer");
   } catch (err) {
-    notify(err?.message || "تعذر مشاركة رابط الإحالة", "error");
+    notify(err?.message || "تعذر مشاركة رابط الإحالة في TG Ads", "error");
   }
 }
 
@@ -380,7 +381,7 @@ function computeBudgetRewardFallback(budgetUsd, spentUsd) {
     rewardRate = 0.1;
   }
   const rewardAmountUsd = Number((safeBudget * rewardRate).toFixed(2));
-  const status = safeBudget > 0 && safeSpent >= safeBudget ? "claimable" : "pending";
+  const status = safeBudget > 0 && safeSpent + 1e-6 >= safeBudget ? "claimable" : "pending";
   return {
     rewardPercentage,
     rewardAmountUsd,
@@ -621,7 +622,10 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
     const response = await requestApi("/wallet/budget-rewards/claim", {
       method: "POST",
       headers: uid ? { "x-user-id": String(uid) } : {},
-      body: JSON.stringify({ campaignId: safeCampaignId })
+      body: JSON.stringify({
+        campaignId: safeCampaignId,
+        ...(uid ? { userId: String(uid) } : {})
+      })
     });
 
     if (response?.wallet) {
@@ -689,7 +693,7 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
 
     const claimedAmtStr = formatMoney(response?.rewardAmountUsd ?? 0);
     notify(
-      `تمت إضافة مكافأة استهلاك الميزانية (${claimedAmtStr}) إلى رصيدك بنجاح`,
+      `تمت إضافة مكافأة استهلاك الميزانية (${claimedAmtStr}) إلى رصيدك في TG Ads بنجاح`,
       "success"
     );
 
@@ -1094,11 +1098,13 @@ function bindExternalWalletUpdateListener() {
 }
 
 export async function syncLiveWalletStats(userId = "") {
-  try {
-    const targetUserId = userId || activeUserId || "";
-    if (!targetUserId) return null;
-    activeUserId = targetUserId;
+  if (isSyncingLiveWallet) return null;
+  const targetUserId = userId || activeUserId || "";
+  if (!targetUserId) return null;
+  activeUserId = targetUserId;
+  isSyncingLiveWallet = true;
 
+  try {
     const stats = await fetchLiveStats(targetUserId, FORCE_SYNC_OPTIONS);
     if (!stats) return null;
 
@@ -1123,6 +1129,8 @@ export async function syncLiveWalletStats(userId = "") {
     return stats;
   } catch {
     return null;
+  } finally {
+    isSyncingLiveWallet = false;
   }
 }
 
@@ -1343,7 +1351,7 @@ export async function refreshWallet(userId, referredBy = "") {
 
     return data;
   } catch (err) {
-    notify(err?.message || "تعذر تحديث بيانات المحفظة", "error");
+    notify(err?.message || "تعذر تحديث بيانات المحفظة في TG Ads", "error");
     return null;
   }
 }
