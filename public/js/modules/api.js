@@ -419,6 +419,29 @@ export class ApiService {
     });
   }
 
+  getBudgetRewards(userId = "", options = { forceSync: false }) {
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({
+      userId: resolvedUserId,
+      ...resolveForceSyncParam(options)
+    });
+    return this.request(`/wallet/budget-rewards${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
+    });
+  }
+
+  claimBudgetReward(campaignId, userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
+    return this.request("/wallet/budget-rewards/claim", {
+      method: "POST",
+      headers: buildUserIdHeader(resolvedUserId),
+      body: JSON.stringify({
+        ...(resolvedUserId ? { userId: resolvedUserId } : {}),
+        campaignId
+      })
+    });
+  }
+
   async getDepositHistory(userId = "") {
     const overview = await this.fetchWalletOverview(userId);
     return Array.isArray(overview?.deposits) ? overview.deposits : [];
@@ -594,6 +617,10 @@ export const api = {
   settleCampaign: (campaignId, spentUsd) =>
     getSharedApiClient().settleCampaign(campaignId, spentUsd),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
+  getBudgetRewards: (userId = "", options = { forceSync: false }) =>
+    getSharedApiClient(userId).getBudgetRewards(userId, options),
+  claimBudgetReward: (campaignId, userId = "") =>
+    getSharedApiClient(userId).claimBudgetReward(campaignId, userId),
   getNotifications: (userId = "") => getSharedApiClient(userId).getNotifications(userId),
   getSupportTickets: (userId = "") => getSharedApiClient(userId).getSupportTickets(userId),
   getAdminSupportTickets: () => getSharedApiClient().getAdminSupportTickets(),
@@ -730,6 +757,22 @@ export function deleteCampaign(campaignId, advertiserId = "") {
 
 export function fetchWallet(telegramId, options = { forceSync: false }) {
   return getSharedApiClient(telegramId).fetchWalletOverview(telegramId, "", options);
+}
+
+export function fetchBudgetRewards(userId = "", options = { forceSync: false }) {
+  return getSharedApiClient(userId).getBudgetRewards(userId, options);
+}
+
+export function claimBudgetReward(campaignId, userId = "") {
+  const resolvedUserId = normalizeUserId(userId, getSavedUserId());
+  return requestApi("/wallet/budget-rewards/claim", {
+    method: "POST",
+    headers: buildUserIdHeader(resolvedUserId),
+    body: JSON.stringify({
+      ...(resolvedUserId ? { userId: resolvedUserId } : {}),
+      campaignId
+    })
+  });
 }
 
 export function depositFunds(payload) {
