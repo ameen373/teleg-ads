@@ -245,6 +245,28 @@ export const en = {
   btnOpenWithdraw: "Withdraw Earnings",
   btnShowDepositsHistory: "📥 Deposits History",
   btnShowWithdrawalsHistory: "📤 Withdrawals History",
+  tx_budget_reward: "Budget Completion Bonus",
+
+  // Budget Completion Rewards
+  budgetRewardsTitle: "🎁 Budget Completion Rewards",
+  budgetRewardsSubtitle: "Claim an extra bonus credited to your balance once your ad campaign budget is 100% spent.",
+  budgetRewardTiersHint: "🎁 Budget Completion Bonus: 5% for budgets under $100 • 10% for $100–$999 • 20% for $1,000+ (added to your balance once campaign budget is fully spent).",
+  budgetRewardTier1: "Budget under $100 → 5% Bonus",
+  budgetRewardTier2: "Budget $100 to $999 → 10% Bonus",
+  budgetRewardTier3: "Budget $1,000+ → 20% Bonus",
+  budgetRewardsPendingLabel: "Pending Rewards",
+  budgetRewardsClaimableLabel: "Claimable Now",
+  budgetRewardsClaimedLabel: "Already Claimed",
+  rewardStatusPending: "Pending",
+  rewardStatusClaimable: "Claimable",
+  rewardStatusClaimed: "Already Claimed",
+  btnClaimBudgetReward: "Add Bonus to Balance",
+  btnClaimingBudgetReward: "Claiming...",
+  btnBudgetRewardClaimed: "✓ Added to Balance",
+  budgetRewardClaimedSuccess: "Budget completion reward has been added to your balance.",
+  budgetRewardClaimError: "Unable to claim budget completion reward right now.",
+  budgetRewardAlreadyClaimed: "This campaign's budget reward has already been claimed.",
+  budgetRewardNotCompleted: "This campaign's budget has not been 100% spent yet.",
 
   // Deposits & Withdrawals
   depositTitle: "Deposit via USDT - BEP20",
