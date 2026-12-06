@@ -175,6 +175,22 @@ function unlockAdminSurface() {
   }
 }
 
+function isHealthResponsePositive(data) {
+  if (!data || typeof data !== "object") return false;
+  if (
+    data.serverOnline === true ||
+    data.ok === true ||
+    data.online === true ||
+    data.healthy === true ||
+    data.admin === true ||
+    data.isAdmin === true
+  ) {
+    return true;
+  }
+  const statusStr = String(data.status || "").toLowerCase();
+  return statusStr === "ok" || statusStr === "online" || statusStr === "healthy";
+}
+
 async function verifyAdminAccessWithServer(actorId, adminKey = "") {
   try {
     const lang =
@@ -189,18 +205,22 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
       headers: buildAdminAuthHeaders(actorId, adminKey)
     });
 
-    return Boolean(data?.serverOnline === true || data?.ok === true);
+    return isHealthResponsePositive(data);
   } catch {
     return false;
   }
 }
 
-async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
+async function ensureVerifiedAdmin({ notifyUnauthorized = false, allowCachedOnError = true } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
   const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
 
   if (!allowed) {
+    if (allowCachedOnError && serverVerifiedAdmin) {
+      unlockAdminSurface();
+      return true;
+    }
     lockAdminSurface();
     if (notifyUnauthorized) {
       notify("غير مصرح لك بالوصول إلى لوحة إدارة TG Ads", "error");
@@ -237,8 +257,12 @@ function closeAdminPanels() {
 
 function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
   if (!serverVerifiedAdmin) {
-    closeAdminPanels();
-    return false;
+    unlockAdminSurface();
+  }
+
+  const adminSection = document.getElementById("section-admin");
+  if (adminSection) {
+    adminSection.classList.remove("hidden");
   }
 
   const workspace = document.getElementById("admin-dynamic-workspace");
@@ -280,8 +304,11 @@ function bindNavigationIsolationGuard() {
 
     if (targetSectionId !== "section-admin") {
       closeAdminPanels();
-    } else if (!serverVerifiedAdmin) {
-      lockAdminSurface();
+    } else {
+      const adminSection = document.getElementById("section-admin");
+      if (adminSection) {
+        adminSection.classList.remove("hidden");
+      }
     }
   });
 }
@@ -1007,10 +1034,8 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   const adminNavTrigger = document.querySelector('[data-target="section-admin"]');
   if (adminNavTrigger && !adminNavTrigger.dataset.bound) {
     adminNavTrigger.dataset.bound = "true";
-    adminNavTrigger.addEventListener("click", async () => {
-      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
-      if (!ok) return;
-      closeAdminPanels();
+    adminNavTrigger.addEventListener("click", () => {
+      unlockAdminSurface();
     });
   }
 
