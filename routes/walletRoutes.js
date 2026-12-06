@@ -26,8 +26,10 @@ import {
   toTimeMs,
   sortByCreatedAtDesc,
   ensureUserDoc,
-  releaseMatureEarningsForUser
+  releaseMatureEarningsForUser,
+  claimBudgetReward
 } from "../services/walletService.js";
+import { getAdvertiserBudgetRewards } from "../services/campaignService.js";
 import { buildReferralInvitePayload } from "../services/referralService.js";
 import { notifyAdmins } from "../bot/botNotifications.js";
 import {
@@ -117,6 +119,10 @@ router.get(
         totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
         totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
         referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
+        claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
+        claimedBudgetRewardsUsd: roundMoney(
+          user.claimedBudgetRewardsUsd ?? user.totalBudgetRewardsClaimedUsd ?? 0
+        ),
         trc20WalletAddress: user.trc20WalletAddress || ""
       },
       advertiserStats: {
@@ -158,11 +164,12 @@ router.get(
     const userSnap = await collections.users.doc(req.uid).get();
     const user = userSnap.data() || createUserRecord(req.uid);
 
-    const [txSnap, depositsSnap, withdrawalsSnap, holdsSnap] = await Promise.all([
+    const [txSnap, depositsSnap, withdrawalsSnap, holdsSnap, budgetRewards] = await Promise.all([
       collections.transactions.where("userId", "==", req.uid).get(),
       collections.deposits.where("userId", "==", req.uid).get(),
       collections.withdrawals.where("userId", "==", req.uid).get(),
-      collections.earningHolds.where("userId", "==", req.uid).get()
+      collections.earningHolds.where("userId", "==", req.uid).get(),
+      getAdvertiserBudgetRewards(req.uid).catch(() => null)
     ]);
 
     const recentTransactions = sortByCreatedAtDesc(
@@ -192,6 +199,10 @@ router.get(
         totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
         totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
         referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
+        claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
+        claimedBudgetRewardsUsd: roundMoney(
+          user.claimedBudgetRewardsUsd ?? user.totalBudgetRewardsClaimedUsd ?? 0
+        ),
         trc20WalletAddress: user.trc20WalletAddress || ""
       },
       rules: {
@@ -205,11 +216,66 @@ router.get(
         referralCommissionRate: config.referralCommissionRate
       },
       referral: referralInvite,
+      budgetRewards,
       recentTransactions,
       deposits,
       withdrawals,
       pendingHolds
     });
+  })
+);
+
+router.post(
+  "/wallet/budget-rewards/claim",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const campaignId = (
+      req.body?.campaignId ||
+      req.query?.campaignId ||
+      ""
+    )
+      .toString()
+      .trim();
+
+    if (!campaignId) {
+      return res.status(400).json({ error: "معرف الحملة مطلوب للمطالبة بالمكافأة" });
+    }
+
+    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
+
+    try {
+      const claimResult = await claimBudgetReward(req.uid, campaignId);
+      const userSnap = await collections.users.doc(req.uid).get();
+      const user = userSnap.data() || createUserRecord(req.uid);
+
+      return res.json({
+        success: true,
+        ...claimResult,
+        wallet: {
+          balanceUsd: roundMoney(user.balanceUsd ?? user.advertiserBalance ?? 0),
+          pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
+          availableEarningsUsd: roundMoney(
+            user.availableEarningsUsd ?? user.publisherBalance ?? 0
+          ),
+          totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
+          totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
+          referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
+          claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
+          claimedBudgetRewardsUsd: roundMoney(
+            user.claimedBudgetRewardsUsd ?? user.totalBudgetRewardsClaimedUsd ?? 0
+          ),
+          trc20WalletAddress: user.trc20WalletAddress || ""
+        }
+      });
+    } catch (err) {
+      const statusCode =
+        Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+          ? err.statusCode
+          : 400;
+      return res
+        .status(statusCode)
+        .json({ error: err.message || "تعذر صرف مكافأة استهلاك الميزانية" });
+    }
   })
 );
 
@@ -614,6 +680,6 @@ router.post(
 export default router;
 
 // روابط الملف:
-// يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../services/walletService.js و../services/referralService.js و../bot/botNotifications.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات الإحصائيات الحية والمحفظة والإيداع والسحب وإضافة الأرباح.
+// يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../services/walletService.js و../services/campaignService.js و../services/referralService.js و../bot/botNotifications.js و../jobs/releaseEarningsJob.js.
+// يصدّر: router الافتراضي لمسارات الإحصائيات الحية والمحفظة والمطالبة بمكافآت الميزانية والإيداع والسحب وإضافة الأرباح.
 // يرتبط بـ: server.js تحت البادئة /api.
