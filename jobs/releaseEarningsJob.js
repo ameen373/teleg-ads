@@ -20,6 +20,7 @@ import {
   dispatchCampaign,
   syncViewsAndSettle
 } from "../services/campaignService.js";
+import { releaseMatureEarningsForUser } from "../services/walletService.js";
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
@@ -43,50 +44,66 @@ export function isForceSyncRequested(req) {
 export async function monitorAllChannelsPermissions() {
   if (!BOT_TOKEN) return;
   const snap = await collections.channels.get();
+  if (snap.empty) return;
+
   const botInfo = await telegramApi("getMe");
+  const BATCH_SIZE = 15;
 
-  for (const doc of snap.docs) {
-    const ch = doc.data();
-    if (!ch.chatId) continue;
-    try {
-      const { chatInfo, subscribers: subsCount, botHasAdmin: hasAdmin, photoUrl } =
-        await fetchTelegramChannelSnapshot(ch.chatId, botInfo.id, ch.photoUrl || "");
+  for (let i = 0; i < snap.docs.length; i += BATCH_SIZE) {
+    const batch = snap.docs.slice(i, i + BATCH_SIZE);
+    await Promise.allSettled(
+      batch.map(async (doc) => {
+        const ch = doc.data();
+        if (!ch.chatId) return;
+        try {
+          const {
+            chatInfo,
+            subscribers: subsCount,
+            botHasAdmin: hasAdmin,
+            photoUrl
+          } = await fetchTelegramChannelSnapshot(
+            ch.chatId,
+            botInfo.id,
+            ch.photoUrl || ""
+          );
 
-      const nextStatus = !hasAdmin
-        ? "permission_lost"
-        : ch.status === "permission_lost"
-          ? subsCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS
-            ? "approved"
-            : "pending_admin"
-          : ch.status;
+          const nextStatus = !hasAdmin
+            ? "permission_lost"
+            : ch.status === "permission_lost"
+              ? subsCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS
+                ? "approved"
+                : "pending_admin"
+              : ch.status;
 
-      await doc.ref.update({
-        title: chatInfo.title || ch.title,
-        photoUrl: photoUrl || ch.photoUrl || "",
-        subscribers: subsCount,
-        botHasAdmin: hasAdmin,
-        botIsAdmin: hasAdmin,
-        status: nextStatus,
-        updatedAt: Date.now()
-      });
+          await doc.ref.update({
+            title: chatInfo.title || ch.title,
+            photoUrl: photoUrl || ch.photoUrl || "",
+            subscribers: subsCount,
+            botHasAdmin: hasAdmin,
+            botIsAdmin: hasAdmin,
+            status: nextStatus,
+            updatedAt: Date.now()
+          });
 
-      const ownerId = ch.ownerId || ch.ownerTelegramId;
-      if (!hasAdmin && ch.status !== "permission_lost" && ownerId) {
-        await sendSystemNotification(
-          ownerId,
-          "انقطاع صلاحيات البوت في TG Ads",
-          `تم رصد فقدان صلاحية النشر للبوت @${BOT_USERNAME} في القناة "${ch.title}".`,
-          "permission_lost"
-        );
-      }
-    } catch {
-      await doc.ref.update({
-        botHasAdmin: false,
-        botIsAdmin: false,
-        status: "permission_lost",
-        updatedAt: Date.now()
-      });
-    }
+          const ownerId = ch.ownerId || ch.ownerTelegramId;
+          if (!hasAdmin && ch.status !== "permission_lost" && ownerId) {
+            await sendSystemNotification(
+              ownerId,
+              "انقطاع صلاحيات البوت في TG Ads",
+              `تم رصد فقدان صلاحية النشر للبوت @${BOT_USERNAME} في القناة "${ch.title}".`,
+              "permission_lost"
+            );
+          }
+        } catch {
+          await doc.ref.update({
+            botHasAdmin: false,
+            botIsAdmin: false,
+            status: "permission_lost",
+            updatedAt: Date.now()
+          });
+        }
+      })
+    );
   }
 }
 
@@ -99,19 +116,75 @@ export async function activateDueScheduledCampaigns() {
   for (const campDoc of schedSnap.docs) {
     const camp = campDoc.data();
     const dueTime = camp.scheduledAt || camp.scheduleAt;
-    if (dueTime && new Date(dueTime) <= now) {
-      await campDoc.ref.update({
-        status: "active",
-        updatedAt: Date.now()
+    if (!dueTime || new Date(dueTime) > now) continue;
+
+    // قفل ذري لمنع تفعيل ونشر نفس الحملة المجدولة مرتين في حال تزامن العمليات
+    let claimedActivation = false;
+    try {
+      claimedActivation = await db.runTransaction(async (tx) => {
+        const freshSnap = await tx.get(campDoc.ref);
+        if (!freshSnap.exists) return false;
+        const freshData = freshSnap.data() || {};
+        if (String(freshData.status || "").toLowerCase() !== "scheduled") {
+          return false;
+        }
+        const freshDue = freshData.scheduledAt || freshData.scheduleAt;
+        if (!freshDue || new Date(freshDue) > new Date()) {
+          return false;
+        }
+        tx.update(campDoc.ref, {
+          status: "active",
+          updatedAt: Date.now()
+        });
+        return true;
       });
+    } catch {
+      claimedActivation = false;
+    }
+
+    if (claimedActivation) {
       const freshDoc = await campDoc.ref.get();
       await dispatchCampaign(freshDoc);
     }
   }
 }
 
+export async function releaseAllDueMatureEarnings() {
+  const nowIso = new Date().toISOString();
+  const dueHoldsSnap = await collections.earningHolds
+    .where("released", "==", false)
+    .where("releaseAt", "<=", nowIso)
+    .limit(200)
+    .get();
+
+  if (dueHoldsSnap.empty) return { releasedUsersCount: 0 };
+
+  const uniqueUserIds = new Set();
+  for (const docSnap of dueHoldsSnap.docs) {
+    const uid = String(docSnap.data()?.userId || "").trim();
+    if (uid) uniqueUserIds.add(uid);
+  }
+
+  let releasedUsersCount = 0;
+  for (const uid of uniqueUserIds) {
+    try {
+      await releaseMatureEarningsForUser(uid);
+      releasedUsersCount += 1;
+    } catch (err) {
+      console.error(
+        `[releaseAllDueMatureEarnings Error] (${uid}):`,
+        err?.message || err
+      );
+    }
+  }
+
+  return { releasedUsersCount };
+}
+
 export async function unlockExhaustedCampaignBudgetRewards() {
-  const campaignsSnap = await collections.campaigns.get();
+  const campaignsSnap = await collections.campaigns
+    .where("budgetRewardStatus", "==", BUDGET_REWARD_STATUS.PENDING)
+    .get();
   let unlockedCount = 0;
 
   for (const campDoc of campaignsSnap.docs) {
@@ -258,9 +331,11 @@ export async function runFullMonitoringCycle() {
   await monitorAllChannelsPermissions();
   await activateDueScheduledCampaigns();
   const settleResult = await syncViewsAndSettle();
+  const releaseResult = await releaseAllDueMatureEarnings();
   const rewardResult = await unlockExhaustedCampaignBudgetRewards();
   return {
     ...settleResult,
+    releasedUsersCount: releaseResult?.releasedUsersCount || 0,
     unlockedRewardsCount: rewardResult?.unlockedCount || 0
   };
 }
@@ -306,6 +381,7 @@ export async function triggerPassiveMonitoringIfDue({
   try {
     await activateDueScheduledCampaigns();
     await syncViewsAndSettle();
+    await releaseAllDueMatureEarnings();
     await unlockExhaustedCampaignBudgetRewards();
     if (includeChannelPermissions) {
       await monitorAllChannelsPermissions();
@@ -327,6 +403,7 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
   res.json({
     ok: true,
     syncedLogs: viewSync.syncedLogs,
+    releasedUsersCount: viewSync.releasedUsersCount,
     unlockedRewardsCount: viewSync.unlockedRewardsCount,
     timestamp: Date.now()
   });
@@ -352,6 +429,6 @@ export function startReleaseEarningsJob() {
 export { config };
 
 // روابط الملف:
-// يستورد من: node-cron و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../bot/telegramBot.js و../bot/botNotifications.js و../services/channelService.js و../services/campaignService.js.
-// يصدّر: getLastSyncTimestamp, setLastSyncTimestamp, isForceSyncRequested, monitorAllChannelsPermissions, activateDueScheduledCampaigns, unlockExhaustedCampaignBudgetRewards, runFullMonitoringCycle, triggerPassiveMonitoringIfDue, cronSyncHandler, startReleaseEarningsJob, config.
+// يستورد من: node-cron و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../bot/telegramBot.js و../bot/botNotifications.js و../services/channelService.js و../services/campaignService.js و../services/walletService.js.
+// يصدّر: getLastSyncTimestamp, setLastSyncTimestamp, isForceSyncRequested, monitorAllChannelsPermissions, activateDueScheduledCampaigns, releaseAllDueMatureEarnings, unlockExhaustedCampaignBudgetRewards, runFullMonitoringCycle, triggerPassiveMonitoringIfDue, cronSyncHandler, startReleaseEarningsJob, config.
 // يرتبط بـ: bot/botCommands.js وroutes/appRoutes.js وroutes/walletRoutes.js وroutes/channelRoutes.js وroutes/campaignRoutes.js وroutes/supportRoutes.js وroutes/adminRoutes.js وserver.js.
