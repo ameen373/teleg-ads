@@ -23,6 +23,12 @@ let campaignStatusFilter = "all";
 let selectedChannelIdsForCampaign = new Set();
 let currentCampaignStep = 1;
 let advertiserBalanceUsd = 0;
+let liveSyncInFlight = null;
+
+function roundAmount(num) {
+  const n = Number(num);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -162,16 +168,16 @@ function getCampaignTotalViews(c) {
 
 function getCampaignRemainingUsd(c) {
   const v = c?.remainingBudgetUsd ?? c?.remainingBudget ?? 0;
-  return Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0;
+  return Number.isFinite(Number(v)) ? roundAmount(v) : 0;
 }
 
 function getCampaignSpentUsd(c) {
   if (c?.spentUsd !== undefined && c?.spentUsd !== null && Number.isFinite(Number(c.spentUsd))) {
-    return Math.max(0, Number(c.spentUsd));
+    return roundAmount(c.spentUsd);
   }
   const total = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
   const rem = getCampaignRemainingUsd(c);
-  return Math.max(0, Number((total - rem).toFixed(4)));
+  return Math.max(0, roundAmount(total - rem));
 }
 
 function getCampaignChannelsPublished(c) {
@@ -198,7 +204,7 @@ function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget
   const safeSpent = Number.isFinite(Number(spentBudget)) ? Math.max(0, Number(spentBudget)) : 0;
   const safeRemaining = Number.isFinite(Number(remainingBudget))
     ? Math.max(0, Number(remainingBudget))
-    : Math.max(0, Number((safeBudget - safeSpent).toFixed(4)));
+    : Math.max(0, roundAmount(safeBudget - safeSpent));
 
   const budgetCompleted =
     safeBudget > 0 && (safeSpent + 1e-6 >= safeBudget || safeRemaining <= 1e-6);
@@ -217,7 +223,7 @@ function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget
 
   let rewardAmountUsd = Number(c?.budgetReward?.rewardAmountUsd ?? c?.rewardAmountUsd);
   if (!Number.isFinite(rewardAmountUsd) || rewardAmountUsd < 0) {
-    rewardAmountUsd = Number(((safeBudget * rewardPercentage) / 100).toFixed(2));
+    rewardAmountUsd = roundAmount((safeBudget * rewardPercentage) / 100);
   }
 
   const rawStatus = String(
@@ -307,8 +313,8 @@ function hasCampaignMetricsChanged(prevList = [], nextList = []) {
     );
     return (
       getCampaignTotalViews(oldC) !== getCampaignTotalViews(c) ||
-      getCampaignRemainingUsd(oldC).toFixed(4) !== getCampaignRemainingUsd(c).toFixed(4) ||
-      getCampaignSpentUsd(oldC).toFixed(4) !== getCampaignSpentUsd(c).toFixed(4) ||
+      getCampaignRemainingUsd(oldC).toFixed(2) !== getCampaignRemainingUsd(c).toFixed(2) ||
+      getCampaignSpentUsd(oldC).toFixed(2) !== getCampaignSpentUsd(c).toFixed(2) ||
       getCampaignChannelsPublished(oldC) !== getCampaignChannelsPublished(c) ||
       String(oldC?.status || "") !== String(c?.status || "") ||
       oldReward.rewardStatus !== nextReward.rewardStatus ||
@@ -353,9 +359,9 @@ function mergeCampaignsWithLiveStats(currentCampaigns = [], liveStatsPayload = {
     return {
       ...c,
       ...(remainingBudgetUsd !== undefined
-        ? { remainingBudgetUsd: Number(remainingBudgetUsd) }
+        ? { remainingBudgetUsd: roundAmount(remainingBudgetUsd) }
         : {}),
-      ...(spentUsd !== undefined ? { spentUsd: Number(spentUsd) } : {}),
+      ...(spentUsd !== undefined ? { spentUsd: roundAmount(spentUsd) } : {}),
       ...(matched.status !== undefined ? { status: matched.status } : {}),
       ...(matched.budgetReward !== undefined ? { budgetReward: matched.budgetReward } : {}),
       ...(matched.rewardStatus !== undefined ? { rewardStatus: matched.rewardStatus } : {}),
@@ -378,7 +384,7 @@ function extractBalanceFromPayload(payload = {}) {
     payload?.advertiserBalanceUsd ??
     payload?.balanceUsd;
   if (candidate !== undefined && candidate !== null && Number.isFinite(Number(candidate))) {
-    return Number(candidate);
+    return roundAmount(candidate);
   }
   return null;
 }
@@ -443,7 +449,7 @@ function resolveAdvertiserId(apiService, ctxObj) {
   try {
     const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
     if (uidInput) return uidInput;
-    const saved = localStorage.getItem("tg_ads_uid")?.trim() || localStorage.getItem("telega_ads_uid")?.trim();
+    const saved = localStorage.getItem("telega_ads_uid")?.trim();
     if (saved) return saved;
   } catch {
     // تجاهل أخطاء الوصول إلى DOM أو localStorage
@@ -499,7 +505,7 @@ export async function loadAndRenderCampaigns(userId) {
     const data = await apiFetchCampaigns(activeUserId || userId, FORCE_SYNC_OPTIONS);
     campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
   } catch (err) {
-    showToast(err?.message || "تعذر تحميل الحملات في TG Ads");
+    showToast(err?.message || "تعذر تحميل الحملات");
   }
 }
 
@@ -508,7 +514,7 @@ export async function loadAndRenderMarketplace() {
     const data = await apiFetchVerifiedChannels();
     verifiedChannelsCache = Array.isArray(data?.channels) ? data.channels : [];
   } catch (err) {
-    showToast(err?.message || "تعذر تحميل القنوات المعتمدة في TG Ads");
+    showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
   }
 }
 
@@ -536,7 +542,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
   let liveStatsEventBound = false;
   let selectChannelEventBound = false;
 
-  // أزرار التنقل الرئيسية في قسم الترويج
   const toggleCreateBtn =
     document.getElementById("btn-open-create-campaign") ||
     document.querySelector('[data-action="toggle-create-campaign"]');
@@ -545,7 +550,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const openVerifiedBtn = document.getElementById("btn-open-verified-channels");
   const openLogsBtn = document.getElementById("btn-open-publish-logs");
 
-  // عناصر معالج الـ 3 خطوات
   const panel = document.getElementById("create-campaign-panel");
   const editingIdInput = document.getElementById("campaign-editing-id");
   const titleInput = document.getElementById("ad-title-input");
@@ -576,7 +580,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const submitBtn = document.getElementById("submit-campaign-btn");
   const saveDraftBtn = document.getElementById("btn-save-draft");
 
-  // قوائم العرض
   const myCampaignsListEl = document.getElementById("my-campaigns-list");
   const verifiedListEl = document.getElementById("verified-channels-list");
   const publishLogsListEl = document.getElementById("publish-logs-list");
@@ -617,7 +620,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   function applyAdvertiserBalance(balance) {
     const num = Number(balance);
     if (!Number.isFinite(num)) return;
-    advertiserBalanceUsd = Math.max(0, num);
+    advertiserBalanceUsd = Math.max(0, roundAmount(num));
     if (walletBalanceDisplayEl) {
       walletBalanceDisplayEl.textContent = `$${advertiserBalanceUsd.toFixed(2)} USDT`;
     }
@@ -779,7 +782,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   function renderStep3SummaryAndPreview() {
     const title = titleInput?.value?.trim() || "—";
     const bodyText = contentInput?.value?.trim() || "...";
-    const budget = Number(budgetInput?.value || 0);
+    const budget = roundAmount(budgetInput?.value || 0);
     const rewardInfo = resolveBudgetRewardSummary({}, budget, 0, budget);
     const btnLabel = getSelectedButtonLabel();
     const btnLink = btnUrl?.value?.trim() || "رابط إحالة الناشر التلقائي";
@@ -809,7 +812,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
           : `CPM ($${minCpm} - $${maxCpm}) • ${escapeHtml(langText)} • ${escapeHtml(catText)}`;
 
       step3SummaryEl.innerHTML = `
-        <h4 style="margin:0 0 8px 0;">📋 ملخص الحملة قبل الإطلاق</h4>
+        <h4 style="margin:0 0 8px 0;">📋 ملخص الحملة قبل الإطلاق في TG Ads</h4>
         <div class="hint-text" style="line-height:1.7;">
           <div><strong>اسم الحملة:</strong> ${escapeHtml(title)}</div>
           <div><strong>الميزانية الإجمالية:</strong> <span class="highlight-success">$${budget.toFixed(2)} USDT</span></div>
@@ -934,7 +937,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   function collectCampaignForm(saveAsDraft = false) {
     const title = titleInput?.value?.trim() || "";
     const adText = contentInput?.value?.trim() || "";
-    const budget = Number(budgetInput?.value || 0);
+    const budget = roundAmount(budgetInput?.value || 0);
     const openTargeting = Boolean(openTargetCheckbox?.checked && budget > 1000);
     const minPrice = Number(minPriceInput?.value || 1);
     const maxPrice = Number(maxPriceInput?.value || 3);
@@ -1230,7 +1233,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const rawTitle = c?.title || "حملة إعلانية";
         const safeTitle = escapeHtml(rawTitle);
         const safeId = escapeHtml(c?.id || "");
-        const totalBudget = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
+        const totalBudget = roundAmount(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
         const remainingBudget = getCampaignRemainingUsd(c);
         const spentBudget = getCampaignSpentUsd(c);
         const totalViews = getCampaignTotalViews(c);
@@ -1281,7 +1284,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
               ${
                 canResume
                   ? `
-                    <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="شحن إضافي ($)" class="modern-input input-sm" style="max-width:130px;" />
+                    <input id="topup-${safeId}" type="number" min="0" step="0.01" placeholder="شحن إضافي ($)" class="modern-input input-sm" style="max-width:130px;" />
                     <button class="primary-btn btn-sm btn-resume-campaign" data-id="${safeId}" type="button">▶️ استئناف</button>
                   `
                   : ""
@@ -1331,7 +1334,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       btn.dataset.bound = "true";
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id") || "";
-        const addBudget = Number(document.getElementById(`topup-${id}`)?.value || 0);
+        const addBudget = roundAmount(document.getElementById(`topup-${id}`)?.value || 0);
         try {
           let res;
           if (typeof apiService?.resumeCampaign === "function") {
@@ -1358,7 +1361,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const id = btn.getAttribute("data-id") || "";
         try {
           const res = await settleCampaignBudget(id);
-          const refunded = Number(res?.refundAmountUsd || 0);
+          const refunded = roundAmount(res?.refundAmountUsd || 0);
           showToast(
             refunded > 0
               ? `تم إنهاء الحملة وإعادة $${refunded.toFixed(2)} إلى رصيدك`
@@ -1400,7 +1403,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         btn.disabled = true;
         try {
           const res = await deleteCampaign(id);
-          const refunded = Number(res?.refundedAmountUsd || 0);
+          const refunded = roundAmount(res?.refundedAmountUsd || 0);
           if (getEditingCampaignId() === String(id)) {
             resetCampaignForm();
           }
@@ -1440,7 +1443,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       campaignsCache = campaigns;
       paintCampaignsFromCache(userId);
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل الحملات في TG Ads");
+      showToast(err?.message || "تعذر تحميل الحملات");
     }
   }
 
@@ -1467,45 +1470,55 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const userId = resolveAdvertiserId(apiService, ctxObj);
     if (!userId) return null;
 
-    try {
-      const [liveData, freshCampaignsRes] = await Promise.all([
-        typeof apiService?.fetchLiveStats === "function"
-          ? apiService.fetchLiveStats(userId, FORCE_SYNC_OPTIONS)
-          : fetchLiveStats(userId, FORCE_SYNC_OPTIONS),
-        typeof apiService?.getMyCampaigns === "function"
-          ? apiService.getMyCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
-          : apiFetchCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
-      ]);
-
-      const freshCampaigns = Array.isArray(freshCampaignsRes?.campaigns)
-        ? freshCampaignsRes.campaigns
-        : null;
-
-      if (freshCampaigns) {
-        const mergedWithLive = liveData
-          ? mergeCampaignsWithLiveStats(freshCampaigns, liveData)
-          : freshCampaigns;
-        if (hasCampaignMetricsChanged(campaignsCache, mergedWithLive)) {
-          campaignsCache = mergedWithLive;
-          if (!isUserEditingInsideCampaignsList()) {
-            paintCampaignsFromCache(userId);
-          }
-        }
-        if (liveData) {
-          const liveBalance = extractBalanceFromPayload(liveData);
-          if (liveBalance !== null) {
-            applyAdvertiserBalance(liveBalance);
-          }
-        }
-        return liveData || { campaigns: mergedWithLive };
-      }
-
-      if (!liveData) return null;
-      applyLiveStatsPayload(liveData);
-      return liveData;
-    } catch {
-      return null;
+    if (liveSyncInFlight) {
+      return liveSyncInFlight;
     }
+
+    liveSyncInFlight = (async () => {
+      try {
+        const [liveData, freshCampaignsRes] = await Promise.all([
+          typeof apiService?.fetchLiveStats === "function"
+            ? apiService.fetchLiveStats(userId, FORCE_SYNC_OPTIONS)
+            : fetchLiveStats(userId, FORCE_SYNC_OPTIONS),
+          typeof apiService?.getMyCampaigns === "function"
+            ? apiService.getMyCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
+            : apiFetchCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
+        ]);
+
+        const freshCampaigns = Array.isArray(freshCampaignsRes?.campaigns)
+          ? freshCampaignsRes.campaigns
+          : null;
+
+        if (freshCampaigns) {
+          const mergedWithLive = liveData
+            ? mergeCampaignsWithLiveStats(freshCampaigns, liveData)
+            : freshCampaigns;
+          if (hasCampaignMetricsChanged(campaignsCache, mergedWithLive)) {
+            campaignsCache = mergedWithLive;
+            if (!isUserEditingInsideCampaignsList()) {
+              paintCampaignsFromCache(userId);
+            }
+          }
+          if (liveData) {
+            const liveBalance = extractBalanceFromPayload(liveData);
+            if (liveBalance !== null) {
+              applyAdvertiserBalance(liveBalance);
+            }
+          }
+          return liveData || { campaigns: mergedWithLive };
+        }
+
+        if (!liveData) return null;
+        applyLiveStatsPayload(liveData);
+        return liveData;
+      } catch {
+        return null;
+      } finally {
+        liveSyncInFlight = null;
+      }
+    })();
+
+    return liveSyncInFlight;
   }
 
   async function handleSelectCampaignChannelFromExternalEvent(channelId) {
@@ -1536,7 +1549,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderStep3SummaryAndPreview();
     }
     await refreshAdvertiserBalance();
-    showToast("تم تحديد القناة للحملة — أكمل بيانات إعلانك في TG Ads");
+    showToast("تم تحديد القناة للحملة في TG Ads — أكمل بيانات إعلانك");
   }
 
   function bindSelectChannelEventListener() {
@@ -1612,7 +1625,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
     if (!filtered.length) {
       verifiedListEl.innerHTML =
-        '<div class="item-card"><p class="hint-text">لا توجد قنوات معتمدة مطابقة لبحثك في TG Ads.</p></div>';
+        '<div class="item-card"><p class="hint-text">لا توجد قنوات معتمدة مطابقة لبحثك.</p></div>';
       return;
     }
 
@@ -1693,7 +1706,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderVerifiedChannelsList();
       renderWizardSelectableChannels();
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل القنوات المعتمدة في TG Ads");
+      showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
     }
   }
 
@@ -1724,7 +1737,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
               </div>
               <p class="hint-text">
                 👁️ المشاهدات المحتسبة: <strong>${Number(l?.countedViews || 0).toLocaleString()}</strong> |
-                💵 التسوية: <strong>$${Number(l?.settledAmount || 0).toFixed(2)}</strong>
+                💵 التسوية: <strong>$${roundAmount(l?.settledAmount || 0).toFixed(2)}</strong>
               </p>
             </div>
           `;
@@ -1734,8 +1747,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
       showToast(err?.message || "تعذر تحميل سجل النشر");
     }
   }
-
-  // ==================== ربط أحداث التبويبات والـ 3 خطوات ====================
 
   if (toggleCreateBtn && !toggleCreateBtn.dataset.bound) {
     toggleCreateBtn.dataset.bound = "true";
@@ -2078,7 +2089,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         goToCampaignStep(1);
         renderStep3SummaryAndPreview();
         await refreshAdvertiserBalance();
-        showToast("تم اختيار القناة — أكمل بيانات إعلانك في TG Ads");
+        showToast("تم اختيار القناة — أكمل بيانات إعلانك في 3 خطوات");
       }
     });
   }
