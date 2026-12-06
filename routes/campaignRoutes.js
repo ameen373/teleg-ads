@@ -2,6 +2,7 @@ import express from "express";
 import {
   TRANSACTION_TYPES,
   TRANSACTION_STATUS,
+  BUDGET_REWARD_STATUS,
   createCampaignSchema,
   createTransactionRecord
 } from "../models.js";
@@ -24,6 +25,8 @@ import {
   detectMediaKind,
   resolveDefaultFileName,
   saveBufferToStorage,
+  initializeCampaignBudgetReward,
+  getAdvertiserBudgetRewards,
   syncCampaignPublishedStats,
   removeCampaignPostsFromChannels,
   dispatchCampaign,
@@ -72,6 +75,82 @@ router.post(
     return res.json({
       mediaUrl: uploaded.mediaUrl,
       mediaType: isVideo ? "video" : "photo"
+    });
+  })
+);
+
+router.get(
+  "/campaigns/budget-rewards",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
+
+    const requestedStatus = String(req.query?.status || "")
+      .trim()
+      .toLowerCase();
+    const validStatuses = new Set(Object.values(BUDGET_REWARD_STATUS));
+
+    if (requestedStatus && requestedStatus !== "all" && !validStatuses.has(requestedStatus)) {
+      return res.status(400).json({
+        error: "حالة المكافأة غير صالحة؛ القيم المسموحة هي: pending أو claimable أو claimed"
+      });
+    }
+
+    const data = await getAdvertiserBudgetRewards(req.uid);
+    const filteredRewards =
+      requestedStatus && requestedStatus !== "all"
+        ? data.rewards.filter((item) => String(item.status || "").toLowerCase() === requestedStatus)
+        : data.rewards;
+
+    return res.json({
+      success: true,
+      advertiserId: data.advertiserId,
+      filterStatus: requestedStatus || "all",
+      summary: data.summary,
+      rewards: filteredRewards,
+      claimsHistory: data.claimsHistory
+    });
+  })
+);
+
+router.get(
+  "/campaigns/:id/budget-reward",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const campaignId = (req.params.id || "").toString().trim();
+    if (!campaignId) {
+      return res.status(400).json({ error: "معرف الحملة مطلوب" });
+    }
+
+    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
+
+    const campaignSnap = await collections.campaigns.doc(campaignId).get();
+    if (!campaignSnap.exists) {
+      return res.status(404).json({ error: "الحملة غير موجودة" });
+    }
+
+    const campaignData = campaignSnap.data() || {};
+    const ownerId = String(
+      campaignData.advertiserId || campaignData.advertiserTelegramId || ""
+    ).trim();
+
+    if (!req.isAdmin && ownerId !== req.uid) {
+      return res.status(403).json({ error: "غير مصرح لك بالاطلاع على مكافأة هذه الحملة" });
+    }
+
+    const targetOwnerId = ownerId || req.uid;
+    const rewardData = await getAdvertiserBudgetRewards(targetOwnerId);
+    const rewardItem =
+      rewardData.rewards.find((item) => item.campaignId === campaignId) || null;
+    const campaignClaims = rewardData.claimsHistory.filter(
+      (claim) => String(claim.campaignId || "") === campaignId
+    );
+
+    return res.json({
+      success: true,
+      campaignId,
+      reward: rewardItem,
+      claimsHistory: campaignClaims
     });
   })
 );
@@ -287,6 +366,15 @@ router.post(
         tx.set(campaignRef, campaignRecord);
         return { id: campaignId, campaign: campaignRecord, transaction: spendTx };
       });
+
+      if (budgetUsd > 0) {
+        await initializeCampaignBudgetReward(campaignId, budgetUsd).catch((err) => {
+          console.error(
+            `[POST /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
+            err?.message || err
+          );
+        });
+      }
 
       let dispatchSummary = {
         eligibleChannelsCount: 0,
@@ -552,6 +640,15 @@ router.patch(
         tx.update(campaignRef, updates);
       });
 
+      if (hasBudgetUpdate) {
+        await initializeCampaignBudgetReward(campaignId, requestedBudget).catch((err) => {
+          console.error(
+            `[PATCH /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
+            err?.message || err
+          );
+        });
+      }
+
       const updatedSnap = await campaignRef.get();
       let dispatchSummary = {
         eligibleChannelsCount: 0,
@@ -652,6 +749,14 @@ router.post(
             status: "active",
             updatedAt: Date.now()
           });
+        });
+
+        const nextTotalBudget = roundMoney(Number(campaign.budgetUsd || 0) + addBudget);
+        await initializeCampaignBudgetReward(campaignId, nextTotalBudget).catch((err) => {
+          console.error(
+            `[POST /campaigns/:id/resume initializeCampaignBudgetReward Error] (${campaignId}):`,
+            err?.message || err
+          );
         });
       } else {
         await campaignRef.update({ status: "active", updatedAt: Date.now() });
@@ -950,5 +1055,5 @@ export default router;
 
 // روابط الملف:
 // يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../middlewares/uploadMiddleware.js و../services/walletService.js و../services/campaignService.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات رفع الوسائط والحملات الإعلانية وإنشائها وتعديلها واستئنافها وتسويتها وحذفها.
+// يصدّر: router الافتراضي لمسارات رفع الوسائط والحملات الإعلانية ومكافآت الميزانية وإنشائها وتعديلها واستئنافها وتسويتها وحذفها.
 // يرتبط بـ: server.js تحت البادئة /api.
