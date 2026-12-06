@@ -21,6 +21,7 @@ const LEGACY_USER_ID_STORAGE_KEY = "telega_ads_uid";
 
 let isFinanceEventsBound = false;
 let isPendingListBound = false;
+let isNavigationGuardBound = false;
 let activeAdminPanel = null; // 'workspace' | 'pending-channels' | 'finance' | null
 let currentApiService = null;
 let currentUserId = "";
@@ -124,6 +125,54 @@ function buildAdminAuthHeaders(actorId = "", adminKey = "") {
   return headers;
 }
 
+function isAdminSectionCurrentlyActive() {
+  const adminSection = document.getElementById("section-admin");
+  if (!adminSection) return false;
+  if (adminSection.classList.contains("hidden")) return false;
+  if (adminSection.classList.contains("active")) return true;
+
+  // إذا كان هناك نظام أقسام مفعّل عبر .page-section أو .section، تحقق أن section-admin هو النشط
+  const activeSections = Array.from(
+    document.querySelectorAll(".page-section.active, .app-section.active, [data-section].active")
+  );
+  if (activeSections.length > 0) {
+    return activeSections.some((el) => el.id === "section-admin");
+  }
+  return true;
+}
+
+function hideAdminSectionOnly() {
+  closeAdminPanels();
+  const adminSection = document.getElementById("section-admin");
+  if (adminSection) {
+    adminSection.classList.remove("active");
+    adminSection.classList.add("hidden");
+  }
+}
+
+function showAdminSectionOnly() {
+  if (!serverVerifiedAdmin) {
+    lockAdminSurface();
+    return false;
+  }
+
+  // إخفاء باقي الأقسام إن وُجدت فئة active
+  document
+    .querySelectorAll(".page-section, .app-section, [data-section]")
+    .forEach((sec) => {
+      if (sec.id && sec.id !== "section-admin") {
+        sec.classList.remove("active");
+      }
+    });
+
+  const adminSection = document.getElementById("section-admin");
+  if (adminSection) {
+    adminSection.classList.remove("hidden");
+    adminSection.classList.add("active", "owner-unlocked");
+  }
+  return true;
+}
+
 function lockAdminSurface() {
   serverVerifiedAdmin = false;
   activeAdminPanel = null;
@@ -150,7 +199,7 @@ function lockAdminSurface() {
     financePanel.classList.add("hidden");
   }
   if (adminSection) {
-    adminSection.classList.remove("owner-unlocked");
+    adminSection.classList.remove("owner-unlocked", "active");
     adminSection.classList.add("hidden");
   }
   if (adminNavBtn) {
@@ -161,13 +210,7 @@ function lockAdminSurface() {
 
 function unlockAdminSurface() {
   serverVerifiedAdmin = true;
-  const adminSection = document.getElementById("section-admin");
   const adminNavBtn = document.getElementById("nav-admin-btn");
-
-  if (adminSection) {
-    adminSection.classList.remove("hidden");
-    adminSection.classList.add("owner-unlocked");
-  }
   if (adminNavBtn) {
     adminNavBtn.classList.remove("hidden");
     adminNavBtn.classList.add("owner-unlocked");
@@ -206,7 +249,12 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
   }
 }
 
-async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
+async function ensureVerifiedAdmin({ notifyUnauthorized = false, requireActiveSection = false } = {}) {
+  if (requireActiveSection && !isAdminSectionCurrentlyActive()) {
+    hideAdminSectionOnly();
+    return false;
+  }
+
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
   const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
@@ -252,6 +300,8 @@ function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
     return false;
   }
 
+  showAdminSectionOnly();
+
   const workspace = document.getElementById("admin-dynamic-workspace");
   const pendingContainer = document.getElementById("admin-container");
   const financePanel = document.getElementById("admin-finance-panel");
@@ -273,6 +323,30 @@ function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
   }
 
   return true;
+}
+
+function bindNavigationIsolationGuard() {
+  if (isNavigationGuardBound) return;
+  isNavigationGuardBound = true;
+
+  document.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+
+    const navTrigger = target.closest("[data-target]");
+    if (!navTrigger) return;
+
+    const targetSectionId = String(navTrigger.getAttribute("data-target") || "").trim();
+    if (!targetSectionId) return;
+
+    if (targetSectionId !== "section-admin") {
+      hideAdminSectionOnly();
+    } else if (serverVerifiedAdmin) {
+      showAdminSectionOnly();
+    } else {
+      lockAdminSurface();
+    }
+  });
 }
 
 function renderWorkspaceHeader(titleText) {
@@ -703,6 +777,7 @@ export function bindAdminEvents(onWalletRefresh) {
     currentWalletRefresh = onWalletRefresh;
   }
 
+  bindNavigationIsolationGuard();
   bindPendingChannelsList();
 
   const closeFinanceBtn = document.getElementById("btn-close-admin-finance");
@@ -965,6 +1040,8 @@ async function renderAdminSupportInbox(targetWorkspace) {
 }
 
 export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, options = {}) {
+  bindNavigationIsolationGuard();
+
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -1005,6 +1082,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
       if (!ok) return;
       closeAdminPanels();
+      showAdminSectionOnly();
     });
   }
 
