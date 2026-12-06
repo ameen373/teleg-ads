@@ -30,7 +30,8 @@ const POSITIVE_TX_TYPES = new Set([
   "deposit",
   "earning",
   "referral_commission",
-  "campaign_refund"
+  "campaign_refund",
+  "budget_reward"
 ]);
 
 const LIVE_STATS_POLL_INTERVAL_MS = 15 * 1000;
@@ -56,6 +57,11 @@ let cachedDeposits = [];
 let cachedWithdrawals = [];
 let hasLoadedDeposits = false;
 let hasLoadedWithdrawals = false;
+
+// حالة مكافآت استهلاك الميزانية للمعلن
+let activeBudgetRewardFilter = "all"; // "all" | "pending" | "claimable" | "claimed"
+let latestBudgetRewardsPayload = null;
+let claimingCampaignIds = new Set();
 
 export function getAdvertiserAvailableBalance() {
   const num = Number(latestAdvertiserBalance);
@@ -159,10 +165,14 @@ function getTxIcon(type) {
   if (type === "withdrawal") return "⬆️";
   if (type === "earning" || type === "referral_commission") return "💰";
   if (type === "campaign_refund") return "↩️";
+  if (type === "budget_reward") return "🎁";
   return "•";
 }
 
 function getTxLabel(type) {
+  if (type === "budget_reward") {
+    return safeTranslate("budgetRewardTxLabel", "مكافأة استهلاك الميزانية");
+  }
   if (typeof getTransactionTypeLabel === "function") {
     return getTransactionTypeLabel(type);
   }
@@ -331,6 +341,391 @@ function bindDelegatedToggleButtons(selector, getTargetValue, onTrigger) {
       const target = getTargetValue ? getTargetValue(btn) : null;
       onTrigger(target);
     });
+  });
+}
+
+function getRewardStatusMeta(status) {
+  const normalized = String(status || "pending").toLowerCase();
+  if (normalized === "claimed") {
+    return {
+      key: "claimed",
+      label: safeTranslate("rewardStatusClaimed", "مضافة سابقاً"),
+      badgeClass: "completed"
+    };
+  }
+  if (normalized === "claimable") {
+    return {
+      key: "claimable",
+      label: safeTranslate("rewardStatusClaimable", "جاهزة للمطالبة"),
+      badgeClass: "approved"
+    };
+  }
+  return {
+    key: "pending",
+    label: safeTranslate("rewardStatusPending", "معلقة"),
+    badgeClass: "pending"
+  };
+}
+
+function computeBudgetRewardFallback(budgetUsd, spentUsd) {
+  const safeBudget = Number(budgetUsd) || 0;
+  const safeSpent = Number(spentUsd) || 0;
+  let rewardPercentage = 5;
+  let rewardRate = 0.05;
+  if (safeBudget >= 1000) {
+    rewardPercentage = 20;
+    rewardRate = 0.2;
+  } else if (safeBudget >= 100) {
+    rewardPercentage = 10;
+    rewardRate = 0.1;
+  }
+  const rewardAmountUsd = Number((safeBudget * rewardRate).toFixed(2));
+  const status = safeBudget > 0 && safeSpent >= safeBudget ? "claimable" : "pending";
+  return {
+    rewardPercentage,
+    rewardAmountUsd,
+    status
+  };
+}
+
+function renderBudgetRewardsSection(payload, wallet = null) {
+  const container = document.getElementById("budgetRewardsContainer");
+  if (!container) return;
+
+  const rawRewards = Array.isArray(payload?.rewards) ? payload.rewards : [];
+  const rawClaims = Array.isArray(payload?.claimsHistory) ? payload.claimsHistory : [];
+
+  let pendingAmountUsd = 0;
+  let claimableAmountUsd = 0;
+  let claimedAmountUsd = 0;
+  let pendingCount = 0;
+  let claimableCount = 0;
+  let claimedCount = 0;
+
+  const normalizedRewards = rawRewards.map((item) => {
+    const budgetUsd = Number(item?.budgetUsd ?? item?.budget ?? 0);
+    const spentUsd = Number(item?.spentUsd ?? item?.spentBudget ?? 0);
+    const fallback = computeBudgetRewardFallback(budgetUsd, spentUsd);
+
+    const status = String(item?.status || fallback.status).toLowerCase();
+    const rewardPercentage = Number(item?.rewardPercentage ?? fallback.rewardPercentage);
+    const rewardAmountUsd = Number(item?.rewardAmountUsd ?? fallback.rewardAmountUsd);
+    const progressPercent = Number.isFinite(Number(item?.progressPercent))
+      ? Math.min(100, Math.max(0, Number(item.progressPercent)))
+      : budgetUsd > 0
+        ? Math.min(100, Math.max(0, Number(((spentUsd / budgetUsd) * 100).toFixed(1))))
+        : 0;
+
+    if (status === "claimed") {
+      claimedAmountUsd = Number((claimedAmountUsd + rewardAmountUsd).toFixed(2));
+      claimedCount += 1;
+    } else if (status === "claimable") {
+      claimableAmountUsd = Number((claimableAmountUsd + rewardAmountUsd).toFixed(2));
+      claimableCount += 1;
+    } else {
+      pendingAmountUsd = Number((pendingAmountUsd + rewardAmountUsd).toFixed(2));
+      pendingCount += 1;
+    }
+
+    return {
+      ...item,
+      campaignId: String(item?.campaignId || item?.id || ""),
+      campaignTitle: String(item?.campaignTitle || item?.title || item?.campaignId || "حملة إعلانية"),
+      budgetUsd,
+      spentUsd,
+      progressPercent,
+      rewardPercentage,
+      rewardAmountUsd,
+      status
+    };
+  });
+
+  if (payload?.summary && typeof payload.summary === "object") {
+    pendingAmountUsd = Number(payload.summary.pendingAmountUsd ?? pendingAmountUsd);
+    claimableAmountUsd = Number(payload.summary.claimableAmountUsd ?? claimableAmountUsd);
+    claimedAmountUsd = Number(
+      payload.summary.claimedAmountUsd ??
+        wallet?.claimedBudgetRewardsUsd ??
+        claimedAmountUsd
+    );
+    pendingCount = Number(payload.summary.pendingCount ?? pendingCount);
+    claimableCount = Number(payload.summary.claimableCount ?? claimableCount);
+    claimedCount = Number(payload.summary.claimedCount ?? claimedCount);
+  }
+
+  const summaryPendingEl = document.getElementById("budgetRewardsPendingAmount");
+  const summaryClaimableEl = document.getElementById("budgetRewardsClaimableAmount");
+  const summaryClaimedEl = document.getElementById("budgetRewardsClaimedAmount");
+  if (summaryPendingEl) summaryPendingEl.textContent = formatMoney(pendingAmountUsd);
+  if (summaryClaimableEl) summaryClaimableEl.textContent = formatMoney(claimableAmountUsd);
+  if (summaryClaimedEl) summaryClaimedEl.textContent = formatMoney(claimedAmountUsd);
+
+  const visibleRewards =
+    activeBudgetRewardFilter === "all"
+      ? normalizedRewards
+      : normalizedRewards.filter((r) => r.status === activeBudgetRewardFilter);
+
+  const filterButtonsHtml = [
+    { key: "all", label: `الكل (${normalizedRewards.length})` },
+    { key: "pending", label: `معلقة (${pendingCount})` },
+    { key: "claimable", label: `جاهزة للمطالبة (${claimableCount})` },
+    { key: "claimed", label: `مضافة سابقاً (${claimedCount})` }
+  ]
+    .map(
+      (tab) => `
+      <button
+        type="button"
+        class="btn btn-sm ${activeBudgetRewardFilter === tab.key ? "btn-primary active" : "btn-secondary"}"
+        data-budget-reward-filter="${escapeHtml(tab.key)}"
+      >
+        ${escapeHtml(tab.label)}
+      </button>
+    `
+    )
+    .join("");
+
+  const cardsHtml =
+    visibleRewards.length === 0
+      ? `<p class="muted-note">${escapeHtml(
+          safeTranslate("noBudgetRewardsInFilter", "لا توجد مكافآت ميزانية في هذا القسم حالياً.")
+        )}</p>`
+      : visibleRewards
+          .map((item) => {
+            const meta = getRewardStatusMeta(item.status);
+            const isClaimable = item.status === "claimable";
+            const isClaiming = claimingCampaignIds.has(item.campaignId);
+            const buttonLabel = isClaiming
+              ? "جاري الإضافة..."
+              : "إضافة المكافأة إلى الرصيد";
+
+            return `
+              <div class="list-item budget-reward-item" data-campaign-id="${escapeHtml(item.campaignId)}">
+                <div class="item-top">
+                  <div>
+                    <strong>${escapeHtml(item.campaignTitle)}</strong>
+                    <div class="muted-label" style="font-size:0.8rem;margin-top:2px;">
+                      الميزانية: ${escapeHtml(formatMoney(item.budgetUsd))} • المستهلك: ${escapeHtml(
+                        formatMoney(item.spentUsd)
+                      )} (${escapeHtml(String(item.progressPercent))}%)
+                    </div>
+                  </div>
+                  <span class="badge ${escapeHtml(meta.badgeClass)}">${escapeHtml(meta.label)}</span>
+                </div>
+                <div class="card-header-row" style="margin-top:8px;align-items:center;">
+                  <div>
+                    <span>المكافأة: <strong>${escapeHtml(
+                      formatMoney(item.rewardAmountUsd)
+                    )}</strong></span>
+                    <span class="muted-label" style="font-size:0.8rem;"> (${escapeHtml(
+                      String(item.rewardPercentage)
+                    )}%)</span>
+                  </div>
+                  ${
+                    isClaimable
+                      ? `<button
+                          type="button"
+                          class="btn btn-primary btn-sm"
+                          data-claim-budget-reward="${escapeHtml(item.campaignId)}"
+                          ${isClaiming ? "disabled" : ""}
+                        >
+                          ${escapeHtml(buttonLabel)}
+                        </button>`
+                      : ""
+                  }
+                </div>
+                ${
+                  item.status === "claimed" && item.claimedAt
+                    ? `<div class="muted-label" style="font-size:0.78rem;margin-top:6px;">
+                        تمت الإضافة في: ${escapeHtml(formatTimestamp(item.claimedAt))}
+                      </div>`
+                    : ""
+                }
+              </div>
+            `;
+          })
+          .join("");
+
+  const claimsHistoryHtml =
+    rawClaims.length > 0
+      ? `
+        <div class="budget-reward-claims-log" style="margin-top:12px;">
+          <div class="muted-label" style="font-size:0.82rem;margin-bottom:6px;">
+            <strong>سجل مطالبات المكافآت المضافة</strong>
+          </div>
+          ${rawClaims
+            .slice(0, 10)
+            .map((cl) => {
+              const titleStr = escapeHtml(
+                cl?.campaignTitle || cl?.campaignId || "حملة إعلانية"
+              );
+              const amtStr = escapeHtml(
+                formatMoney(cl?.rewardAmountUsd ?? cl?.amountUsd ?? 0)
+              );
+              const pctStr = escapeHtml(String(cl?.rewardPercentage ?? ""));
+              const dateStr = escapeHtml(formatTimestamp(cl?.claimedAt || cl?.createdAt));
+              return `
+                <div class="tx-item">
+                  <div class="tx-left">
+                    <div class="tx-icon" aria-hidden="true">🎁</div>
+                    <div>
+                      <div class="tx-title">${titleStr} ${pctStr ? `(${pctStr}%)` : ""}</div>
+                      <div class="tx-sub">${dateStr}</div>
+                    </div>
+                  </div>
+                  <div class="tx-right">
+                    <div><strong>+${amtStr}</strong></div>
+                    <span class="badge completed">claimed</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
+
+  container.innerHTML = `
+    <div class="budget-rewards-summary-bar" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <span class="pill">معلقة: ${escapeHtml(formatMoney(pendingAmountUsd))}</span>
+      <span class="pill">جاهزة للمطالبة: ${escapeHtml(formatMoney(claimableAmountUsd))}</span>
+      <span class="pill">مضافة سابقاً: ${escapeHtml(formatMoney(claimedAmountUsd))}</span>
+    </div>
+    <div class="budget-rewards-filters" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+      ${filterButtonsHtml}
+    </div>
+    <div class="budget-rewards-list">
+      ${cardsHtml}
+    </div>
+    ${claimsHistoryHtml}
+  `;
+}
+
+export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null) {
+  const safeCampaignId = String(campaignId || "").trim();
+  if (!safeCampaignId) {
+    notify("معرف الحملة غير صالح", "error");
+    return null;
+  }
+
+  if (claimingCampaignIds.has(safeCampaignId)) {
+    return null;
+  }
+
+  claimingCampaignIds.add(safeCampaignId);
+  if (latestBudgetRewardsPayload) {
+    renderBudgetRewardsSection(latestBudgetRewardsPayload);
+  }
+
+  try {
+    const uid = activeUserId || "";
+    const response = await requestApi("/wallet/budget-rewards/claim", {
+      method: "POST",
+      headers: uid ? { "x-user-id": String(uid) } : {},
+      body: JSON.stringify({ campaignId: safeCampaignId })
+    });
+
+    if (response?.wallet) {
+      renderBalances(response.wallet);
+    } else if (typeof response?.newBalanceUsd === "number") {
+      renderBalances({
+        balanceUsd: response.newBalanceUsd,
+        advertiserBalance: response.newBalanceUsd
+      });
+    }
+
+    if (latestBudgetRewardsPayload && Array.isArray(latestBudgetRewardsPayload.rewards)) {
+      const nowIso = response?.claimedAt || new Date().toISOString();
+      const updatedRewards = latestBudgetRewardsPayload.rewards.map((item) => {
+        const itemId = String(item?.campaignId || item?.id || "");
+        if (itemId !== safeCampaignId) return item;
+        return {
+          ...item,
+          status: "claimed",
+          claimed: true,
+          claimedAt: nowIso,
+          claimId: response?.claimId || item?.claimId || null
+        };
+      });
+
+      const updatedClaims = Array.isArray(latestBudgetRewardsPayload.claimsHistory)
+        ? [
+            {
+              id: response?.claimId || `rwclaim_${Date.now()}`,
+              campaignId: safeCampaignId,
+              campaignTitle:
+                response?.campaignTitle ||
+                updatedRewards.find((r) => String(r?.campaignId || "") === safeCampaignId)
+                  ?.campaignTitle ||
+                safeCampaignId,
+              rewardAmountUsd: Number(response?.rewardAmountUsd ?? 0),
+              rewardPercentage: Number(response?.rewardPercentage ?? 0),
+              claimedAt: nowIso,
+              createdAt: nowIso
+            },
+            ...latestBudgetRewardsPayload.claimsHistory
+          ]
+        : latestBudgetRewardsPayload.claimsHistory;
+
+      latestBudgetRewardsPayload = {
+        ...latestBudgetRewardsPayload,
+        summary: null,
+        rewards: updatedRewards,
+        claimsHistory: updatedClaims
+      };
+      renderBudgetRewardsSection(latestBudgetRewardsPayload, response?.wallet || null);
+    }
+
+    if (response?.transaction) {
+      const txListEl = document.getElementById("transactions-list");
+      const recentEl = document.getElementById("recentTransactionsList");
+      if (txListEl || recentEl) {
+        await refreshWallet(uid).catch(() => {});
+      }
+    }
+
+    if (typeof onRefresh === "function") {
+      await onRefresh().catch(() => {});
+    }
+
+    const claimedAmtStr = formatMoney(response?.rewardAmountUsd ?? 0);
+    notify(
+      `تمت إضافة مكافأة استهلاك الميزانية (${claimedAmtStr}) إلى رصيدك بنجاح`,
+      "success"
+    );
+
+    return response;
+  } catch (err) {
+    notify(err?.message || "تعذر إضافة المكافأة إلى الرصيد", "error");
+    return null;
+  } finally {
+    claimingCampaignIds.delete(safeCampaignId);
+    if (latestBudgetRewardsPayload) {
+      renderBudgetRewardsSection(latestBudgetRewardsPayload);
+    }
+  }
+}
+
+function bindBudgetRewardsEvents(triggerRefresh) {
+  const container = document.getElementById("budgetRewardsContainer");
+  if (!container || container.dataset.bound) return;
+  container.dataset.bound = "true";
+
+  container.addEventListener("click", (event) => {
+    const filterBtn = event.target.closest("[data-budget-reward-filter]");
+    if (filterBtn) {
+      const nextFilter = String(filterBtn.getAttribute("data-budget-reward-filter") || "all");
+      activeBudgetRewardFilter = nextFilter;
+      if (latestBudgetRewardsPayload) {
+        renderBudgetRewardsSection(latestBudgetRewardsPayload);
+      }
+      return;
+    }
+
+    const claimBtn = event.target.closest("[data-claim-budget-reward]");
+    if (claimBtn) {
+      const campaignId = claimBtn.getAttribute("data-claim-budget-reward");
+      claimBudgetRewardForCampaign(campaignId, triggerRefresh).catch(() => {});
+    }
   });
 }
 
@@ -916,7 +1311,12 @@ export async function refreshWallet(userId, referredBy = "") {
       hasLoadedWithdrawals = true;
     }
 
+    if (data.budgetRewards) {
+      latestBudgetRewardsPayload = data.budgetRewards;
+    }
+
     renderBalances(data.wallet);
+    renderBudgetRewardsSection(latestBudgetRewardsPayload, data.wallet || null);
     renderTransactionsList(data.recentTransactions || data.transactions || []);
     renderRecentTransactions(data.recentTransactions || []);
     renderWithdrawalTracker(data.withdrawals || []);
@@ -985,6 +1385,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   bindExternalWalletUpdateListener();
   bindWalletActionPanels();
   bindWalletHistoryButtons();
+  bindBudgetRewardsEvents(triggerRefresh);
   bindReferralEvents(resolveUserId, getBotUsername);
 
   bindOnceClick(document.getElementById("refreshWalletBtn"), () => {
@@ -1123,6 +1524,7 @@ export function initWalletModule(ctx) {
     openPanel: openWalletActionPanel,
     openHistory: toggleWalletHistory,
     hideHistory: hideWalletHistoryPanels,
+    claimBudgetReward: claimBudgetRewardForCampaign,
     syncLiveStats: () =>
       activeUserId || uid ? syncLiveWalletStats(activeUserId || uid) : Promise.resolve(null),
     renderWallet: () =>
