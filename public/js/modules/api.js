@@ -1,3 +1,5 @@
+const inflightReadRequests = new Map();
+
 function getDefaultInitData() {
   try {
     return window?.Telegram?.WebApp?.initData || "";
@@ -8,7 +10,7 @@ function getDefaultInitData() {
 
 function getSavedUserId() {
   try {
-    return localStorage.getItem("telega_ads_uid")?.trim() || "";
+    return localStorage.getItem("tg_ads_uid")?.trim() || localStorage.getItem("telega_ads_uid")?.trim() || "";
   } catch {
     return "";
   }
@@ -17,7 +19,9 @@ function getSavedUserId() {
 function saveUserId(userId) {
   try {
     if (userId) {
-      localStorage.setItem("telega_ads_uid", String(userId).trim());
+      const clean = String(userId).trim();
+      localStorage.setItem("tg_ads_uid", clean);
+      localStorage.setItem("telega_ads_uid", clean);
     }
   } catch {
     // تجاهل أخطاء التخزين في حال عدم توفر localStorage
@@ -45,6 +49,23 @@ function buildQueryString(paramsObj = {}) {
 
 function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
+}
+
+function deduplicateGetRequest(key, executor) {
+  if (!key) return executor();
+  const existing = inflightReadRequests.get(key);
+  if (existing) return existing;
+
+  const promise = Promise.resolve()
+    .then(executor)
+    .finally(() => {
+      if (inflightReadRequests.get(key) === promise) {
+        inflightReadRequests.delete(key);
+      }
+    });
+
+  inflightReadRequests.set(key, promise);
+  return promise;
 }
 
 async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Request failed") {
@@ -82,6 +103,7 @@ export async function requestApi(path, options = {}) {
   const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
   const liveInitData = getDefaultInitData();
   const initData = options.initData || liveInitData;
+  const method = String(options.method || "GET").toUpperCase();
 
   const mergedOptions = {
     ...options,
@@ -91,7 +113,15 @@ export async function requestApi(path, options = {}) {
     }
   };
 
-  return executeHttpRequest(`/api${normalizedPath}`, mergedOptions, "TG Ads Request failed");
+  const url = `/api${normalizedPath}`;
+  if (method === "GET" && !options.body) {
+    const dedupKey = `GET:${url}:${mergedOptions.headers["x-user-id"] || ""}:${mergedOptions.headers["x-admin-key"] || ""}`;
+    return deduplicateGetRequest(dedupKey, () =>
+      executeHttpRequest(url, mergedOptions, "TG Ads Request failed")
+    );
+  }
+
+  return executeHttpRequest(url, mergedOptions, "TG Ads Request failed");
 }
 
 export class ApiService {
@@ -142,16 +172,25 @@ export class ApiService {
     const normalizedEndpoint = rawEndpoint.startsWith("/") ? rawEndpoint : `/${rawEndpoint}`;
     const fullUrl = `${this.baseUrl}${normalizedEndpoint}`;
     const effectiveInitData = this.resolveInitData(options.initData);
+    const method = String(options.method || "GET").toUpperCase();
+    const explicitUserId = options.userId ? String(options.userId) : this.defaultUserId;
 
     try {
       const mergedOptions = {
         ...options,
         headers: {
           ...(effectiveInitData ? { "X-Telegram-Init-Data": effectiveInitData } : {}),
-          ...buildUserIdHeader(this.defaultUserId),
+          ...buildUserIdHeader(explicitUserId),
           ...(options.headers || {})
         }
       };
+
+      if (method === "GET" && !options.body) {
+        const dedupKey = `SVC_GET:${fullUrl}:${mergedOptions.headers["x-user-id"] || ""}:${mergedOptions.headers["x-admin-key"] || ""}`;
+        return await deduplicateGetRequest(dedupKey, () =>
+          executeHttpRequest(fullUrl, mergedOptions, "TG Ads HTTP")
+        );
+      }
 
       return await executeHttpRequest(fullUrl, mergedOptions, "TG Ads HTTP");
     } catch (error) {
@@ -232,9 +271,12 @@ export class ApiService {
     });
   }
 
-  markNotificationsRead() {
+  markNotificationsRead(userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/notifications/read", {
-      method: "POST"
+      method: "POST",
+      headers: buildUserIdHeader(resolvedUserId),
+      body: JSON.stringify(resolvedUserId ? { userId: resolvedUserId } : {})
     });
   }
 
@@ -246,10 +288,15 @@ export class ApiService {
     });
   }
 
-  sendSupportTicket(message) {
+  sendSupportTicket(message, userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/support", {
       method: "POST",
-      body: JSON.stringify({ message })
+      headers: buildUserIdHeader(resolvedUserId),
+      body: JSON.stringify({
+        message,
+        ...(resolvedUserId ? { userId: resolvedUserId } : {})
+      })
     });
   }
 
@@ -260,13 +307,23 @@ export class ApiService {
     return this.request(`/channels${qs}`);
   }
 
-  addChannel(usernameOrPayload) {
+  addChannel(usernameOrPayload, ownerId = "") {
+    const resolvedOwnerId = this.resolveUserId(
+      ownerId || (usernameOrPayload && typeof usernameOrPayload === "object" ? usernameOrPayload.ownerId || usernameOrPayload.userId : "")
+    );
     const body =
       usernameOrPayload && typeof usernameOrPayload === "object"
-        ? usernameOrPayload
-        : { username: usernameOrPayload };
+        ? {
+            ...usernameOrPayload,
+            ...(resolvedOwnerId ? { ownerId: resolvedOwnerId, userId: resolvedOwnerId } : {})
+          }
+        : {
+            username: usernameOrPayload,
+            ...(resolvedOwnerId ? { ownerId: resolvedOwnerId, userId: resolvedOwnerId } : {})
+          };
     return this.request("/channels", {
       method: "POST",
+      headers: buildUserIdHeader(resolvedOwnerId),
       body: JSON.stringify(body)
     });
   }
@@ -320,8 +377,10 @@ export class ApiService {
   }
 
   updateChannel(channelId, payload = {}) {
+    const ownerId = this.resolveUserId(payload?.ownerTelegramId || payload?.ownerId || payload?.userId);
     return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}`, {
       method: "PATCH",
+      headers: buildUserIdHeader(ownerId),
       body: JSON.stringify(payload)
     });
   }
@@ -348,8 +407,10 @@ export class ApiService {
   }
 
   createCampaign(payload = {}) {
+    const uid = this.resolveUserId(payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId);
     return this.request("/campaigns", {
       method: "POST",
+      headers: buildUserIdHeader(uid),
       body: JSON.stringify(payload)
     });
   }
@@ -386,6 +447,7 @@ export class ApiService {
     const resolvedId = this.resolveUserId(advertiserId);
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/resume`, {
       method: "POST",
+      headers: buildUserIdHeader(resolvedId),
       body: JSON.stringify({ advertiserId: resolvedId || advertiserId, addBudget })
     });
   }
@@ -401,7 +463,9 @@ export class ApiService {
   getPublishLogs(userId = "") {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({ userId: resolvedUserId });
-    return this.request(`/logs/publications${qs}`);
+    return this.request(`/logs/publications${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
+    });
   }
 
   // ==================== Wallet & Referrals ====================
@@ -490,9 +554,9 @@ export class ApiService {
     });
   }
 
-  fetchReferrals(userId) {
+  fetchReferrals(userId, lang = "") {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId });
+    const qs = buildQueryString({ userId: resolvedUserId, lang });
 
     return this.request(`/referrals${qs}`, {
       headers: buildUserIdHeader(resolvedUserId)
@@ -502,24 +566,34 @@ export class ApiService {
   // ==================== TG Ads Admin ====================
 
   getAdminStats() {
-    return this.request("/admin/stats");
+    const adminKey = String(this.defaultAdminKey || "").trim();
+    return this.request("/admin/stats", {
+      headers: adminKey ? { "x-admin-key": adminKey } : {}
+    });
   }
 
   sendAdminBroadcast(message) {
+    const adminKey = String(this.defaultAdminKey || "").trim();
     return this.request("/admin/broadcast", {
       method: "POST",
+      headers: adminKey ? { "x-admin-key": adminKey } : {},
       body: JSON.stringify({ message })
     });
   }
 
   getAdminSupportTickets() {
-    return this.request("/admin/support");
+    const adminKey = String(this.defaultAdminKey || "").trim();
+    return this.request("/admin/support", {
+      headers: adminKey ? { "x-admin-key": adminKey } : {}
+    });
   }
 
   replySupportTicket(ticketId, reply) {
+    const adminKey = String(this.defaultAdminKey || "").trim();
     const safeId = encodeURIComponent(String(ticketId ?? ""));
     return this.request(`/admin/support/${safeId}/reply`, {
       method: "POST",
+      headers: adminKey ? { "x-admin-key": adminKey } : {},
       body: JSON.stringify({ reply })
     });
   }
@@ -553,28 +627,50 @@ export class ApiService {
 
   getPendingAdminChannels(adminId = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const adminKey = String(this.defaultAdminKey || "").trim();
     const qs = buildQueryString({ adminId: resolvedAdminId });
-    return this.request(`/admin/channels/pending${qs}`);
+    return this.request(`/admin/channels/pending${qs}`, {
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...(adminKey ? { "x-admin-key": adminKey } : {})
+      }
+    });
   }
 
   decideChannel(channelId, adminId = "", decision = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const adminKey = String(this.defaultAdminKey || "").trim();
     return this.request(`/admin/channels/${encodeURIComponent(String(channelId ?? ""))}/decision`, {
       method: "POST",
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...(adminKey ? { "x-admin-key": adminKey } : {})
+      },
       body: JSON.stringify({ adminId: resolvedAdminId || adminId, decision })
     });
   }
 
   getAdminHealth(adminId = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const adminKey = String(this.defaultAdminKey || "").trim();
     const qs = buildQueryString({ adminId: resolvedAdminId });
-    return this.request(`/admin/health${qs}`);
+    return this.request(`/admin/health${qs}`, {
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...(adminKey ? { "x-admin-key": adminKey } : {})
+      }
+    });
   }
 
   createBackup(adminId = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const adminKey = String(this.defaultAdminKey || "").trim();
     return this.request("/admin/backup", {
       method: "POST",
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...(adminKey ? { "x-admin-key": adminKey } : {})
+      },
       body: JSON.stringify({ adminId: resolvedAdminId || adminId })
     });
   }
@@ -817,8 +913,8 @@ export function createWithdrawalRequest(userId, amountUsd, trc20WalletAddress) {
   return getSharedApiClient(userId).createWithdrawalRequest(userId, amountUsd, trc20WalletAddress);
 }
 
-export function fetchReferrals(userId) {
-  return getSharedApiClient(userId).fetchReferrals(userId);
+export function fetchReferrals(userId, lang = "") {
+  return getSharedApiClient(userId).fetchReferrals(userId, lang);
 }
 
 export function fetchPendingAdminChannels(adminTelegramId) {
