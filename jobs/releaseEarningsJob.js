@@ -1,5 +1,11 @@
 import cron from "node-cron";
-import { CONFIG } from "../models.js";
+import {
+  CONFIG,
+  BUDGET_REWARD_STATUS,
+  roundMoney,
+  roundExact,
+  calculateBudgetReward
+} from "../models.js";
 import {
   AUTO_SYNC_INTERVAL_MS,
   BOT_TOKEN,
@@ -104,10 +110,159 @@ export async function activateDueScheduledCampaigns() {
   }
 }
 
+export async function unlockExhaustedCampaignBudgetRewards() {
+  const campaignsSnap = await collections.campaigns.get();
+  let unlockedCount = 0;
+
+  for (const campDoc of campaignsSnap.docs) {
+    const campRef = campDoc.ref;
+    const initialData = campDoc.data() || {};
+    const initBudget = roundMoney(
+      initialData.budgetUsd ?? initialData.totalBudget ?? initialData.budget ?? 0
+    );
+    const initSpent = roundMoney(
+      initialData.spentUsd ?? initialData.spentBudget ?? initialData.spentAmount ?? 0
+    );
+    const initRemaining = roundMoney(
+      initialData.remainingBudgetUsd ??
+        initialData.remainingBudget ??
+        Math.max(0, initBudget - initSpent)
+    );
+
+    const initExhausted =
+      initBudget > 0 && (initRemaining <= 0 || initSpent >= initBudget);
+    const initStatus = Object.values(BUDGET_REWARD_STATUS).includes(
+      initialData.budgetRewardStatus
+    )
+      ? initialData.budgetRewardStatus
+      : initialData.budgetRewardClaimed === true
+        ? BUDGET_REWARD_STATUS.CLAIMED
+        : BUDGET_REWARD_STATUS.PENDING;
+
+    if (!initExhausted || initStatus !== BUDGET_REWARD_STATUS.PENDING) {
+      continue;
+    }
+
+    let notificationPayload = null;
+
+    try {
+      await db.runTransaction(async (tx) => {
+        const freshSnap = await tx.get(campRef);
+        if (!freshSnap.exists) return;
+
+        const freshData = freshSnap.data() || {};
+        const budgetUsd = roundMoney(
+          freshData.budgetUsd ?? freshData.totalBudget ?? freshData.budget ?? 0
+        );
+        const spentUsd = roundMoney(
+          freshData.spentUsd ?? freshData.spentBudget ?? freshData.spentAmount ?? 0
+        );
+        const remainingBudgetUsd = roundMoney(
+          freshData.remainingBudgetUsd ??
+            freshData.remainingBudget ??
+            Math.max(0, budgetUsd - spentUsd)
+        );
+
+        const isBudgetExhausted =
+          budgetUsd > 0 && (remainingBudgetUsd <= 0 || spentUsd >= budgetUsd);
+
+        const currentStatus = Object.values(BUDGET_REWARD_STATUS).includes(
+          freshData.budgetRewardStatus
+        )
+          ? freshData.budgetRewardStatus
+          : freshData.budgetRewardClaimed === true || freshData.budgetRewardClaimedAt
+            ? BUDGET_REWARD_STATUS.CLAIMED
+            : BUDGET_REWARD_STATUS.PENDING;
+
+        if (!isBudgetExhausted || currentStatus !== BUDGET_REWARD_STATUS.PENDING) {
+          return;
+        }
+
+        const rewardCalc = calculateBudgetReward(budgetUsd, spentUsd, true);
+        const rewardRate = roundExact(
+          freshData.budgetRewardRate ?? rewardCalc.rewardRate,
+          4
+        );
+        const rewardPercentage = Number(
+          freshData.budgetRewardPercentage ?? rewardCalc.rewardPercentage
+        );
+        const rewardAmountUsd = roundMoney(
+          freshData.budgetRewardAmountUsd ?? roundMoney(budgetUsd * rewardRate)
+        );
+
+        if (rewardAmountUsd <= 0) return;
+
+        const advertiserId = String(
+          freshData.advertiserId ?? freshData.advertiserTelegramId ?? ""
+        ).trim();
+        const nowIso = new Date().toISOString();
+
+        let advertiserRef = null;
+        let advertiserSnap = null;
+        if (advertiserId) {
+          advertiserRef = collections.users.doc(advertiserId);
+          advertiserSnap = await tx.get(advertiserRef);
+        }
+
+        tx.update(campRef, {
+          budgetRewardTierId: String(freshData.budgetRewardTierId || rewardCalc.tierId),
+          budgetRewardRate: rewardRate,
+          budgetRewardPercentage: rewardPercentage,
+          budgetRewardAmountUsd: rewardAmountUsd,
+          budgetRewardStatus: BUDGET_REWARD_STATUS.CLAIMABLE,
+          updatedAt: Date.now()
+        });
+
+        if (advertiserRef && advertiserSnap?.exists) {
+          const advData = advertiserSnap.data() || {};
+          tx.update(advertiserRef, {
+            claimableBudgetRewardsUsd: roundMoney(
+              Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
+            ),
+            updatedAt: nowIso
+          });
+        }
+
+        if (advertiserId) {
+          notificationPayload = {
+            advertiserId,
+            campaignTitle: String(freshData.title || campDoc.id).trim(),
+            budgetUsd,
+            rewardPercentage,
+            rewardAmountUsd
+          };
+        }
+      });
+
+      if (notificationPayload) {
+        unlockedCount += 1;
+        await sendSystemNotification(
+          notificationPayload.advertiserId,
+          "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉",
+          `تهانينا! تم استهلاك ميزانية حملتك "${notificationPayload.campaignTitle}" ($${notificationPayload.budgetUsd.toFixed(2)}) بالكامل. أصبحت مكافأتك بنسبة ${notificationPayload.rewardPercentage}% وقيمتها $${notificationPayload.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
+          "reward"
+        );
+      }
+    } catch (err) {
+      console.error(
+        `[unlockExhaustedCampaignBudgetRewards Error] (${campDoc.id}):`,
+        err?.message || err
+      );
+    }
+  }
+
+  return { unlockedCount };
+}
+
 export async function runFullMonitoringCycle() {
   await monitorAllChannelsPermissions();
   await activateDueScheduledCampaigns();
-  return syncViewsAndSettle();
+  const settleResult = await syncViewsAndSettle();
+  const rewardResult = await unlockExhaustedCampaignBudgetRewards();
+  return {
+    ...settleResult,
+    unlockedRewardsCount: rewardResult?.unlockedCount || 0
+  };
 }
 
 export async function triggerPassiveMonitoringIfDue({
@@ -151,6 +306,7 @@ export async function triggerPassiveMonitoringIfDue({
   try {
     await activateDueScheduledCampaigns();
     await syncViewsAndSettle();
+    await unlockExhaustedCampaignBudgetRewards();
     if (includeChannelPermissions) {
       await monitorAllChannelsPermissions();
     }
@@ -171,6 +327,7 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
   res.json({
     ok: true,
     syncedLogs: viewSync.syncedLogs,
+    unlockedRewardsCount: viewSync.unlockedRewardsCount,
     timestamp: Date.now()
   });
 });
@@ -196,5 +353,5 @@ export { config };
 
 // روابط الملف:
 // يستورد من: node-cron و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../bot/telegramBot.js و../bot/botNotifications.js و../services/channelService.js و../services/campaignService.js.
-// يصدّر: getLastSyncTimestamp, setLastSyncTimestamp, isForceSyncRequested, monitorAllChannelsPermissions, activateDueScheduledCampaigns, runFullMonitoringCycle, triggerPassiveMonitoringIfDue, cronSyncHandler, startReleaseEarningsJob, config.
+// يصدّر: getLastSyncTimestamp, setLastSyncTimestamp, isForceSyncRequested, monitorAllChannelsPermissions, activateDueScheduledCampaigns, unlockExhaustedCampaignBudgetRewards, runFullMonitoringCycle, triggerPassiveMonitoringIfDue, cronSyncHandler, startReleaseEarningsJob, config.
 // يرتبط بـ: bot/botCommands.js وroutes/appRoutes.js وroutes/walletRoutes.js وroutes/channelRoutes.js وroutes/campaignRoutes.js وroutes/supportRoutes.js وroutes/adminRoutes.js وserver.js.
