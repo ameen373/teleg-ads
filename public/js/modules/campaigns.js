@@ -193,6 +193,97 @@ function getCampaignChannelsPublished(c) {
   return publishedFromLogs;
 }
 
+function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget) {
+  const safeBudget = Number.isFinite(Number(totalBudget)) ? Math.max(0, Number(totalBudget)) : 0;
+  const safeSpent = Number.isFinite(Number(spentBudget)) ? Math.max(0, Number(spentBudget)) : 0;
+  const safeRemaining = Number.isFinite(Number(remainingBudget))
+    ? Math.max(0, Number(remainingBudget))
+    : Math.max(0, Number((safeBudget - safeSpent).toFixed(4)));
+
+  const budgetCompleted =
+    safeBudget > 0 && (safeSpent + 1e-6 >= safeBudget || safeRemaining <= 1e-6);
+
+  const completionPct =
+    safeBudget > 0
+      ? Math.min(100, Math.max(0, Number(((safeSpent / safeBudget) * 100).toFixed(1))))
+      : 0;
+
+  let rewardPercentage = Number(c?.budgetReward?.rewardPercentage ?? c?.rewardPercentage);
+  if (!Number.isFinite(rewardPercentage) || rewardPercentage <= 0) {
+    if (safeBudget >= 1000) rewardPercentage = 20;
+    else if (safeBudget >= 100) rewardPercentage = 10;
+    else rewardPercentage = 5;
+  }
+
+  let rewardAmountUsd = Number(c?.budgetReward?.rewardAmountUsd ?? c?.rewardAmountUsd);
+  if (!Number.isFinite(rewardAmountUsd) || rewardAmountUsd < 0) {
+    rewardAmountUsd = Number(((safeBudget * rewardPercentage) / 100).toFixed(2));
+  }
+
+  const rawStatus = String(
+    c?.budgetReward?.status ?? c?.rewardStatus ?? (c?.budgetRewardClaimed ? "claimed" : "")
+  )
+    .trim()
+    .toLowerCase();
+
+  let rewardStatus = "pending";
+  if (rawStatus === "claimed" || c?.budgetRewardClaimed === true) {
+    rewardStatus = "claimed";
+  } else if (rawStatus === "claimable" || budgetCompleted) {
+    rewardStatus = "claimable";
+  }
+
+  const statusMetaMap = {
+    pending: {
+      key: "pending",
+      label: safeTranslate("rewardStatusPending", "معلقة"),
+      badgeClass: "status-scheduled"
+    },
+    claimable: {
+      key: "claimable",
+      label: safeTranslate("rewardStatusClaimable", "جاهزة للمطالبة"),
+      badgeClass: "status-active"
+    },
+    claimed: {
+      key: "claimed",
+      label: safeTranslate("rewardStatusClaimed", "مضافة سابقاً"),
+      badgeClass: "status-completed"
+    }
+  };
+
+  const statusMeta = statusMetaMap[rewardStatus] || statusMetaMap.pending;
+
+  return {
+    budgetCompleted,
+    completionPct,
+    rewardPercentage,
+    rewardAmountUsd,
+    rewardStatus: statusMeta.key,
+    rewardStatusLabel: statusMeta.label,
+    rewardBadgeClass: statusMeta.badgeClass
+  };
+}
+
+function renderCampaignBudgetRewardBadgeHtml(c, totalBudget, spentBudget, remainingBudget) {
+  const info = resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget);
+  const completionLabel = info.budgetCompleted
+    ? "اكتمل استهلاك الميزانية (100%)"
+    : `استهلاك الميزانية: ${info.completionPct}%`;
+
+  return `
+    <div class="hint-text" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:4px;font-size:0.82rem;">
+      <span>
+        ${info.budgetCompleted ? "✅" : "⏳"} ${escapeHtml(completionLabel)} •
+        🎁 مكافأة متوقعة: <strong>${escapeHtml(String(info.rewardPercentage))}%</strong>
+        (<strong>$${info.rewardAmountUsd.toFixed(2)}</strong>)
+      </span>
+      <span class="status-pill ${escapeHtml(info.rewardBadgeClass)}" style="font-size:0.75rem;">
+        ${escapeHtml(info.rewardStatusLabel)}
+      </span>
+    </div>
+  `;
+}
+
 function hasCampaignMetricsChanged(prevList = [], nextList = []) {
   if (!Array.isArray(prevList) || !Array.isArray(nextList)) return true;
   if (prevList.length !== nextList.length) return true;
@@ -202,12 +293,26 @@ function hasCampaignMetricsChanged(prevList = [], nextList = []) {
     const id = String(c?.id ?? "");
     const oldC = prevMap.get(id);
     if (!oldC) return true;
+    const oldReward = resolveBudgetRewardSummary(
+      oldC,
+      oldC?.budgetUsd ?? oldC?.totalBudget ?? oldC?.budget ?? 0,
+      getCampaignSpentUsd(oldC),
+      getCampaignRemainingUsd(oldC)
+    );
+    const nextReward = resolveBudgetRewardSummary(
+      c,
+      c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0,
+      getCampaignSpentUsd(c),
+      getCampaignRemainingUsd(c)
+    );
     return (
       getCampaignTotalViews(oldC) !== getCampaignTotalViews(c) ||
       getCampaignRemainingUsd(oldC).toFixed(4) !== getCampaignRemainingUsd(c).toFixed(4) ||
       getCampaignSpentUsd(oldC).toFixed(4) !== getCampaignSpentUsd(c).toFixed(4) ||
       getCampaignChannelsPublished(oldC) !== getCampaignChannelsPublished(c) ||
-      String(oldC?.status || "") !== String(c?.status || "")
+      String(oldC?.status || "") !== String(c?.status || "") ||
+      oldReward.rewardStatus !== nextReward.rewardStatus ||
+      oldReward.rewardAmountUsd.toFixed(2) !== nextReward.rewardAmountUsd.toFixed(2)
     );
   });
 }
@@ -252,6 +357,11 @@ function mergeCampaignsWithLiveStats(currentCampaigns = [], liveStatsPayload = {
         : {}),
       ...(spentUsd !== undefined ? { spentUsd: Number(spentUsd) } : {}),
       ...(matched.status !== undefined ? { status: matched.status } : {}),
+      ...(matched.budgetReward !== undefined ? { budgetReward: matched.budgetReward } : {}),
+      ...(matched.rewardStatus !== undefined ? { rewardStatus: matched.rewardStatus } : {}),
+      ...(matched.budgetRewardClaimed !== undefined
+        ? { budgetRewardClaimed: matched.budgetRewardClaimed }
+        : {}),
       stats: {
         ...(c.stats || {}),
         totalViews: Number(totalViews),
@@ -670,6 +780,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const title = titleInput?.value?.trim() || "—";
     const bodyText = contentInput?.value?.trim() || "...";
     const budget = Number(budgetInput?.value || 0);
+    const rewardInfo = resolveBudgetRewardSummary({}, budget, 0, budget);
     const btnLabel = getSelectedButtonLabel();
     const btnLink = btnUrl?.value?.trim() || "رابط إحالة الناشر التلقائي";
     const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
@@ -702,6 +813,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         <div class="hint-text" style="line-height:1.7;">
           <div><strong>اسم الحملة:</strong> ${escapeHtml(title)}</div>
           <div><strong>الميزانية الإجمالية:</strong> <span class="highlight-success">$${budget.toFixed(2)} USDT</span></div>
+          <div><strong>مكافأة استهلاك الميزانية المتوقعة:</strong> <strong>${escapeHtml(String(rewardInfo.rewardPercentage))}%</strong> ($${rewardInfo.rewardAmountUsd.toFixed(2)} عند اكتمال الاستهلاك)</div>
           <div><strong>الاستهداف:</strong> ${targetingDesc}</div>
           <div><strong>التوقيت:</strong> ${escapeHtml(scheduleLabel)}</div>
           <div><strong>رابط الزر:</strong> ${escapeHtml(btnLink)}</div>
@@ -1129,6 +1241,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
           c?.mediaUrl || "",
           rawTitle
         );
+        const budgetRewardHtml = renderCampaignBudgetRewardBadgeHtml(
+          c,
+          totalBudget,
+          spentBudget,
+          remainingBudget
+        );
 
         const canPause = statusKey === "active";
         const canResume = statusKey === "paused" || statusKey === "draft";
@@ -1152,6 +1270,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
               💸 المنصرف: <strong>$${spentBudget.toFixed(2)}</strong>
               ${c?.openTargeting ? " | 🌍 استهداف مفتوح" : ""}
             </p>
+            ${budgetRewardHtml}
 
             <div class="row-gap mt-8" style="flex-wrap:wrap;">
               ${
