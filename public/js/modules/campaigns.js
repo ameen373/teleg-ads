@@ -162,12 +162,12 @@ function getCampaignTotalViews(c) {
 
 function getCampaignRemainingUsd(c) {
   const v = c?.remainingBudgetUsd ?? c?.remainingBudget ?? 0;
-  return Number.isFinite(Number(v)) ? Number(v) : 0;
+  return Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0;
 }
 
 function getCampaignSpentUsd(c) {
   if (c?.spentUsd !== undefined && c?.spentUsd !== null && Number.isFinite(Number(c.spentUsd))) {
-    return Number(c.spentUsd);
+    return Math.max(0, Number(c.spentUsd));
   }
   const total = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
   const rem = getCampaignRemainingUsd(c);
@@ -400,7 +400,7 @@ export async function createCampaign(advertiserIdOrPayload, title, budgetUsd, ex
     };
     return await apiCreateCampaign(payload);
   } catch (err) {
-    throw err instanceof Error ? err : new Error(String(err || "تعذر إنشاء الحملة"));
+    throw err instanceof Error ? err : new Error(String(err || "تعذر إنشاء الحملة في TG Ads"));
   }
 }
 
@@ -443,7 +443,7 @@ function resolveAdvertiserId(apiService, ctxObj) {
   try {
     const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
     if (uidInput) return uidInput;
-    const saved = localStorage.getItem("telega_ads_uid")?.trim();
+    const saved = localStorage.getItem("tg_ads_uid")?.trim() || localStorage.getItem("telega_ads_uid")?.trim();
     if (saved) return saved;
   } catch {
     // تجاهل أخطاء الوصول إلى DOM أو localStorage
@@ -499,7 +499,7 @@ export async function loadAndRenderCampaigns(userId) {
     const data = await apiFetchCampaigns(activeUserId || userId, FORCE_SYNC_OPTIONS);
     campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
   } catch (err) {
-    showToast(err?.message || "تعذر تحميل الحملات");
+    showToast(err?.message || "تعذر تحميل الحملات في TG Ads");
   }
 }
 
@@ -508,7 +508,7 @@ export async function loadAndRenderMarketplace() {
     const data = await apiFetchVerifiedChannels();
     verifiedChannelsCache = Array.isArray(data?.channels) ? data.channels : [];
   } catch (err) {
-    showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
+    showToast(err?.message || "تعذر تحميل القنوات المعتمدة في TG Ads");
   }
 }
 
@@ -1440,7 +1440,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       campaignsCache = campaigns;
       paintCampaignsFromCache(userId);
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل الحملات");
+      showToast(err?.message || "تعذر تحميل الحملات في TG Ads");
     }
   }
 
@@ -1536,7 +1536,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderStep3SummaryAndPreview();
     }
     await refreshAdvertiserBalance();
-    showToast("تم تحديد القناة للحملة — أكمل بيانات إعلانك");
+    showToast("تم تحديد القناة للحملة — أكمل بيانات إعلانك في TG Ads");
   }
 
   function bindSelectChannelEventListener() {
@@ -1612,7 +1612,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
     if (!filtered.length) {
       verifiedListEl.innerHTML =
-        '<div class="item-card"><p class="hint-text">لا توجد قنوات معتمدة مطابقة لبحثك.</p></div>';
+        '<div class="item-card"><p class="hint-text">لا توجد قنوات معتمدة مطابقة لبحثك في TG Ads.</p></div>';
       return;
     }
 
@@ -1693,7 +1693,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderVerifiedChannelsList();
       renderWizardSelectableChannels();
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
+      showToast(err?.message || "تعذر تحميل القنوات المعتمدة في TG Ads");
     }
   }
 
@@ -1704,7 +1704,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       const { logs } = await apiService.getPublishLogs(userId);
       if (!logs || !logs.length) {
         publishLogsListEl.innerHTML =
-          '<div class="item-card"><p class="hint-text">لا توجد عمليات نشر مسجلة حتى الآن.</p></div>';
+          '<div class="item-card"><p class="hint-text">لا توجد عمليات نشر مسجلة حتى الآن في TG Ads.</p></div>';
         return;
       }
 
@@ -1992,8 +1992,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
         await submitCampaignPayload(
           collectCampaignForm(false),
           isEditing
-            ? "🚀 تم تحديث وإطلاق الحملة الإعلانية بنجاح"
-            : "🚀 تم إطلاق الحملة الإعلانية بنجاح",
+            ? "🚀 تم تحديث وإطلاق الحملة الإعلانية في TG Ads بنجاح"
+            : "🚀 تم إطلاق الحملة الإعلانية في TG Ads بنجاح",
           true
         );
       } catch (err) {
@@ -2078,7 +2078,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         goToCampaignStep(1);
         renderStep3SummaryAndPreview();
         await refreshAdvertiserBalance();
-        showToast("تم اختيار القناة — أكمل بيانات إعلانك في 3 خطوات");
+        showToast("تم اختيار القناة — أكمل بيانات إعلانك في TG Ads");
       }
     });
   }
