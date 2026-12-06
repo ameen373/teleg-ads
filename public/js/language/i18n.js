@@ -28,7 +28,8 @@ export const ALL_19_LANGUAGES = SUPPORTED_LANGUAGES.map((item) => ({
   label: `${item.flag} ${item.label}`
 }));
 
-const STORAGE_KEY = "telega_ads_lang";
+const STORAGE_KEY = "tg_ads_lang";
+const LEGACY_STORAGE_KEY = "telega_ads_lang";
 const FALLBACK_LANG = "ar";
 const dictionaries = { ar, en };
 
@@ -89,7 +90,15 @@ function getBrowserLang() {
 }
 
 function readSavedLang() {
-  return normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
+  const currentSaved = normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
+  if (currentSaved) return currentSaved;
+
+  const legacySaved = normalizeSupportedLang(safeLocalStorageGet(LEGACY_STORAGE_KEY));
+  if (legacySaved) {
+    safeLocalStorageSet(STORAGE_KEY, legacySaved);
+    return legacySaved;
+  }
+  return null;
 }
 
 function writeSavedLang(langCode) {
@@ -155,6 +164,15 @@ export function setLanguage(langCode) {
   currentLang = target;
   writeSavedLang(target);
   applyTranslations();
+
+  try {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new CustomEvent("tg:language-changed", { detail: { lang: target } }));
+    }
+  } catch {
+    // تجاهل أخطاء الحدث في البيئات غير الداعمة
+  }
+
   return target;
 }
 
@@ -181,10 +199,10 @@ export function t(key) {
   }
 }
 
-function applyAttributeTranslations(selector, applyFn) {
-  document.querySelectorAll(selector).forEach((el) => {
+function applyAttributeTranslations(attrName, applyFn) {
+  document.querySelectorAll(`[${attrName}]`).forEach((el) => {
     try {
-      const key = el.getAttribute(selector.slice(1, -1));
+      const key = el.getAttribute(attrName);
       if (key) {
         applyFn(el, t(key));
       }
@@ -208,12 +226,20 @@ export function applyTranslations() {
       flagEl.textContent = dict.flag;
     }
 
-    applyAttributeTranslations("[data-i18n]", (el, text) => {
+    applyAttributeTranslations("data-i18n", (el, text) => {
       el.textContent = text;
     });
 
-    applyAttributeTranslations("[data-i18n-placeholder]", (el, text) => {
+    applyAttributeTranslations("data-i18n-placeholder", (el, text) => {
       el.setAttribute("placeholder", text);
+    });
+
+    applyAttributeTranslations("data-i18n-aria", (el, text) => {
+      el.setAttribute("aria-label", text);
+    });
+
+    applyAttributeTranslations("data-i18n-title", (el, text) => {
+      el.setAttribute("title", text);
     });
 
     const toggleLabel = currentLang === "ar" ? "EN" : "AR";
