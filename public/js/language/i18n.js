@@ -28,13 +28,11 @@ export const ALL_19_LANGUAGES = SUPPORTED_LANGUAGES.map((item) => ({
   label: `${item.flag} ${item.label}`
 }));
 
-const STORAGE_KEY = "tg_ads_lang";
-const LEGACY_STORAGE_KEY = "telega_ads_lang";
+const STORAGE_KEY = "telega_ads_lang";
 const FALLBACK_LANG = "ar";
 const dictionaries = { ar, en };
 
 let currentLang = FALLBACK_LANG;
-let isApplyingTranslations = false;
 
 function safeLocalStorageGet(key) {
   try {
@@ -76,10 +74,9 @@ function getTelegramWebAppLang() {
 
 function getBrowserLang() {
   try {
-    const candidates =
-      Array.isArray(navigator?.languages) && navigator.languages.length
-        ? navigator.languages
-        : [navigator?.language || ""];
+    const candidates = Array.isArray(navigator?.languages) && navigator.languages.length
+      ? navigator.languages
+      : [navigator?.language || ""];
 
     for (const lang of candidates) {
       const matched = normalizeSupportedLang(lang);
@@ -92,15 +89,11 @@ function getBrowserLang() {
 }
 
 function readSavedLang() {
-  return (
-    normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY)) ||
-    normalizeSupportedLang(safeLocalStorageGet(LEGACY_STORAGE_KEY))
-  );
+  return normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
 }
 
 function writeSavedLang(langCode) {
   safeLocalStorageSet(STORAGE_KEY, langCode);
-  safeLocalStorageSet(LEGACY_STORAGE_KEY, langCode);
 }
 
 function resolveDir(langCode, dict) {
@@ -188,10 +181,10 @@ export function t(key) {
   }
 }
 
-function applyAttributeTranslations(attrName, applyFn) {
-  document.querySelectorAll(`[${attrName}]`).forEach((el) => {
+function applyAttributeTranslations(selector, applyFn) {
+  document.querySelectorAll(selector).forEach((el) => {
     try {
-      const key = el.getAttribute(attrName);
+      const key = el.getAttribute(selector.slice(1, -1));
       if (key) {
         applyFn(el, t(key));
       }
@@ -202,8 +195,6 @@ function applyAttributeTranslations(attrName, applyFn) {
 }
 
 export function applyTranslations() {
-  if (isApplyingTranslations) return;
-  isApplyingTranslations = true;
   try {
     if (typeof document === "undefined") return;
 
@@ -217,11 +208,11 @@ export function applyTranslations() {
       flagEl.textContent = dict.flag;
     }
 
-    applyAttributeTranslations("data-i18n", (el, text) => {
+    applyAttributeTranslations("[data-i18n]", (el, text) => {
       el.textContent = text;
     });
 
-    applyAttributeTranslations("data-i18n-placeholder", (el, text) => {
+    applyAttributeTranslations("[data-i18n-placeholder]", (el, text) => {
       el.setAttribute("placeholder", text);
     });
 
@@ -238,8 +229,6 @@ export function applyTranslations() {
     });
   } catch {
     // تجاهل أي خطأ عام أثناء تطبيق الترجمة
-  } finally {
-    isApplyingTranslations = false;
   }
 }
 
