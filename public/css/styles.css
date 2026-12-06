@@ -304,6 +304,8 @@ body {
   line-height: 1.62;
   overflow-x: hidden;
   overscroll-behavior-y: none;
+  user-select: none;
+  -webkit-user-select: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -362,10 +364,66 @@ pre {
 }
 
 /* =========================================================
-   3. VISIBILITY & ANTI-DISAPPEARING SAFEGUARDS
+   3. VISIBILITY, SECTION ROUTING & ADMIN ISOLATION
    ========================================================= */
-/* Hard lock for visible sections and active panels */
-.view-section.active-view,
+.hidden,
+.collapsible-panel.hidden,
+.wallet-history-panel.hidden,
+.wallet-operation-panel.hidden,
+.channel-step-box.hidden,
+.campaign-step-box.hidden,
+.modal.hidden,
+.modal-backdrop.hidden {
+  display: none !important;
+}
+
+/* Base inactive state for all main view sections & tabs */
+.view-section,
+.tab-section {
+  display: none !important;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Active state for standard sections */
+.view-section.active-view:not(#section-admin) {
+  display: block !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: none;
+  animation: sectionEntrance 0.18s var(--transition-smooth) both;
+}
+
+.tab-section.active {
+  display: block !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  animation: fadeSlideIn 0.16s var(--transition-smooth) both;
+}
+
+/* Admin Section: Strict isolation — must have BOTH owner-unlocked AND active-view */
+.hidden-admin:not(.owner-unlocked),
+#section-admin:not(.owner-unlocked),
+#section-admin:not(.active-view),
+#nav-admin-btn:not(.owner-unlocked) {
+  display: none !important;
+}
+
+#section-admin.owner-unlocked.active-view {
+  display: block !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: none;
+  animation: sectionEntrance 0.18s var(--transition-smooth) both;
+}
+
+#nav-admin-btn.owner-unlocked {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+/* Hard lock: active panels & children never lose visibility */
 .view-section.active-view > *,
 .view-section.active-view span,
 .view-section.active-view strong,
@@ -375,7 +433,6 @@ pre {
 .view-section.active-view h2,
 .view-section.active-view h3,
 .view-section.active-view h4,
-.tab-section.active,
 .tab-section.active > *,
 .collapsible-panel:not(.hidden),
 .collapsible-panel:not(.hidden) > *,
@@ -396,39 +453,9 @@ pre {
 .tracker-list > *,
 .tx-list > *,
 .admin-list > * {
-  opacity: 1;
-  visibility: visible;
+  opacity: 1 !important;
+  visibility: visible !important;
   min-width: 0;
-}
-
-#section-admin.owner-unlocked {
-  display: block;
-  opacity: 1;
-  visibility: visible;
-}
-
-#nav-admin-btn.owner-unlocked {
-  display: flex;
-  opacity: 1;
-  visibility: visible;
-}
-
-/* Hidden states always override visibility */
-.hidden,
-.collapsible-panel.hidden,
-.wallet-history-panel.hidden,
-.wallet-operation-panel.hidden,
-.channel-step-box.hidden,
-.campaign-step-box.hidden,
-.modal.hidden,
-.modal-backdrop.hidden {
-  display: none !important;
-}
-
-.hidden-admin,
-#section-admin:not(.owner-unlocked),
-#nav-admin-btn:not(.owner-unlocked) {
-  display: none !important;
 }
 
 /* =========================================================
@@ -694,7 +721,6 @@ pre {
   font-size: 0.85rem;
   font-weight: 700;
   cursor: pointer;
-  width: auto;
   transition: border-color 0.15s var(--transition-smooth), background 0.15s;
 }
 
@@ -739,30 +765,8 @@ pre {
 }
 
 /* =========================================================
-   7. VIEW SECTIONS, PANELS & HEADERS (LOCKED VISIBILITY)
+   7. SECTION HEADERS, ADMIN LAYOUT & PANELS
    ========================================================= */
-.view-section,
-.tab-section {
-  display: none;
-  width: 100%;
-  min-width: 0;
-}
-
-.view-section.active-view {
-  display: block;
-  opacity: 1;
-  visibility: visible;
-  transform: none;
-  animation: sectionEntrance 0.18s var(--transition-smooth) both;
-}
-
-.tab-section.active {
-  display: block;
-  opacity: 1;
-  visibility: visible;
-  animation: fadeSlideIn 0.16s var(--transition-smooth) both;
-}
-
 .section-header {
   display: flex;
   flex-direction: column;
@@ -812,8 +816,6 @@ pre {
   border-radius: var(--radius-md);
   padding: 16px;
   margin-bottom: 16px;
-  opacity: 1;
-  visibility: visible;
   animation: fadeSlideIn 0.16s var(--transition-smooth) both;
 }
 
@@ -953,29 +955,29 @@ pre {
 .btn-label {
   flex: 1;
   min-width: 0;
-  color: var(--text-main);
+  color: var(--text-main) !important;
   font-weight: 700;
 }
 
 .btn-arrow {
   font-size: 1.25rem;
   font-weight: 800;
-  color: var(--text-secondary);
+  color: var(--text-secondary) !important;
   transition: transform 0.15s var(--transition-smooth), color 0.15s;
   flex-shrink: 0;
 }
 
 .feature-btn:hover .btn-arrow {
-  color: var(--accent-primary);
+  color: var(--accent-primary) !important;
   transform: translateX(3px);
 }
 
 html[dir="rtl"] .btn-arrow {
-  transform: scaleX(-1);
+  transform: rotate(180deg);
 }
 
 html[dir="rtl"] .feature-btn:hover .btn-arrow {
-  transform: scaleX(-1) translateX(3px);
+  transform: rotate(180deg) translateX(3px);
 }
 
 /* =========================================================
@@ -1172,6 +1174,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   color: var(--text-main);
   box-shadow: var(--shadow-sm);
   transition: transform 0.15s var(--transition-smooth), border-color 0.15s, box-shadow 0.15s;
+  contain: layout style;
 }
 
 .stat-card:hover {
@@ -1258,6 +1261,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   margin-bottom: 14px;
   color: var(--text-main);
   box-shadow: var(--shadow-sm);
+  contain: layout style;
 }
 
 .card h2,
@@ -1294,6 +1298,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   border-radius: var(--radius-md);
   color: var(--text-main);
   transition: border-color 0.15s var(--transition-smooth), background 0.15s;
+  contain: layout style;
 }
 
 .data-card:hover,
@@ -1615,7 +1620,9 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
 .field select,
 .field textarea,
 .filter-row input,
-.input {
+.input,
+.input-sm,
+select {
   width: 100%;
   background: var(--surface-input);
   color: var(--text-main);
@@ -1643,7 +1650,9 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
 .field select:focus,
 .field textarea:focus,
 .filter-row input:focus,
-.input:focus {
+.input:focus,
+.input-sm:focus,
+select:focus {
   border-color: var(--accent-primary);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
@@ -1653,10 +1662,6 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   padding: 6px 10px;
   font-size: 0.85rem;
   border-radius: 10px;
-  background: var(--surface-input);
-  color: var(--text-main);
-  border: 1px solid var(--glass-border-strong);
-  outline: none;
 }
 
 .wizard-steps {
@@ -1988,6 +1993,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   border-radius: 12px;
   padding: 14px;
   color: var(--text-main);
+  contain: layout style;
 }
 
 .tracker-steps {
