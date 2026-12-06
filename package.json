@@ -1,11 +1,11 @@
 {
-  "name": "telega-ads",
+  "name": "tg-ads",
   "version": "1.0.0",
-  "description": "Telega.ads Telegram Mini App for channel advertising and monetization",
+  "description": "TG Ads Telegram Mini App for channel advertising and publisher monetization",
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-old-space-size=1024 server.js",
     "dev": "node --watch server.js",
     "dev:nodemon": "nodemon server.js",
     "vercel-build": "echo 'Ready for Vercel deployment'"
