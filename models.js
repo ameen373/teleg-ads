@@ -54,6 +54,7 @@ export const Collections = {
   DEPOSITS: "deposits",
   WITHDRAWALS: "withdrawals",
   EARNING_HOLDS: "earning_holds",
+  BUDGET_REWARD_CLAIMS: "budget_reward_claims",
   NOTIFICATIONS: "notifications",
   SYSTEM_HEALTH: "system_health",
   SYSTEM_STATE: "system_state",
@@ -104,6 +105,37 @@ export const WALLET_CONSTANTS = {
   RECENT_TRANSACTIONS_LIMIT: 10
 };
 
+// شرائح وحالات مكافأة استهلاك الميزانية للمعلنين
+export const BUDGET_REWARD_TIERS = [
+  {
+    id: "tier_starter",
+    minBudgetUsd: 0,
+    maxBudgetUsd: 100,
+    rate: 0.05,
+    percentage: 5
+  },
+  {
+    id: "tier_growth",
+    minBudgetUsd: 100,
+    maxBudgetUsd: 1000,
+    rate: 0.1,
+    percentage: 10
+  },
+  {
+    id: "tier_scale",
+    minBudgetUsd: 1000,
+    maxBudgetUsd: null,
+    rate: 0.2,
+    percentage: 20
+  }
+];
+
+export const BUDGET_REWARD_STATUS = {
+  PENDING: "pending",
+  CLAIMABLE: "claimable",
+  CLAIMED: "claimed"
+};
+
 export const USER_ROLES = {
   USER: "user",
   ADMIN: "admin"
@@ -116,7 +148,8 @@ export const TRANSACTION_TYPES = {
   REFERRAL_COMMISSION: "referral_commission",
   CAMPAIGN_SPEND: "campaign_spend",
   CAMPAIGN_REFUND: "campaign_refund",
-  WITHDRAWAL_FEE: "withdrawal_fee"
+  WITHDRAWAL_FEE: "withdrawal_fee",
+  BUDGET_REWARD: "budget_reward"
 };
 
 export const TRANSACTION_STATUS = {
@@ -261,6 +294,34 @@ export function roundMoney(amount) {
   return Math.round((num + Number.EPSILON) * 100) / 100;
 }
 
+// حساب شريحة ونسبة وقيمة مكافأة استهلاك الميزانية بناءً على الميزانية الإجمالية للحملة
+export function calculateBudgetReward(budgetUsd, spentBudgetUsd = 0, isBudgetExhausted = false) {
+  const safeBudget = roundMoney(Math.max(0, Number(budgetUsd) || 0));
+  const safeSpent = roundMoney(Math.max(0, Number(spentBudgetUsd) || 0));
+
+  let tier = BUDGET_REWARD_TIERS[0];
+  if (safeBudget >= 1000) {
+    tier = BUDGET_REWARD_TIERS[2];
+  } else if (safeBudget >= 100) {
+    tier = BUDGET_REWARD_TIERS[1];
+  }
+
+  const rewardRate = tier.rate;
+  const rewardPercentage = tier.percentage;
+  const rewardAmountUsd = roundMoney(safeBudget * rewardRate);
+  const budgetExhausted = Boolean(
+    isBudgetExhausted || (safeBudget > 0 && safeSpent >= safeBudget)
+  );
+
+  return {
+    tierId: tier.id,
+    rewardRate,
+    rewardPercentage,
+    rewardAmountUsd,
+    budgetExhausted
+  };
+}
+
 export function isValidTrc20Address(address) {
   if (typeof address !== "string") return false;
   const trimmed = address.trim();
@@ -295,6 +356,12 @@ export function createUserRecord(uid, data = {}) {
   const referralEarningsUsd = roundMoney(
     data.referralEarningsUsd ?? data.totalReferralEarnings ?? 0
   );
+  const claimableBudgetRewardsUsd = roundMoney(
+    data.claimableBudgetRewardsUsd ?? 0
+  );
+  const claimedBudgetRewardsUsd = roundMoney(
+    data.claimedBudgetRewardsUsd ?? data.totalBudgetRewardsClaimedUsd ?? 0
+  );
 
   const rawReferrer = data.referredByPublisherId ?? data.referredBy;
   const referrerRef =
@@ -322,6 +389,9 @@ export function createUserRecord(uid, data = {}) {
     totalSpentUsd: roundMoney(data.totalSpentUsd ?? 0),
     totalEarnedUsd: roundMoney(data.totalEarnedUsd ?? 0),
     referralEarningsUsd,
+    claimableBudgetRewardsUsd,
+    claimedBudgetRewardsUsd,
+    totalBudgetRewardsClaimedUsd: claimedBudgetRewardsUsd,
     referredByPublisherId: referrerRef,
     referredBy: referrerRef,
     trc20WalletAddress:
@@ -437,7 +507,7 @@ export function createChannelSchema(input = {}) {
   };
 }
 
-// نموذج بيانات الحملة الإعلانية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة)
+// نموذج بيانات الحملة الإعلانية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة وحقول مكافأة الميزانية)
 export function createCampaignSchema(input = {}) {
   const cleanBudget = roundMoney(input.budgetUsd ?? input.budget ?? input.totalBudget ?? 0);
   const spentBudget = roundMoney(input.spentUsd ?? input.spentBudget ?? input.spentAmount ?? 0);
@@ -460,6 +530,43 @@ export function createCampaignSchema(input = {}) {
       ? input.selectedChannelIds
       : [];
 
+  const rewardCalc = calculateBudgetReward(
+    cleanBudget,
+    spentBudget,
+    input.budgetExhausted
+  );
+
+  const validRewardStatuses = Object.values(BUDGET_REWARD_STATUS);
+  const rewardRate = roundExact(
+    input.budgetRewardRate ?? input.rewardRate ?? rewardCalc.rewardRate,
+    4
+  );
+  const rewardPercentage = Number(
+    input.budgetRewardPercentage ??
+      input.rewardPercentage ??
+      Math.round(rewardRate * 100)
+  );
+  const rewardAmountUsd = roundMoney(
+    input.budgetRewardAmountUsd ??
+      input.rewardAmountUsd ??
+      roundMoney(cleanBudget * rewardRate)
+  );
+
+  let rewardStatus = input.budgetRewardStatus ?? input.rewardStatus;
+  if (!validRewardStatuses.includes(rewardStatus)) {
+    if (input.budgetRewardClaimed || input.rewardClaimed || input.claimedAt) {
+      rewardStatus = BUDGET_REWARD_STATUS.CLAIMED;
+    } else if (rewardCalc.budgetExhausted) {
+      rewardStatus = BUDGET_REWARD_STATUS.CLAIMABLE;
+    } else {
+      rewardStatus = BUDGET_REWARD_STATUS.PENDING;
+    }
+  }
+
+  const rewardClaimed =
+    rewardStatus === BUDGET_REWARD_STATUS.CLAIMED ||
+    Boolean(input.budgetRewardClaimed ?? input.rewardClaimed ?? false);
+
   return {
     advertiserId,
     advertiserTelegramId: advertiserId,
@@ -479,6 +586,14 @@ export function createCampaignSchema(input = {}) {
     spentBudget,
     spentUsd: spentBudget,
     spentAmount: spentBudget,
+    budgetRewardTierId: String(input.budgetRewardTierId || rewardCalc.tierId),
+    budgetRewardRate: rewardRate,
+    budgetRewardPercentage: rewardPercentage,
+    budgetRewardAmountUsd: rewardAmountUsd,
+    budgetRewardStatus: rewardStatus,
+    budgetRewardClaimed: rewardClaimed,
+    budgetRewardClaimedAt: input.budgetRewardClaimedAt ?? input.rewardClaimedAt ?? null,
+    budgetRewardClaimId: input.budgetRewardClaimId ?? input.rewardClaimId ?? null,
     targeting: {
       minPrice: Number(
         input.targeting?.minPrice ??
@@ -518,6 +633,74 @@ export function createCampaignSchema(input = {}) {
     },
     createdAt: input.createdAt ?? Date.now(),
     updatedAt: input.updatedAt ?? Date.now()
+  };
+}
+
+// نموذج سجل مطالبة مكافأة استهلاك الميزانية (budget_reward_claims)
+export function createBudgetRewardClaimRecord(data = {}) {
+  const nowIso = new Date().toISOString();
+  const userId = String(
+    data.userId ?? data.advertiserId ?? data.telegram_user_id ?? ""
+  ).trim();
+  const campaignId = String(data.campaignId ?? "").trim();
+  const campaignBudgetUsd = roundMoney(
+    data.campaignBudgetUsd ?? data.budgetUsd ?? data.budget ?? 0
+  );
+  const spentBudgetUsd = roundMoney(
+    data.spentBudgetUsd ?? data.spentUsd ?? campaignBudgetUsd
+  );
+
+  const rewardCalc = calculateBudgetReward(
+    campaignBudgetUsd,
+    spentBudgetUsd,
+    data.budgetExhausted ?? true
+  );
+
+  const rewardRate = roundExact(
+    data.rewardRate ?? data.budgetRewardRate ?? rewardCalc.rewardRate,
+    4
+  );
+  const rewardPercentage = Number(
+    data.rewardPercentage ??
+      data.budgetRewardPercentage ??
+      Math.round(rewardRate * 100)
+  );
+  const rewardAmountUsd = roundMoney(
+    data.rewardAmountUsd ??
+      data.amountUsd ??
+      roundMoney(campaignBudgetUsd * rewardRate)
+  );
+
+  const validStatuses = Object.values(BUDGET_REWARD_STATUS);
+  const status = validStatuses.includes(data.status)
+    ? data.status
+    : BUDGET_REWARD_STATUS.CLAIMED;
+
+  const claimedAt =
+    status === BUDGET_REWARD_STATUS.CLAIMED
+      ? data.claimedAt || nowIso
+      : data.claimedAt || null;
+
+  return {
+    id: String(data.id || "").trim(),
+    userId,
+    advertiserId: userId,
+    campaignId,
+    campaignTitle: String(data.campaignTitle || "").trim(),
+    campaignBudgetUsd,
+    spentBudgetUsd,
+    tierId: String(data.tierId || rewardCalc.tierId),
+    rewardRate,
+    rewardPercentage,
+    rewardAmountUsd,
+    amountUsd: rewardAmountUsd,
+    status,
+    creditedToWallet: String(data.creditedToWallet || "advertiser").trim(),
+    transactionId: data.transactionId ? String(data.transactionId).trim() : null,
+    notes: String(data.notes || ""),
+    createdAt: data.createdAt || nowIso,
+    updatedAt: data.updatedAt || nowIso,
+    claimedAt
   };
 }
 
@@ -567,6 +750,7 @@ export function createTransactionRecord(data = {}) {
     address: data.address || null,
     txid: data.txid || data.referenceId || null,
     campaignId: data.campaignId || null,
+    rewardClaimId: data.rewardClaimId || null,
     fromUserId: data.fromUserId || null,
     notes: String(data.notes || ""),
     createdAt: data.createdAt || nowIso,
