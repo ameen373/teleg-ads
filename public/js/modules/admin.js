@@ -1,28 +1,24 @@
-import { t, getCurrentLanguage } from "/js/language/i18n.js";
-import {
-  showToast,
-  showAlert,
-  formatUsd,
-  formatDate
-} from "/js/modules/ui.js";
+import { showToast, showOnlyPanel, activateSection } from "/js/modules/ui.js";
 import {
   requestApi,
-  fetchAdminOverview,
-  reviewDeposit,
-  updateWithdrawalStep,
   fetchPendingAdminChannels,
   decidePendingChannel,
-  getAdminSupportTickets,
-  replySupportTicket
+  fetchAdminOverview,
+  reviewDeposit,
+  updateWithdrawalStep
 } from "/js/modules/api.js";
 
-let isFinanceEventsBound = false;
-let isPendingListBound = false;
-let activeAdminPanel = null; // 'workspace' | 'pending-channels' | 'finance' | null
-let currentApiService = null;
-let currentUserId = "";
-let currentWalletRefresh = async () => {};
-let serverVerifiedAdmin = false;
+const WITHDRAWAL_STEPS = [
+  "submitted",
+  "under_review",
+  "trc20_broadcast",
+  "completed"
+];
+
+let verifiedAdminId = null;
+let verifiedAdminKey = "";
+let isAdminVerified = false;
+let adminVerifyInFlight = null;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -33,1087 +29,776 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-function escapeAttrSelector(value) {
-  const str = String(value ?? "");
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-    return CSS.escape(str);
-  }
-  return str.replace(/["\\]/g, "\\$&");
+function getAdminKeyInput() {
+  const input =
+    document.getElementById("admin-secret-key-input") ||
+    document.getElementById("adminKeyInput");
+  return String(input?.value || verifiedAdminKey || "").trim();
 }
 
-function translate(key, fallback = "لا توجد بيانات") {
-  try {
-    if (typeof t === "function") {
-      const val = t(key);
-      if (typeof val === "string" && val.trim() !== "" && val !== key) {
-        return val;
-      }
-    }
-  } catch {
-    // تجاهل خطأ الترجمة واستخدام القيمة الاحتياطية
-  }
-  return fallback;
-}
-
-function notify(message, type = "info") {
-  if (!message) return;
-  if (typeof showAlert === "function") {
-    showAlert(message, type);
-    return;
-  }
-  if (typeof showToast === "function") {
-    showToast(message);
+function setAdminKeyValue(val) {
+  const clean = String(val || "").trim();
+  verifiedAdminKey = clean;
+  const input =
+    document.getElementById("admin-secret-key-input") ||
+    document.getElementById("adminKeyInput");
+  if (input && input.value !== clean) {
+    input.value = clean;
   }
 }
 
-function getAdminKey() {
-  const inputVal = (document.getElementById("adminKeyInput")?.value || "").trim();
-  if (inputVal) return inputVal;
-  return String(currentApiService?.adminKey || "").trim();
-}
-
-function resolveService() {
-  return currentApiService || null;
-}
-
-function resolveActorId() {
-  if (currentUserId) return currentUserId;
-  try {
-    const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
-    if (uidInput) return uidInput;
-    const saved = localStorage.getItem("telega_ads_uid")?.trim();
-    if (saved) return saved;
-  } catch {
-    // تجاهل أخطاء الوصول إلى DOM أو localStorage
-  }
-  return "";
+function hasAdminCredentials() {
+  return Boolean(verifiedAdminId || getAdminKeyInput());
 }
 
 function lockAdminSurface() {
-  serverVerifiedAdmin = false;
-  activeAdminPanel = null;
+  isAdminVerified = false;
+  verifiedAdminId = null;
 
   const adminSection = document.getElementById("section-admin");
   const adminNavBtn = document.getElementById("nav-admin-btn");
-  const workspace = document.getElementById("admin-dynamic-workspace");
-  const pendingContainer = document.getElementById("admin-container");
-  const pendingList = document.getElementById("admin-pending-list");
-  const financePanel = document.getElementById("admin-finance-panel");
+  const adminPanel = document.getElementById("admin-panel");
 
-  if (workspace) {
-    workspace.classList.add("hidden");
-    workspace.innerHTML = "";
-  }
-  if (pendingContainer) {
-    pendingContainer.classList.add("hidden");
-    pendingContainer.innerHTML = "";
-  }
-  if (pendingList) {
-    pendingList.innerHTML = "";
-  }
-  if (financePanel) {
-    financePanel.classList.add("hidden");
-  }
   if (adminSection) {
-    adminSection.classList.remove("owner-unlocked");
-    adminSection.classList.add("hidden");
-    adminSection.remove();
+    adminSection.classList.add("hidden-admin");
+    adminSection.classList.remove("owner-unlocked", "active-view", "active");
   }
   if (adminNavBtn) {
-    adminNavBtn.classList.remove("owner-unlocked");
-    adminNavBtn.classList.add("hidden");
-    adminNavBtn.remove();
+    adminNavBtn.classList.add("hidden-admin");
+    adminNavBtn.classList.remove("active");
+    adminNavBtn.setAttribute("aria-hidden", "true");
+    adminNavBtn.style.display = "none";
+  }
+  if (adminPanel) {
+    adminPanel.classList.add("hidden");
+  }
+
+  const activeNav = document.querySelector(".bottom-nav .nav-item.active");
+  if (!activeNav || activeNav.getAttribute("data-target") === "section-admin") {
+    activateSection("account");
   }
 }
 
-function unlockAdminSurface() {
-  serverVerifiedAdmin = true;
+function unlockAdminSurface(adminId = null) {
+  if (adminId) {
+    verifiedAdminId = String(adminId);
+  }
+  isAdminVerified = true;
+
   const adminSection = document.getElementById("section-admin");
   const adminNavBtn = document.getElementById("nav-admin-btn");
 
   if (adminSection) {
-    adminSection.classList.remove("hidden");
+    adminSection.classList.remove("hidden-admin");
     adminSection.classList.add("owner-unlocked");
   }
   if (adminNavBtn) {
-    adminNavBtn.classList.remove("hidden");
-    adminNavBtn.classList.add("owner-unlocked");
+    adminNavBtn.classList.remove("hidden-admin");
+    adminNavBtn.removeAttribute("aria-hidden");
+    adminNavBtn.style.display = "";
   }
 }
 
-async function verifyAdminAccessWithServer(actorId, adminKey = "") {
-  try {
-    const lang =
-      (typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "") ||
-      document.documentElement.lang ||
-      "ar";
-    const params = new URLSearchParams({ lang });
-    if (actorId) params.set("userId", String(actorId));
+async function verifyAdminSessionWithBackend(candidateAdminId = null, candidateKey = "") {
+  if (adminVerifyInFlight) {
+    return adminVerifyInFlight;
+  }
 
+  adminVerifyInFlight = (async () => {
+    const keyToUse = String(candidateKey || getAdminKeyInput() || "").trim();
+    const uidToUse = candidateAdminId || verifiedAdminId || "";
     const headers = {};
-    if (actorId) headers["x-user-id"] = String(actorId);
-    if (adminKey) headers["x-admin-key"] = String(adminKey);
+    if (keyToUse) headers["x-admin-key"] = keyToUse;
+    if (uidToUse) headers["x-user-id"] = String(uidToUse);
 
-    const data = await requestApi(`/admin/health?${params.toString()}`, {
-      method: "GET",
-      headers
-    });
-
-    return Boolean(data?.serverOnline === true || data?.ok === true);
-  } catch {
-    return false;
-  }
-}
-
-async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
-  const actorId = resolveActorId();
-  const adminKey = getAdminKey();
-  const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
-
-  if (!allowed) {
-    lockAdminSurface();
-    if (notifyUnauthorized) {
-      notify("غير مصرح لك بالوصول إلى لوحة إدارة TG Ads", "error");
-    }
-    return false;
-  }
-
-  unlockAdminSurface();
-  return true;
-}
-
-function hideAllAdminPanels(exceptPanel = null) {
-  const workspace = document.getElementById("admin-dynamic-workspace");
-  const pendingContainer = document.getElementById("admin-container");
-  const financePanel = document.getElementById("admin-finance-panel");
-
-  if (exceptPanel !== "workspace" && workspace) {
-    workspace.classList.add("hidden");
-    workspace.innerHTML = "";
-  }
-  if (exceptPanel !== "pending-channels" && pendingContainer) {
-    pendingContainer.classList.add("hidden");
-    pendingContainer.innerHTML = "";
-  }
-  if (exceptPanel !== "finance" && financePanel) {
-    financePanel.classList.add("hidden");
-  }
-}
-
-function closeAdminPanels() {
-  hideAllAdminPanels(null);
-  activeAdminPanel = null;
-}
-
-function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
-  if (!serverVerifiedAdmin) {
-    closeAdminPanels();
-    return false;
-  }
-
-  const workspace = document.getElementById("admin-dynamic-workspace");
-  const pendingContainer = document.getElementById("admin-container");
-  const financePanel = document.getElementById("admin-finance-panel");
-
-  if (toggleIfSame && activeAdminPanel === panelName) {
-    closeAdminPanels();
-    return false;
-  }
-
-  hideAllAdminPanels(panelName);
-  activeAdminPanel = panelName;
-
-  if (panelName === "workspace" && workspace) {
-    workspace.classList.remove("hidden");
-  } else if (panelName === "pending-channels" && pendingContainer) {
-    pendingContainer.classList.remove("hidden");
-  } else if (panelName === "finance" && financePanel) {
-    financePanel.classList.remove("hidden");
-  }
-
-  return true;
-}
-
-function renderWorkspaceHeader(titleText) {
-  return `
-    <div class="panel-header mb-12">
-      <h3 class="card-title">${escapeHtml(titleText)}</h3>
-      <button type="button" class="close-btn admin-close-workspace-btn" aria-label="Close">✕</button>
-    </div>
-  `;
-}
-
-async function callFetchAdminOverview(adminKey) {
-  const svc = resolveService();
-  if (typeof svc?.fetchAdminOverview === "function") {
-    return svc.fetchAdminOverview(adminKey);
-  }
-  return fetchAdminOverview(adminKey);
-}
-
-async function callReviewDeposit(adminKey, id, action, adminNote) {
-  const svc = resolveService();
-  if (typeof svc?.reviewDeposit === "function") {
-    return svc.reviewDeposit(adminKey, id, action, adminNote);
-  }
-  return reviewDeposit(adminKey, id, action, adminNote);
-}
-
-async function callUpdateWithdrawalStep(adminKey, id, payload) {
-  const svc = resolveService();
-  if (typeof svc?.updateWithdrawalStep === "function") {
-    return svc.updateWithdrawalStep(adminKey, id, payload);
-  }
-  return updateWithdrawalStep(adminKey, id, payload);
-}
-
-async function callFetchPendingAdminChannels(adminId) {
-  const svc = resolveService();
-  if (typeof svc?.getPendingAdminChannels === "function") {
-    return svc.getPendingAdminChannels(adminId);
-  }
-  return fetchPendingAdminChannels(adminId);
-}
-
-async function callDecidePendingChannel(channelId, adminId, decision) {
-  const svc = resolveService();
-  if (typeof svc?.decideChannel === "function") {
-    return svc.decideChannel(channelId, adminId, decision);
-  }
-  return decidePendingChannel(channelId, adminId, decision);
-}
-
-async function callFetchAdminSupportTickets() {
-  const svc = resolveService();
-  if (typeof svc?.getAdminSupportTickets === "function") {
-    return svc.getAdminSupportTickets();
-  }
-  return getAdminSupportTickets();
-}
-
-async function callReplySupportTicket(ticketId, reply) {
-  const svc = resolveService();
-  if (typeof svc?.replySupportTicket === "function") {
-    return svc.replySupportTicket(ticketId, reply);
-  }
-  return replySupportTicket(ticketId, reply);
-}
-
-function normalizeSupportTicketsList(payload) {
-  if (Array.isArray(payload)) return payload;
-  if (Array.isArray(payload?.tickets)) return payload.tickets;
-  if (Array.isArray(payload?.messages)) return payload.messages;
-  if (Array.isArray(payload?.data)) return payload.data;
-  return [];
-}
-
-function formatMoney(amount) {
-  if (typeof formatUsd === "function") {
-    return formatUsd(amount);
-  }
-  const num = Number(amount || 0);
-  return `$${Number.isFinite(num) ? num.toFixed(2) : "0.00"}`;
-}
-
-function formatTimestamp(dateVal) {
-  if (!dateVal) return "";
-  if (typeof formatDate === "function") {
-    return formatDate(dateVal);
-  }
-  try {
-    return new Date(dateVal).toLocaleString();
-  } catch {
-    return String(dateVal);
-  }
-}
-
-function renderPendingChannelsListElement(listEl, channels) {
-  if (!listEl) return;
-  const pending = Array.isArray(channels) ? channels : [];
-
-  if (!pending.length) {
-    listEl.innerHTML = `<div class="muted-label">—</div>`;
-    return;
-  }
-
-  listEl.innerHTML = pending
-    .map(
-      (ch) => `
-      <div class="list-item">
-        <div class="item-top">
-          <div>
-            <strong>${escapeHtml(ch.title || ch.username || ch.chatId || "")}</strong>
-            <div class="muted-label" style="font-size:0.8rem;">
-              Subscribers: <strong>${Number(ch.subscribers || 0)}</strong> |
-              Owner: <strong>${escapeHtml(ch.ownerTelegramId || ch.ownerId || "")}</strong>
-            </div>
-          </div>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="btn btn-success btn-sm btn-admin-approve" data-id="${escapeHtml(ch.id)}">Approve</button>
-            <button type="button" class="btn btn-danger btn-sm btn-admin-reject" data-id="${escapeHtml(ch.id)}">Reject</button>
-          </div>
-        </div>
-      </div>
-    `
-    )
-    .join("");
-}
-
-export async function loadAndRenderAdminPending(adminId) {
-  const actorId = String(adminId || resolveActorId() || "").trim();
-  if (actorId) {
-    currentUserId = actorId;
-  }
-
-  const listEl = document.getElementById("admin-pending-list");
-  if (!listEl || !actorId) return [];
-
-  try {
-    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: false });
-    if (!authorized) return [];
-
-    const data = await callFetchPendingAdminChannels(actorId);
-    const pending = Array.isArray(data?.channels) ? data.channels : [];
-    renderPendingChannelsListElement(listEl, pending);
-    return pending;
-  } catch (err) {
-    listEl.innerHTML = `<div class="muted-label">${escapeHtml(err?.message || "Error")}</div>`;
-    return [];
-  }
-}
-
-export async function loadAdminPanel({ silentMissingKey = false } = {}) {
-  try {
-    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: !silentMissingKey });
-    if (!authorized) return null;
-
-    const adminKey = getAdminKey();
-    if (!adminKey) {
-      if (!silentMissingKey) {
-        notify("يرجى إدخال مفتاح إدارة TG Ads أولاً", "error");
+    if (!headers["x-admin-key"] && !headers["x-user-id"]) {
+      const initData = window?.Telegram?.WebApp?.initData;
+      if (!initData) {
+        return { ok: false, adminId: null };
       }
-      return null;
     }
 
-    const data = await callFetchAdminOverview(adminKey);
-    renderAdminDeposits(data?.deposits || []);
-    renderAdminWithdrawals(data?.withdrawals || []);
-    return data;
-  } catch (err) {
-    notify(err?.message || "تعذر تحميل بيانات إدارة TG Ads", "error");
+    try {
+      const query = uidToUse ? `?adminId=${encodeURIComponent(String(uidToUse))}` : "";
+      const res = await requestApi(`/admin/overview${query}`, {
+        method: "GET",
+        headers
+      });
+      if (res && res.ok !== false && (res.stats || res.overview || res.deposits || res.withdrawals || res.channels || res.verified)) {
+        if (keyToUse) setAdminKeyValue(keyToUse);
+        const resolvedId = res.adminId || uidToUse || "verified_admin";
+        unlockAdminSurface(resolvedId);
+        return { ok: true, adminId: resolvedId, data: res };
+      }
+      return { ok: false, adminId: null };
+    } catch {
+      return { ok: false, adminId: null };
+    } finally {
+      adminVerifyInFlight = null;
+    }
+  })();
+
+  return adminVerifyInFlight;
+}
+
+async function ensureVerifiedAdmin(candidateAdminId = null, { showError = false } = {}) {
+  const keyNow = getAdminKeyInput();
+  if (isAdminVerified && (!keyNow || keyNow === verifiedAdminKey)) {
+    return verifiedAdminId || candidateAdminId || "verified_admin";
+  }
+  if (!hasAdminCredentials() && !window?.Telegram?.WebApp?.initData) {
+    lockAdminSurface();
+    if (showError) {
+      showToast("وصول الإدارة مقيد — يلزم تحقق رسمي من الخادم");
+    }
     return null;
   }
-}
 
-function renderAdminDeposits(deposits) {
-  const container = document.getElementById("adminDepositsList");
-  if (!container) return;
-
-  const pending = Array.isArray(deposits)
-    ? deposits.filter((d) => d && d.status === "pending")
-    : [];
-
-  if (!pending.length) {
-    container.innerHTML = `<p class="muted-note">${escapeHtml(
-      translate("noData", "لا توجد طلبات إيداع معلقة")
-    )}</p>`;
-    return;
+  const check = await verifyAdminSessionWithBackend(candidateAdminId, keyNow);
+  if (check.ok) {
+    return check.adminId;
   }
 
-  container.innerHTML = pending
-    .map((d) => {
-      const safeId = escapeHtml(d.id);
-      const safeUserId = escapeHtml(d.userId);
-      const safeTxid = escapeHtml(d.txid);
-      const safeDate = escapeHtml(formatTimestamp(d.createdAt));
-      return `
-        <div class="admin-item" data-dep-id="${safeId}">
-          <div><strong>${escapeHtml(formatMoney(d.amountUsd))}</strong> — UID: <code>${safeUserId}</code></div>
-          <div class="tx-sub">TXID: <code>${safeTxid}</code> • ${safeDate}</div>
-          <div class="admin-actions">
-            <button type="button" class="btn btn-primary btn-sm dep-approve-btn" data-id="${safeId}">موافقة وإضافة الرصيد</button>
-            <button type="button" class="btn btn-outline btn-sm dep-reject-btn" data-id="${safeId}">رفض</button>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-}
-
-function renderAdminWithdrawals(withdrawals) {
-  const container = document.getElementById("adminWithdrawalsList");
-  if (!container) return;
-
-  if (!Array.isArray(withdrawals) || !withdrawals.length) {
-    container.innerHTML = `<p class="muted-note">${escapeHtml(
-      translate("noData", "لا توجد طلبات سحب")
-    )}</p>`;
-    return;
+  lockAdminSurface();
+  if (showError) {
+    showToast("فشل التحقق من صلاحيات الإدارة في TG Ads");
   }
-
-  container.innerHTML = withdrawals
-    .map((w) => {
-      const safeId = escapeHtml(w.id);
-      const safeUserId = escapeHtml(w.userId);
-      const safeAddress = escapeHtml(w.trc20Address);
-      const safeTxHash = escapeHtml(w.txHash || "");
-      const safeStatus = escapeHtml(w.status || "");
-      const safeStepLabel = escapeHtml(w.step || "");
-      const steps = ["submitted", "under_review", "trc20_broadcast", "completed"];
-      const optionsHtml = steps
-        .map(
-          (stepName) =>
-            `<option value="${stepName}" ${w.step === stepName ? "selected" : ""}>${stepName}</option>`
-        )
-        .join("");
-
-      return `
-        <div class="admin-item" data-wd-id="${safeId}">
-          <div class="card-header-row">
-            <strong>${escapeHtml(formatMoney(w.amountUsd))} (صافي: ${escapeHtml(
-              formatMoney(w.netAmountUsd)
-            )})</strong>
-            <span class="badge ${safeStatus}">${safeStepLabel}</span>
-          </div>
-          <div class="tx-sub">UID: <code>${safeUserId}</code> • TRC20: <code>${safeAddress}</code></div>
-          <div class="admin-actions">
-            <select class="wd-step-select" data-id="${safeId}">
-              ${optionsHtml}
-            </select>
-            <input type="text" class="input-sm wd-txhash-input" data-id="${safeId}" placeholder="TX Hash (اختياري)" value="${safeTxHash}" />
-            <button type="button" class="btn btn-primary btn-sm wd-update-btn" data-id="${safeId}">تحديث المرحلة</button>
-            <button type="button" class="btn btn-outline btn-sm wd-reject-btn" data-id="${safeId}">رفض وإرجاع</button>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
+  return null;
 }
 
-export async function renderAdminPanel() {
-  try {
-    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-    if (!authorized) return;
-
-    const actorId = resolveActorId();
-    const container = document.getElementById("admin-container");
-    if (!container) {
-      if (actorId) {
-        await loadAndRenderAdminPending(actorId);
-      }
-      return;
-    }
-
-    openAdminPanel("pending-channels");
-
-    const svc = resolveService();
-    if (typeof svc?.getPendingAdminChannels !== "function" && typeof fetchPendingAdminChannels !== "function") {
-      container.innerHTML = `
-        <div class="item-card">
-          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-          <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً في TG Ads.</p>
-        </div>
-      `;
-      return;
-    }
-
-    container.innerHTML = `
-      <div class="item-card">
-        ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-        <p class="hint-text">جاري تحميل القنوات المعلقة...</p>
-      </div>
-    `;
-
-    const res = await callFetchPendingAdminChannels(actorId);
-    const pendingList = Array.isArray(res?.channels) ? res.channels : [];
-    renderPendingChannelsListElement(document.getElementById("admin-pending-list"), pendingList);
-
-    const pendingHtml = pendingList.length
-      ? pendingList
-          .map(
-            (ch) => `
-            <div class="item-card">
-              <strong>${escapeHtml(ch.title)}</strong>
-              <p class="hint-text">المشتركون: ${escapeHtml(ch.subscribers ?? 0)} | السعر: $${escapeHtml(ch.cpmPrice ?? 0)}</p>
-              <div class="row-gap mt-8">
-                <button class="primary-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="approve" type="button">موافقة</button>
-                <button class="ghost-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="reject" type="button">رفض</button>
-              </div>
-            </div>
-          `
-          )
-          .join("")
-      : '<p class="hint-text">لا توجد قنوات بانتظار الموافقة حالياً في TG Ads.</p>';
-
-    container.innerHTML = `
-      <div class="item-card">
-        ${renderWorkspaceHeader("قنوات أقل من 1000 مشترك (بانتظار القرار)")}
-        <div class="cards-stack mt-8">${pendingHtml}</div>
-      </div>
-    `;
-
-    container.querySelectorAll(".btn-admin-decide").forEach((btn) => {
-      if (btn.dataset.bound) return;
-      btn.dataset.bound = "true";
-      btn.addEventListener("click", async () => {
-        try {
-          const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-          if (!ok) return;
-
-          const id = btn.getAttribute("data-id");
-          const decision = btn.getAttribute("data-decision");
-          await callDecidePendingChannel(id, actorId, decision);
-          notify(
-            decision === "approve" ? "تمت الموافقة ونشر إعلان TG Ads المجاني" : "تم رفض القناة",
-            "success"
-          );
-          await renderAdminPanel();
-        } catch (err) {
-          notify(err?.message || "تعذر تنفيذ القرار", "error");
-        }
-      });
-    });
-  } catch (err) {
-    const container = document.getElementById("admin-container");
-    if (container && serverVerifiedAdmin) {
-      container.innerHTML = `
-        <div class="item-card">
-          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-          <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات إدارة TG Ads")}</p>
-        </div>
-      `;
-    }
-    notify(err?.message || "تعذر تحميل بيانات إدارة TG Ads", "error");
-  }
-}
-
-function bindPendingChannelsList() {
-  const pendingListEl = document.getElementById("admin-pending-list");
-  if (!pendingListEl || isPendingListBound) return;
-  isPendingListBound = true;
-
-  pendingListEl.addEventListener("click", async (e) => {
-    const approveBtn = e.target.closest(".btn-admin-approve");
-    const rejectBtn = e.target.closest(".btn-admin-reject");
-    const targetBtn = approveBtn || rejectBtn;
-    const actorId = resolveActorId();
-    if (!targetBtn || !actorId) return;
-
-    const decision = approveBtn ? "approve" : "reject";
-    try {
-      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-      if (!ok) return;
-
-      await callDecidePendingChannel(targetBtn.dataset.id, actorId, decision);
-      await loadAndRenderAdminPending(actorId);
-      showToast(decision === "approve" ? "تمت الموافقة على القناة في TG Ads" : "تم رفض القناة");
-    } catch (err) {
-      showToast(err?.message || "تعذر تنفيذ القرار");
-    }
-  });
-}
-
-async function runAdminFinanceAction({
-  actionFn,
-  successMessage,
-  errorMessage,
-  refreshWallet = false
-}) {
-  try {
-    await actionFn();
-    notify(successMessage, "success");
-    await loadAdminPanel({ silentMissingKey: true });
-    if (refreshWallet) {
-      await currentWalletRefresh();
-    }
-  } catch (err) {
-    notify(err?.message || errorMessage, "error");
-  }
-}
-
-export function bindAdminEvents(onWalletRefresh) {
-  if (typeof onWalletRefresh === "function") {
-    currentWalletRefresh = onWalletRefresh;
-  }
-
-  bindPendingChannelsList();
-
-  const closeFinanceBtn = document.getElementById("btn-close-admin-finance");
-  if (closeFinanceBtn && !closeFinanceBtn.dataset.bound) {
-    closeFinanceBtn.dataset.bound = "true";
-    closeFinanceBtn.addEventListener("click", closeAdminPanels);
-  }
-
-  const loadBtn = document.getElementById("loadAdminDataBtn");
-  if (loadBtn && !loadBtn.dataset.bound) {
-    loadBtn.dataset.bound = "true";
-    loadBtn.addEventListener("click", async () => {
-      try {
-        const res = await loadAdminPanel({ silentMissingKey: false });
-        if (res) {
-          notify("تم تحميل طلبات المراجعة بنجاح", "success");
-        }
-      } catch (err) {
-        notify(err?.message || "حدث خطأ أثناء تحميل البيانات", "error");
-      }
-    });
-  }
-
-  if (isFinanceEventsBound) return;
-  isFinanceEventsBound = true;
-
-  document.addEventListener("click", async (e) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-
-    if (target.closest(".admin-close-workspace-btn")) {
-      closeAdminPanels();
-      return;
-    }
-
-    const approveBtn = target.closest(".dep-approve-btn");
-    const rejectDepBtn = target.closest(".dep-reject-btn");
-    const updateWdBtn = target.closest(".wd-update-btn");
-    const rejectWdBtn = target.closest(".wd-reject-btn");
-
-    if (!approveBtn && !rejectDepBtn && !updateWdBtn && !rejectWdBtn) return;
-
-    const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-    if (!authorized) return;
-
-    const adminKey = getAdminKey();
-    if (!adminKey) {
-      notify("يرجى إدخال مفتاح إدارة TG Ads أولاً", "error");
-      return;
-    }
-
-    if (approveBtn) {
-      const id = approveBtn.getAttribute("data-id");
-      await runAdminFinanceAction({
-        actionFn: () => callReviewDeposit(adminKey, id, "approve", "تم التحقق من التحويل"),
-        successMessage: "تمت الموافقة على الإيداع وإضافة الرصيد",
-        errorMessage: "تعذر اعتماد الإيداع",
-        refreshWallet: true
-      });
-      return;
-    }
-
-    if (rejectDepBtn) {
-      const id = rejectDepBtn.getAttribute("data-id");
-      await runAdminFinanceAction({
-        actionFn: () => callReviewDeposit(adminKey, id, "reject", "تعذر التحقق من المعاملة"),
-        successMessage: "تم رفض طلب الإيداع",
-        errorMessage: "تعذر رفض الإيداع",
-        refreshWallet: false
-      });
-      return;
-    }
-
-    if (updateWdBtn) {
-      const id = updateWdBtn.getAttribute("data-id") || "";
-      const escapedId = escapeAttrSelector(id);
-      const selectEl = document.querySelector(`.wd-step-select[data-id="${escapedId}"]`);
-      const hashEl = document.querySelector(`.wd-txhash-input[data-id="${escapedId}"]`);
-      await runAdminFinanceAction({
-        actionFn: () =>
-          callUpdateWithdrawalStep(adminKey, id, {
-            step: selectEl ? selectEl.value : "under_review",
-            txHash: hashEl ? hashEl.value.trim() : ""
-          }),
-        successMessage: "تم تحديث مرحلة طلب السحب",
-        errorMessage: "تعذر تحديث مرحلة السحب",
-        refreshWallet: true
-      });
-      return;
-    }
-
-    if (rejectWdBtn) {
-      const id = rejectWdBtn.getAttribute("data-id");
-      await runAdminFinanceAction({
-        actionFn: () =>
-          callUpdateWithdrawalStep(adminKey, id, {
-            reject: true,
-            adminNote: "تم رفض طلب السحب وإرجاع الرصيد"
-          }),
-        successMessage: "تم رفض السحب وإرجاع المبلغ للأرباح المتاحة",
-        errorMessage: "تعذر رفض طلب السحب",
-        refreshWallet: true
-      });
-    }
-  });
-}
-
-function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
-  const btn = document.querySelector(selector);
-  if (!btn || btn.dataset.bound) return;
-  btn.dataset.bound = "true";
-  btn.addEventListener("click", async () => {
-    try {
-      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-      if (!ok || !workspace) return;
-
-      const opened = openAdminPanel("workspace", { toggleIfSame: true });
-      if (!opened) return;
-
-      await handler(workspace);
-    } catch (err) {
-      notify(err?.message || errorFallback, "error");
-    }
-  });
-}
-
-async function renderAdminSupportInbox(targetWorkspace) {
-  targetWorkspace.innerHTML = `
-    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
-    <p class="hint-text">جاري تحميل رسائل المستخدمين...</p>
-  `;
-
-  const ticketsPayload = await callFetchAdminSupportTickets();
-  const tickets = normalizeSupportTicketsList(ticketsPayload);
-
-  if (!tickets.length) {
-    targetWorkspace.innerHTML = `
-      ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
-      <p class="hint-text">لا توجد رسائل دعم واردة من المستخدمين حالياً.</p>
-    `;
-    return;
-  }
-
-  const ticketsHtml = tickets
-    .map((ticket, index) => {
-      const ticketId = String(ticket?.id ?? ticket?.ticketId ?? index);
-      const safeIdAttr = escapeHtml(ticketId);
-      const userLabel = escapeHtml(
-        ticket?.userName ||
-          ticket?.username ||
-          ticket?.userId ||
-          ticket?.telegramId ||
-          `User #${index + 1}`
-      );
-      const messageText = escapeHtml(ticket?.message || ticket?.text || ticket?.content || "");
-      const dateText = escapeHtml(
-        formatTimestamp(ticket?.createdAt || ticket?.date || ticket?.updatedAt)
-      );
-      const currentReply = ticket?.reply || ticket?.adminReply || ticket?.response || "";
-      const statusLabel = escapeHtml(ticket?.status || (currentReply ? "replied" : "pending"));
-
-      return `
-        <div class="item-card mb-12" data-ticket-id="${safeIdAttr}">
-          <div class="item-top">
-            <div>
-              <strong>${userLabel}</strong>
-              ${
-                ticket?.userId
-                  ? `<div class="muted-label" style="font-size:0.78rem;">UID: <code>${escapeHtml(
-                      ticket.userId
-                    )}</code></div>`
-                  : ""
-              }
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="pill">${statusLabel}</span>
-              ${dateText ? `<small class="hint-text">${dateText}</small>` : ""}
-            </div>
-          </div>
-          <p class="mt-8" style="white-space:pre-wrap;">${messageText}</p>
-          ${
-            currentReply
-              ? `<div class="mt-8" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
-                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">الرد الحالي:</strong>
-                  <p class="hint-text mt-8" style="margin-bottom:0;white-space:pre-wrap;">${escapeHtml(
-                    currentReply
-                  )}</p>
-                </div>`
-              : ""
-          }
-          <div class="form-group mt-8" style="margin-bottom:0;">
-            <textarea
-              class="modern-input admin-support-reply-input"
-              data-ticket-id="${safeIdAttr}"
-              rows="2"
-              placeholder="اكتب رد إدارة TG Ads هنا..."
-            >${escapeHtml(currentReply)}</textarea>
-            <button
-              type="button"
-              class="primary-btn btn-sm mt-8 admin-support-reply-btn"
-              data-ticket-id="${safeIdAttr}"
-            >إرسال الرد</button>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-
-  targetWorkspace.innerHTML = `
-    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
-    <div class="cards-stack">${ticketsHtml}</div>
-  `;
-
-  targetWorkspace.querySelectorAll(".admin-support-reply-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok) return;
-
-        const ticketId = btn.getAttribute("data-ticket-id") || "";
-        const escapedId = escapeAttrSelector(ticketId);
-        const inputEl = targetWorkspace.querySelector(
-          `.admin-support-reply-input[data-ticket-id="${escapedId}"]`
-        );
-        const replyText = inputEl ? inputEl.value.trim() : "";
-        if (!replyText) {
-          notify("يرجى كتابة نص الرد أولاً", "warning");
-          return;
-        }
-
-        btn.disabled = true;
-        await callReplySupportTicket(ticketId, replyText);
-        notify("تم إرسال الرد بنجاح", "success");
-        await renderAdminSupportInbox(targetWorkspace);
-      } catch (err) {
-        notify(err?.message || "تعذر إرسال الرد", "error");
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  });
-}
-
-export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, options = {}) {
+export function initAdminModule(apiServiceOrCtx) {
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
     "api" in apiServiceOrCtx &&
-    !("fetchAdminOverview" in apiServiceOrCtx);
+    !("getPendingAdminChannels" in apiServiceOrCtx);
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
-  currentUserId =
-    isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : resolveActorId();
+  const ctxObj = isContextObj ? apiServiceOrCtx : null;
 
-  currentApiService = apiService || null;
-  if (typeof options.onWalletRefresh === "function") {
-    currentWalletRefresh = options.onWalletRefresh;
+  if (ctxObj?.adminKey) {
+    setAdminKeyValue(ctxObj.adminKey);
+  }
+  if (apiService && typeof apiService.setAdminKey === "function" && verifiedAdminKey) {
+    apiService.setAdminKey(verifiedAdminKey);
   }
 
-  closeAdminPanels();
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  const adminPanel = document.getElementById("admin-panel");
+  const pendingListEl = document.getElementById("admin-pending-channels-list");
+  const overviewBox = document.getElementById("admin-overview-box");
+  const depositsListEl = document.getElementById("admin-deposits-list");
+  const withdrawalsListEl = document.getElementById("admin-withdrawals-list");
+  const supportListEl = document.getElementById("admin-support-list");
+  const healthBox = document.getElementById("admin-health-box");
+  const backupBox = document.getElementById("admin-backup-box");
 
-  const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
-  if (!isAuthorized) {
-    lockAdminSurface();
-    return { renderAdminPanel, loadAndRenderAdminPending };
-  }
+  const panelsGroupSelector = "#section-admin .collapsible-panel";
 
-  unlockAdminSurface();
-  bindPendingChannelsList();
-  bindAdminEvents(currentWalletRefresh);
+  lockAdminSurface();
 
-  const workspace = document.getElementById("admin-dynamic-workspace");
-
-  const adminNavTrigger = document.querySelector('[data-target="section-admin"]');
-  if (adminNavTrigger && !adminNavTrigger.dataset.bound) {
-    adminNavTrigger.dataset.bound = "true";
-    adminNavTrigger.addEventListener("click", async () => {
-      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
-      if (!ok) return;
-      closeAdminPanels();
+  function highlightAdminTopBtn(activeBtn) {
+    [
+      document.getElementById("btn-admin-open-channels"),
+      document.getElementById("btn-admin-open-overview"),
+      document.getElementById("btn-admin-open-support"),
+      document.getElementById("btn-admin-open-system")
+    ].forEach((btn) => {
+      if (btn) btn.classList.toggle("active", btn === activeBtn);
     });
   }
 
-  bindWorkspaceAction(
-    workspace,
-    '[data-action="admin-stats"]',
-    "تعذر تحميل الإحصائيات",
-    async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>Loading live telemetry...</p>`;
-      try {
-        const svc = resolveService();
-        if (typeof svc?.getAdminStats !== "function") {
-          throw new Error("دالة الإحصائيات غير متوفرة");
-        }
-        const data = await svc.getAdminStats();
-        targetWorkspace.innerHTML = `
-          ${renderWorkspaceHeader("إحصائيات TG Ads الحية")}
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-            <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Users</small>
-              <h3>${escapeHtml(data?.totalUsers ?? 0)}</h3>
-            </div>
-            <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Channels</small>
-              <h3>${escapeHtml(data?.totalChannels ?? 0)}</h3>
-            </div>
-            <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Active Ads</small>
-              <h3>${escapeHtml(data?.activeCampaigns ?? 0)}</h3>
-            </div>
-            <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Volume</small>
-              <h3>$${escapeHtml(data?.totalVolume ?? 0)}</h3>
-            </div>
-          </div>
-        `;
-      } catch (err) {
-        if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
-        }
-        throw err;
+  function resolveAdminId(explicitId) {
+    if (explicitId) return String(explicitId);
+    if (verifiedAdminId) return String(verifiedAdminId);
+    if (ctxObj?.userId) return String(ctxObj.userId);
+    if (apiService?.userId) return String(apiService.userId);
+    return null;
+  }
+
+  function buildAdminAuthHeaders(adminId) {
+    const headers = {};
+    const key = getAdminKeyInput();
+    if (key) {
+      headers["x-admin-key"] = key;
+      if (apiService && typeof apiService.setAdminKey === "function") {
+        apiService.setAdminKey(key);
       }
     }
-  );
+    if (adminId) {
+      headers["x-user-id"] = String(adminId);
+    }
+    const initData = window?.Telegram?.WebApp?.initData;
+    if (initData) {
+      headers["X-Telegram-Init-Data"] = initData;
+    }
+    return headers;
+  }
 
-  bindWorkspaceAction(
-    workspace,
-    '[data-action="admin-broadcast"]',
-    "تعذر فتح نافذة الرسائل الجماعية",
-    async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("إرسال رسالة جماعية - TG Ads")}
-        <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all TG Ads users..."></textarea>
-        <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
-      `;
+  async function renderPendingChannels(explicitAdminId) {
+    const adminId = await ensureVerifiedAdmin(resolveAdminId(explicitAdminId), { showError: true });
+    if (!adminId || !pendingListEl) return;
 
-      document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
-        try {
-          const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-          if (!allowed) return;
+    try {
+      const data =
+        typeof apiService?.getPendingAdminChannels === "function"
+          ? await apiService.getPendingAdminChannels(adminId)
+          : await fetchPendingAdminChannels(adminId);
+      const channels = Array.isArray(data?.channels) ? data.channels : [];
 
-          const msg = document.getElementById("broadcast-msg-input")?.value.trim();
-          if (!msg) return;
+      if (!channels.length) {
+        pendingListEl.innerHTML =
+          '<div class="item-card"><p class="hint-text">لا توجد قنوات بانتظار المراجعة حالياً في TG Ads.</p></div>';
+        return;
+      }
 
-          const svc = resolveService();
-          if (typeof svc?.sendAdminBroadcast !== "function") {
-            throw new Error("دالة الإرسال الجماعي غير متوفرة");
+      pendingListEl.innerHTML = channels
+        .map((ch) => {
+          const safeId = escapeHtml(ch?.id || "");
+          const safeTitle = escapeHtml(ch?.title || ch?.username || ch?.chatId || "");
+          const safeOwner = escapeHtml(ch?.ownerTelegramId || ch?.ownerId || "");
+          const subs = Number(ch?.subscribers || 0).toLocaleString();
+          const cpm = Number(ch?.cpmPrice || 1).toFixed(2);
+          const safeLang = escapeHtml(ch?.language || "");
+          const safeCat = escapeHtml(ch?.category || "");
+          return `
+            <div class="item-card">
+              <div class="item-header">
+                <strong>${safeTitle}</strong>
+                <span class="pill">${subs} مشترك</span>
+              </div>
+              <p class="hint-text">المالك: <code>${safeOwner}</code> | السعر: $${cpm} | اللغة: ${safeLang} | التصنيف: ${safeCat}</p>
+              <div class="row-gap mt-8">
+                <button class="primary-btn btn-sm btn-decide-channel" data-id="${safeId}" data-decision="approved" type="button">✅ قبول</button>
+                <button class="ghost-btn btn-sm btn-decide-channel" data-id="${safeId}" data-decision="rejected" type="button">❌ رفض</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      pendingListEl.querySelectorAll(".btn-decide-channel").forEach((btn) => {
+        if (btn.dataset.bound) return;
+        btn.dataset.bound = "true";
+        btn.addEventListener("click", async () => {
+          const verifiedNow = await ensureVerifiedAdmin(adminId, { showError: true });
+          if (!verifiedNow) return;
+
+          const id = btn.getAttribute("data-id") || "";
+          const decision = btn.getAttribute("data-decision") || "";
+          btn.disabled = true;
+          try {
+            if (typeof apiService?.decideChannel === "function") {
+              await apiService.decideChannel(id, verifiedNow, decision);
+            } else {
+              await decidePendingChannel(id, verifiedNow, decision);
+            }
+            showToast(decision === "approved" ? "تم اعتماد القناة بنجاح" : "تم رفض القناة");
+            await renderPendingChannels(verifiedNow);
+          } catch (err) {
+            showToast(err?.message || "تعذر تحديث حالة القناة");
+          } finally {
+            btn.disabled = false;
           }
-          await svc.sendAdminBroadcast(msg);
-          notify("Broadcast dispatched!", "success");
-          closeAdminPanels();
+        });
+      });
+    } catch (err) {
+      showToast(err?.message || "تعذر تحميل القنوات المعلقة");
+    }
+  }
+
+  function renderDeposits(deposits) {
+    if (!depositsListEl) return;
+    if (!Array.isArray(deposits) || !deposits.length) {
+      depositsListEl.innerHTML = '<div class="item-card"><p class="hint-text">لا توجد طلبات إيداع.</p></div>';
+      return;
+    }
+
+    depositsListEl.innerHTML = deposits
+      .map((d) => {
+        const safeId = escapeHtml(d?.id || "");
+        const safeUser = escapeHtml(d?.userId || "");
+        const amount = Number(d?.amountUsd || 0).toFixed(2);
+        const safeTxid = escapeHtml(d?.txid || "");
+        const safeStatus = escapeHtml(d?.status || "");
+        const isPending = d?.status === "pending_review" || d?.status === "submitted";
+        return `
+          <div class="item-card">
+            <div class="item-header">
+              <strong>$${amount} USDT</strong>
+              <span class="status-pill status-${safeStatus}">${safeStatus}</span>
+            </div>
+            <p class="hint-text">المستخدم: <code>${safeUser}</code> | TXID: <code>${safeTxid}</code></p>
+            ${
+              isPending
+                ? `
+                  <div class="row-gap mt-8">
+                    <input id="dep-note-${safeId}" type="text" placeholder="ملاحظة الإدارة (اختياري)" class="modern-input input-sm" />
+                    <button class="primary-btn btn-sm btn-review-dep" data-id="${safeId}" data-decision="approve" type="button">تأكيد الشحن</button>
+                    <button class="ghost-btn btn-sm btn-review-dep" data-id="${safeId}" data-decision="reject" type="button">رفض</button>
+                  </div>
+                `
+                : ""
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    depositsListEl.querySelectorAll(".btn-review-dep").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", async () => {
+        const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+        if (!verifiedNow) return;
+
+        const id = btn.getAttribute("data-id") || "";
+        const decision = btn.getAttribute("data-decision") || "";
+        const note = document.getElementById(`dep-note-${id}`)?.value?.trim() || "";
+        btn.disabled = true;
+        try {
+          await reviewDeposit(getAdminKeyInput(), id, decision, note);
+          showToast(decision === "approve" ? "تم تأكيد الإيداع وإضافة الرصيد" : "تم رفض طلب الإيداع");
+          await renderAdminOverview();
         } catch (err) {
-          notify(err?.message || "Failed to send broadcast", "error");
+          showToast(err?.message || "تعذر مراجعة الإيداع");
+        } finally {
+          btn.disabled = false;
         }
       });
-    }
-  );
+    });
+  }
 
-  bindWorkspaceAction(
-    workspace,
-    '[data-action="admin-security"]',
-    "تعذر عرض سجل الأمان",
-    async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("سجل الأمان والحماية - TG Ads")}
-        <div style="font-size:0.88rem;color:var(--accent-secondary);">
-          🛡️ Anti-Bot Shield: ACTIVE<br/>
-          🔒 Telegram HMAC Signature Verification: ENFORCED
-        </div>
-      `;
+  function renderWithdrawals(withdrawals) {
+    if (!withdrawalsListEl) return;
+    if (!Array.isArray(withdrawals) || !withdrawals.length) {
+      withdrawalsListEl.innerHTML = '<div class="item-card"><p class="hint-text">لا توجد طلبات سحب.</p></div>';
+      return;
     }
-  );
 
-  const pendingChannelsBtn = document.querySelector('[data-action="admin-pending-channels"]');
-  if (pendingChannelsBtn && !pendingChannelsBtn.dataset.bound) {
-    pendingChannelsBtn.dataset.bound = "true";
-    pendingChannelsBtn.addEventListener("click", async () => {
+    withdrawalsListEl.innerHTML = withdrawals
+      .map((w) => {
+        const safeId = escapeHtml(w?.id || "");
+        const safeUser = escapeHtml(w?.userId || "");
+        const amount = Number(w?.amountUsd || 0).toFixed(2);
+        const netAmount = Number(w?.netAmountUsd || 0).toFixed(2);
+        const safeAddr = escapeHtml(w?.trc20Address || "");
+        const safeStatus = escapeHtml(w?.status || "");
+        const safeStep = escapeHtml(w?.step || "submitted");
+        const safeTxHash = escapeHtml(w?.txHash || "");
+        const isDone = w?.status === "completed" || w?.status === "rejected";
+        return `
+          <div class="item-card">
+            <div class="item-header">
+              <strong>$${amount} (الصافي: $${netAmount})</strong>
+              <span class="status-pill status-${safeStatus}">${safeStatus} — ${safeStep}</span>
+            </div>
+            <p class="hint-text">المستخدم: <code>${safeUser}</code> | TRC20: <code>${safeAddr}</code></p>
+            ${
+              !isDone
+                ? `
+                  <div class="row-gap mt-8" style="flex-wrap:wrap;">
+                    <select id="wd-step-${safeId}" class="modern-input input-sm" style="max-width:170px;">
+                      ${WITHDRAWAL_STEPS.map(
+                        (s) => `<option value="${s}" ${w?.step === s ? "selected" : ""}>${s}</option>`
+                      ).join("")}
+                    </select>
+                    <input id="wd-tx-${safeId}" type="text" placeholder="TRC20 TxHash (عند الإرسال/الإكمال)" value="${safeTxHash}" class="modern-input input-sm" style="max-width:210px;" />
+                    <button class="primary-btn btn-sm btn-wd-step" data-id="${safeId}" type="button">تحديث المرحلة</button>
+                    <button class="ghost-btn btn-sm btn-wd-reject" data-id="${safeId}" type="button">رفض وإرجاع الرصيد</button>
+                  </div>
+                `
+                : ""
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    withdrawalsListEl.querySelectorAll(".btn-wd-step").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", async () => {
+        const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+        if (!verifiedNow) return;
+
+        const id = btn.getAttribute("data-id") || "";
+        const step = document.getElementById(`wd-step-${id}`)?.value;
+        const txHash = document.getElementById(`wd-tx-${id}`)?.value?.trim() || "";
+        btn.disabled = true;
+        try {
+          await updateWithdrawalStep(getAdminKeyInput(), id, { step, txHash });
+          showToast("تم تحديث مرحلة السحب بنجاح");
+          await renderAdminOverview();
+        } catch (err) {
+          showToast(err?.message || "تعذر تحديث مرحلة السحب");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    withdrawalsListEl.querySelectorAll(".btn-wd-reject").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", async () => {
+        const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+        if (!verifiedNow) return;
+
+        const id = btn.getAttribute("data-id") || "";
+        btn.disabled = true;
+        try {
+          await updateWithdrawalStep(getAdminKeyInput(), id, {
+            reject: true,
+            adminNote: "مرفوض من الإدارة وتم إرجاع الرصيد"
+          });
+          showToast("تم رفض طلب السحب وإرجاع الرصيد للمستخدم");
+          await renderAdminOverview();
+        } catch (err) {
+          showToast(err?.message || "تعذر رفض طلب السحب");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  async function renderAdminOverview() {
+    const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+    if (!verifiedNow) return;
+
+    const key = getAdminKeyInput();
+    try {
+      const data = await fetchAdminOverview(key);
+      if (overviewBox && data?.stats) {
+        const st = data.stats;
+        overviewBox.innerHTML = `
+          <div class="item-card">
+            <p class="hint-text">
+              المستخدمون: <strong>${Number(st.usersCount || 0).toLocaleString()}</strong> |
+              القنوات المعتمدة: <strong>${Number(st.approvedChannelsCount || 0).toLocaleString()}</strong> |
+              الحملات النشطة: <strong>${Number(st.activeCampaignsCount || 0).toLocaleString()}</strong>
+            </p>
+            <p class="hint-text">
+              إيداعات بانتظار المراجعة: <strong>${Number(st.pendingDepositsCount || 0)}</strong> |
+              سحوبات قيد التنفيذ: <strong>${Number(st.pendingWithdrawalsCount || 0)}</strong> |
+              أرباح المنصة: <strong>$${Number(st.platformRevenueUsd || 0).toFixed(2)}</strong>
+            </p>
+          </div>
+        `;
+      }
+      renderDeposits(data?.deposits || []);
+      renderWithdrawals(data?.withdrawals || []);
+    } catch (err) {
+      showToast(err?.message || "تعذر تحميل نظرة الإدارة المالية");
+    }
+  }
+
+  async function renderAdminSupportTickets() {
+    const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+    if (!verifiedNow || !supportListEl) return;
+
+    try {
+      const res =
+        typeof apiService?.getAdminSupportTickets === "function"
+          ? await apiService.getAdminSupportTickets()
+          : await requestApi("/admin/support", {
+              headers: buildAdminAuthHeaders(verifiedNow)
+            });
+      const tickets = Array.isArray(res?.tickets) ? res.tickets : [];
+      if (!tickets.length) {
+        supportListEl.innerHTML =
+          '<div class="item-card"><p class="hint-text">لا توجد تذاكر دعم فني حالياً في TG Ads.</p></div>';
+        return;
+      }
+
+      supportListEl.innerHTML = tickets
+        .map((tk) => {
+          const safeId = escapeHtml(tk?.id || "");
+          const safeUser = escapeHtml(tk?.userId || "");
+          const safeStatus = escapeHtml(tk?.status || "open");
+          const safeMsg = escapeHtml(tk?.message || "");
+          const safeReply = escapeHtml(tk?.reply || "");
+          return `
+            <div class="item-card">
+              <div class="item-header">
+                <strong>تذكرة من: <code>${safeUser}</code></strong>
+                <span class="status-pill status-${safeStatus}">${safeStatus}</span>
+              </div>
+              <p class="hint-text mt-8">${safeMsg}</p>
+              ${
+                tk?.reply
+                  ? `<p class="hint-text"><strong>الرد الحالي:</strong> ${safeReply}</p>`
+                  : ""
+              }
+              <div class="row-gap mt-8">
+                <input id="support-reply-${safeId}" type="text" placeholder="اكتب رد الإدارة..." value="${safeReply}" class="modern-input input-sm" />
+                <button class="primary-btn btn-sm btn-reply-support" data-id="${safeId}" type="button">إرسال الرد</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      supportListEl.querySelectorAll(".btn-reply-support").forEach((btn) => {
+        if (btn.dataset.bound) return;
+        btn.dataset.bound = "true";
+        btn.addEventListener("click", async () => {
+          const reVerified = await ensureVerifiedAdmin(null, { showError: true });
+          if (!reVerified) return;
+
+          const id = btn.getAttribute("data-id") || "";
+          const reply = document.getElementById(`support-reply-${id}`)?.value?.trim() || "";
+          if (!reply) {
+            showToast("يرجى كتابة نص الرد أولاً");
+            return;
+          }
+          btn.disabled = true;
+          try {
+            if (typeof apiService?.replySupportTicket === "function") {
+              await apiService.replySupportTicket(id, reply);
+            } else {
+              await requestApi(`/admin/support/${encodeURIComponent(id)}/reply`, {
+                method: "POST",
+                headers: buildAdminAuthHeaders(reVerified),
+                body: JSON.stringify({ reply })
+              });
+            }
+            showToast("تم إرسال رد الإدارة بنجاح");
+            await renderAdminSupportTickets();
+          } catch (err) {
+            showToast(err?.message || "تعذر إرسال الرد");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    } catch (err) {
+      showToast(err?.message || "تعذر تحميل رسائل الدعم الفني");
+    }
+  }
+
+  async function renderSystemHealthAndBackup(triggerBackup = false) {
+    const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+    if (!verifiedNow) return;
+
+    try {
+      const healthRes = await requestApi(
+        `/admin/health?adminId=${encodeURIComponent(verifiedNow)}`,
+        {
+          headers: buildAdminAuthHeaders(verifiedNow)
+        }
+      );
+      if (healthBox && healthRes?.health) {
+        const h = healthRes.health;
+        healthBox.innerHTML = `
+          <div class="item-card">
+            <p class="hint-text">
+              حالة قاعدة البيانات: <strong>${escapeHtml(h.dbMode || "unknown")}</strong> |
+              حالة البوت: <strong>${h.botConfigured ? "متصل ✓" : "غير مضبوط"}</strong>
+            </p>
+            <p class="hint-text">
+              المستخدمون: ${Number(h.counts?.users || 0).toLocaleString()} |
+              القنوات: ${Number(h.counts?.channels || 0).toLocaleString()} |
+              الحملات: ${Number(h.counts?.campaigns || 0).toLocaleString()} |
+              الإيداعات: ${Number(h.counts?.deposits || 0).toLocaleString()} |
+              السحوبات: ${Number(h.counts?.withdrawals || 0).toLocaleString()}
+            </p>
+          </div>
+        `;
+      }
+
+      if (triggerBackup) {
+        const backupRes = await requestApi("/admin/backup", {
+          method: "POST",
+          headers: buildAdminAuthHeaders(verifiedNow),
+          body: JSON.stringify({ adminId: verifiedNow })
+        });
+        if (backupBox && backupRes?.backup) {
+          backupBox.innerHTML = `
+            <div class="item-card">
+              <p class="hint-text">✅ تم إنشاء نسخة احتياطية بتاريخ: <code>${escapeHtml(backupRes.backup.createdAt || "")}</code></p>
+            </div>
+          `;
+        }
+        showToast("تم إنشاء نسخة احتياطية بنجاح");
+      }
+    } catch (err) {
+      showToast(err?.message || "تعذر فحص حالة النظام أو النسخ الاحتياطي");
+    }
+  }
+
+  const openChannelsBtn = document.getElementById("btn-admin-open-channels");
+  if (openChannelsBtn && !openChannelsBtn.dataset.bound) {
+    openChannelsBtn.dataset.bound = "true";
+    openChannelsBtn.addEventListener("click", async () => {
+      const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+      if (!verifiedNow) return;
+      showOnlyPanel("admin-channels-panel", panelsGroupSelector);
+      highlightAdminTopBtn(openChannelsBtn);
+      await renderPendingChannels(verifiedNow);
+    });
+  }
+
+  const openOverviewBtn = document.getElementById("btn-admin-open-overview");
+  if (openOverviewBtn && !openOverviewBtn.dataset.bound) {
+    openOverviewBtn.dataset.bound = "true";
+    openOverviewBtn.addEventListener("click", async () => {
+      const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+      if (!verifiedNow) return;
+      showOnlyPanel("admin-overview-panel", panelsGroupSelector);
+      highlightAdminTopBtn(openOverviewBtn);
+      await renderAdminOverview();
+    });
+  }
+
+  const openSupportBtn = document.getElementById("btn-admin-open-support");
+  if (openSupportBtn && !openSupportBtn.dataset.bound) {
+    openSupportBtn.dataset.bound = "true";
+    openSupportBtn.addEventListener("click", async () => {
+      const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+      if (!verifiedNow) return;
+      showOnlyPanel("admin-support-panel", panelsGroupSelector);
+      highlightAdminTopBtn(openSupportBtn);
+      await renderAdminSupportTickets();
+    });
+  }
+
+  const openSystemBtn = document.getElementById("btn-admin-open-system");
+  if (openSystemBtn && !openSystemBtn.dataset.bound) {
+    openSystemBtn.dataset.bound = "true";
+    openSystemBtn.addEventListener("click", async () => {
+      const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+      if (!verifiedNow) return;
+      showOnlyPanel("admin-system-panel", panelsGroupSelector);
+      highlightAdminTopBtn(openSystemBtn);
+      await renderSystemHealthAndBackup(false);
+    });
+  }
+
+  const refreshBtn = document.getElementById("btn-refresh-admin");
+  if (refreshBtn && !refreshBtn.dataset.bound) {
+    refreshBtn.dataset.bound = "true";
+    refreshBtn.addEventListener("click", async () => {
+      const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+      if (!verifiedNow) return;
+      await Promise.all([renderPendingChannels(verifiedNow), renderAdminOverview()]);
+      showToast("تم تحديث بيانات لوحة إدارة TG Ads");
+    });
+  }
+
+  const backupBtn = document.getElementById("btn-admin-create-backup");
+  if (backupBtn && !backupBtn.dataset.bound) {
+    backupBtn.dataset.bound = "true";
+    backupBtn.addEventListener("click", () => renderSystemHealthAndBackup(true));
+  }
+
+  const broadcastBtn = document.getElementById("btn-admin-send-broadcast");
+  if (broadcastBtn && !broadcastBtn.dataset.bound) {
+    broadcastBtn.dataset.bound = "true";
+    broadcastBtn.addEventListener("click", async () => {
+      const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+      if (!verifiedNow) return;
+
+      const input = document.getElementById("admin-broadcast-input");
+      const message = input?.value?.trim() || "";
+      if (!message) {
+        showToast("يرجى كتابة نص الرسالة الجماعية أولاً");
+        return;
+      }
+      broadcastBtn.disabled = true;
       try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok) return;
+        const res =
+          typeof apiService?.sendAdminBroadcast === "function"
+            ? await apiService.sendAdminBroadcast(message)
+            : await requestApi("/admin/broadcast", {
+                method: "POST",
+                headers: buildAdminAuthHeaders(verifiedNow),
+                body: JSON.stringify({ message })
+              });
+        if (input) input.value = "";
+        showToast(`تم إرسال الإشعار إلى ${res?.sentCount ?? 0} مستخدم في TG Ads`);
+      } catch (err) {
+        showToast(err?.message || "تعذر إرسال الرسالة الجماعية");
+      } finally {
+        broadcastBtn.disabled = false;
+      }
+    });
+  }
 
-        if (activeAdminPanel === "pending-channels") {
-          closeAdminPanels();
+  if (adminNavBtn && !adminNavBtn.dataset.adminGuardBound) {
+    adminNavBtn.dataset.adminGuardBound = "true";
+    adminNavBtn.addEventListener("click", async (event) => {
+      if (!isAdminVerified) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const verifiedNow = await ensureVerifiedAdmin(null, { showError: true });
+        if (!verifiedNow) {
+          lockAdminSurface();
           return;
         }
-        await renderAdminPanel();
-      } catch (err) {
-        notify(err?.message || "تعذر عرض القنوات المعلقة", "error");
+        activateSection("section-admin");
       }
     });
   }
 
-  bindWorkspaceAction(
-    workspace,
-    '[data-action="admin-health"]',
-    "تعذر فحص الحالة",
-    async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>Checking status...</p>`;
-      try {
-        const svc = resolveService();
-        if (typeof svc?.getAdminHealth !== "function") {
-          throw new Error("دالة فحص الحالة غير متوفرة");
-        }
-        const health = await svc.getAdminHealth(resolveActorId());
-        targetWorkspace.innerHTML = `
-          ${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}
-          <div style="font-size:0.88rem;">
-            Server: <strong>${health?.serverOnline ? "Online" : "Offline"}</strong><br/>
-            Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${health?.botOnline ? "Online" : "Offline"}</strong>
-          </div>
-        `;
-      } catch (err) {
-        if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
-        }
-        throw err;
+  if (adminSection && !adminSection.dataset.adminSectionGuardBound) {
+    adminSection.dataset.adminSectionGuardBound = "true";
+    const observer = new MutationObserver(() => {
+      const isVisible =
+        adminSection.classList.contains("active-view") ||
+        adminSection.classList.contains("active");
+      if (isVisible && !isAdminVerified) {
+        lockAdminSurface();
       }
-    }
-  );
-
-  bindWorkspaceAction(
-    workspace,
-    '[data-action="admin-backup"]',
-    "تعذر فتح أداة النسخ الاحتياطي",
-    async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("نسخ احتياطي لقاعدة بيانات TG Ads")}
-        <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
-        <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
-      `;
-
-      document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
-        try {
-          const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-          if (!allowed) return;
-
-          const svc = resolveService();
-          if (typeof svc?.createBackup !== "function") {
-            throw new Error("دالة النسخ الاحتياطي غير متوفرة");
-          }
-          await svc.createBackup(resolveActorId());
-          notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
-        } catch (err) {
-          notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
-        }
-      });
-    }
-  );
-
-  const financeBtn = document.querySelector('[data-action="admin-finance"]');
-  if (financeBtn && !financeBtn.dataset.bound) {
-    financeBtn.dataset.bound = "true";
-    financeBtn.addEventListener("click", async () => {
-      try {
-        const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-        if (!ok) return;
-
-        const opened = openAdminPanel("finance", { toggleIfSame: true });
-        if (!opened) return;
-
-        const key = getAdminKey();
-        if (key) {
-          await loadAdminPanel({ silentMissingKey: true });
-        }
-      } catch (err) {
-        notify(err?.message || "تعذر فتح لوحة مالية TG Ads", "error");
-      }
+    });
+    observer.observe(adminSection, {
+      attributes: true,
+      attributeFilter: ["class"]
     });
   }
 
-  bindWorkspaceAction(
-    workspace,
-    '[data-action="admin-support"]',
-    "تعذر تحميل رسائل الدعم",
-    async (targetWorkspace) => {
-      await renderAdminSupportInbox(targetWorkspace);
-    }
-  );
+  if (adminPanel && !adminPanel.dataset.adminPanelGuardBound) {
+    adminPanel.dataset.adminPanelGuardBound = "true";
+    const panelObserver = new MutationObserver(() => {
+      if (!adminPanel.classList.contains("hidden") && !isAdminVerified) {
+        adminPanel.classList.add("hidden");
+        lockAdminSurface();
+      }
+    });
+    panelObserver.observe(adminPanel, {
+      attributes: true,
+      attributeFilter: ["class"]
+    });
+  }
 
-  return { renderAdminPanel, loadAndRenderAdminPending };
+  return {
+    renderPendingChannels,
+    renderAdminOverview,
+    renderAdminSupportTickets,
+    renderSystemHealthAndBackup,
+    async setAdminContext(adminId, options = {}) {
+      const nextKey = typeof options === "string" ? options : options?.adminKey || "";
+      if (nextKey) {
+        setAdminKeyValue(nextKey);
+      }
+
+      if (!adminId && !getAdminKeyInput() && !window?.Telegram?.WebApp?.initData) {
+        lockAdminSurface();
+        return false;
+      }
+
+      const check = await verifyAdminSessionWithBackend(adminId, nextKey);
+      if (!check.ok) {
+        lockAdminSurface();
+        return false;
+      }
+
+      if (adminPanel) {
+        adminPanel.classList.remove("hidden");
+      }
+      return true;
+    }
+  };
 }
