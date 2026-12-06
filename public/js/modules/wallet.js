@@ -37,7 +37,6 @@ const POSITIVE_TX_TYPES = new Set([
 const LIVE_STATS_POLL_INTERVAL_MS = 15 * 1000;
 const DEFAULT_WITHDRAWAL_FEE_USD = 3;
 const DEFAULT_MIN_WITHDRAWAL_USD = 30;
-const DEFAULT_MIN_DEPOSIT_USD = 10;
 const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 
 let activeUserId = null;
@@ -46,14 +45,11 @@ let latestInvitePayload = null;
 let latestAdvertiserBalance = 0;
 let activeWalletRules = {
   withdrawalFeeUsd: DEFAULT_WITHDRAWAL_FEE_USD,
-  minWithdrawalUsd: DEFAULT_MIN_WITHDRAWAL_USD,
-  minDepositUsd: DEFAULT_MIN_DEPOSIT_USD
+  minWithdrawalUsd: DEFAULT_MIN_WITHDRAWAL_USD
 };
 let liveStatsIntervalId = null;
 let liveStatsVisibilityBound = false;
 let externalWalletEventBound = false;
-let activeRefreshPromise = null;
-let activeLiveStatsPromise = null;
 
 // حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
 let activeHistoryTab = null; // null | "deposits" | "withdrawals"
@@ -65,24 +61,15 @@ let hasLoadedWithdrawals = false;
 // حالة مكافآت استهلاك الميزانية للمعلن
 let activeBudgetRewardFilter = "all"; // "all" | "pending" | "claimable" | "claimed"
 let latestBudgetRewardsPayload = null;
-const claimingCampaignIds = new Set();
-
-function toFiniteNumber(value, fallback = 0) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : fallback;
-}
-
-function roundUsd(value) {
-  return Number(toFiniteNumber(value, 0).toFixed(2));
-}
+let claimingCampaignIds = new Set();
 
 export function getAdvertiserAvailableBalance() {
-  const num = toFiniteNumber(latestAdvertiserBalance, 0);
-  return Math.max(0, roundUsd(num));
+  const num = Number(latestAdvertiserBalance);
+  return Number.isFinite(num) ? Math.max(0, num) : 0;
 }
 
 export function checkCampaignBudgetAvailability(budgetUsd) {
-  const budget = roundUsd(budgetUsd);
+  const budget = Number(budgetUsd);
   const available = getAdvertiserAvailableBalance();
   if (!Number.isFinite(budget) || budget <= 0) {
     return { ok: false, available, required: 0, shortfall: 0 };
@@ -92,7 +79,7 @@ export function checkCampaignBudgetAvailability(budgetUsd) {
       ok: false,
       available,
       required: budget,
-      shortfall: roundUsd(budget - available)
+      shortfall: Number((budget - available).toFixed(2))
     };
   }
   return { ok: true, available, required: budget, shortfall: 0 };
@@ -100,17 +87,12 @@ export function checkCampaignBudgetAvailability(budgetUsd) {
 
 function resolveWithdrawalFeeUsd(rules = activeWalletRules) {
   const rawFee = Number(rules?.withdrawalFeeUsd);
-  return Number.isFinite(rawFee) && rawFee >= 0 ? roundUsd(rawFee) : DEFAULT_WITHDRAWAL_FEE_USD;
+  return Number.isFinite(rawFee) && rawFee >= 0 ? rawFee : DEFAULT_WITHDRAWAL_FEE_USD;
 }
 
 function resolveMinWithdrawalUsd(rules = activeWalletRules) {
   const rawMin = Number(rules?.minWithdrawalUsd);
-  return Number.isFinite(rawMin) && rawMin > 0 ? roundUsd(rawMin) : DEFAULT_MIN_WITHDRAWAL_USD;
-}
-
-function resolveMinDepositUsd(rules = activeWalletRules) {
-  const rawMin = Number(rules?.minDepositUsd);
-  return Number.isFinite(rawMin) && rawMin > 0 ? roundUsd(rawMin) : DEFAULT_MIN_DEPOSIT_USD;
+  return Number.isFinite(rawMin) && rawMin > 0 ? rawMin : DEFAULT_MIN_WITHDRAWAL_USD;
 }
 
 function updateWalletRulesCache(rules) {
@@ -119,8 +101,7 @@ function updateWalletRulesCache(rules) {
     ...activeWalletRules,
     ...rules,
     withdrawalFeeUsd: resolveWithdrawalFeeUsd(rules),
-    minWithdrawalUsd: resolveMinWithdrawalUsd(rules),
-    minDepositUsd: resolveMinDepositUsd(rules)
+    minWithdrawalUsd: resolveMinWithdrawalUsd(rules)
   };
 }
 
@@ -129,7 +110,7 @@ function updateWithdrawNetPreview(amountValue, rules = activeWalletRules) {
   if (!netPreview) return;
   const val = Number(amountValue);
   const feeUsd = resolveWithdrawalFeeUsd(rules);
-  const net = Number.isFinite(val) && val > feeUsd ? roundUsd(val - feeUsd) : 0;
+  const net = Number.isFinite(val) && val > feeUsd ? Number((val - feeUsd).toFixed(2)) : 0;
   netPreview.textContent = formatMoney(net);
 }
 
@@ -160,8 +141,8 @@ function formatMoney(amount) {
   if (typeof formatUsd === "function") {
     return formatUsd(amount);
   }
-  const num = toFiniteNumber(amount, 0);
-  return `$${num.toFixed(2)}`;
+  const num = Number(amount ?? 0);
+  return `$${Number.isFinite(num) ? num.toFixed(2) : "0.00"}`;
 }
 
 function formatTimestamp(dateVal) {
@@ -209,9 +190,7 @@ function resolveBotUsername(getBotUsername) {
     (typeof getBotUsername === "function" ? getBotUsername() : getBotUsername) ||
     latestInvitePayload?.botUsername ||
     activeBotUsername ||
-    window.__TG_ADS_META__?.botUsername ||
     window.__TELEGA_META__?.botUsername ||
-    window.TG_ADS_BOT_USERNAME ||
     window.TELEGA_BOT_USERNAME ||
     "adTelega_bot";
   const cleaned = String(raw).replace(/^@/, "").trim() || "adTelega_bot";
@@ -238,7 +217,7 @@ function buildReferralShareMessage(referralLink) {
   );
   const subline = safeTranslate(
     "referralShareSubline",
-    "🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة عبر TG Ads."
+    "🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة."
   );
 
   const brandWord = "TG Ads";
@@ -283,7 +262,7 @@ async function fetchLatestInviteFromServer(userId) {
       return data;
     }
   } catch {
-    // الاعتماد على البناء المحلي الموحّد لـ TG Ads عند تعذر الاتصال
+    // الاعتماد على البناء المحلي الموحّد عند تعذر الاتصال
   }
   return latestInvitePayload;
 }
@@ -329,7 +308,7 @@ export async function triggerReferralShare(userId, getBotUsername) {
 
     window.open(fallbackShareUrl, "_blank", "noopener,noreferrer");
   } catch (err) {
-    notify(err?.message || "تعذر مشاركة رابط الإحالة في TG Ads", "error");
+    notify(err?.message || "تعذر مشاركة رابط الإحالة", "error");
   }
 }
 
@@ -389,8 +368,8 @@ function getRewardStatusMeta(status) {
 }
 
 function computeBudgetRewardFallback(budgetUsd, spentUsd) {
-  const safeBudget = Math.max(0, roundUsd(budgetUsd));
-  const safeSpent = Math.max(0, roundUsd(spentUsd));
+  const safeBudget = Number(budgetUsd) || 0;
+  const safeSpent = Number(spentUsd) || 0;
   let rewardPercentage = 5;
   let rewardRate = 0.05;
   if (safeBudget >= 1000) {
@@ -400,8 +379,8 @@ function computeBudgetRewardFallback(budgetUsd, spentUsd) {
     rewardPercentage = 10;
     rewardRate = 0.1;
   }
-  const rewardAmountUsd = roundUsd(safeBudget * rewardRate);
-  const status = safeBudget > 0 && safeSpent + 1e-9 >= safeBudget ? "claimable" : "pending";
+  const rewardAmountUsd = Number((safeBudget * rewardRate).toFixed(2));
+  const status = safeBudget > 0 && safeSpent >= safeBudget ? "claimable" : "pending";
   return {
     rewardPercentage,
     rewardAmountUsd,
@@ -424,27 +403,27 @@ function renderBudgetRewardsSection(payload, wallet = null) {
   let claimedCount = 0;
 
   const normalizedRewards = rawRewards.map((item) => {
-    const budgetUsd = roundUsd(item?.budgetUsd ?? item?.budget ?? 0);
-    const spentUsd = roundUsd(item?.spentUsd ?? item?.spentBudget ?? 0);
+    const budgetUsd = Number(item?.budgetUsd ?? item?.budget ?? 0);
+    const spentUsd = Number(item?.spentUsd ?? item?.spentBudget ?? 0);
     const fallback = computeBudgetRewardFallback(budgetUsd, spentUsd);
 
     const status = String(item?.status || fallback.status).toLowerCase();
-    const rewardPercentage = toFiniteNumber(item?.rewardPercentage ?? fallback.rewardPercentage, 0);
-    const rewardAmountUsd = roundUsd(item?.rewardAmountUsd ?? fallback.rewardAmountUsd);
+    const rewardPercentage = Number(item?.rewardPercentage ?? fallback.rewardPercentage);
+    const rewardAmountUsd = Number(item?.rewardAmountUsd ?? fallback.rewardAmountUsd);
     const progressPercent = Number.isFinite(Number(item?.progressPercent))
-      ? Math.min(100, Math.max(0, Number(Number(item.progressPercent).toFixed(1))))
+      ? Math.min(100, Math.max(0, Number(item.progressPercent)))
       : budgetUsd > 0
         ? Math.min(100, Math.max(0, Number(((spentUsd / budgetUsd) * 100).toFixed(1))))
         : 0;
 
     if (status === "claimed") {
-      claimedAmountUsd = roundUsd(claimedAmountUsd + rewardAmountUsd);
+      claimedAmountUsd = Number((claimedAmountUsd + rewardAmountUsd).toFixed(2));
       claimedCount += 1;
     } else if (status === "claimable") {
-      claimableAmountUsd = roundUsd(claimableAmountUsd + rewardAmountUsd);
+      claimableAmountUsd = Number((claimableAmountUsd + rewardAmountUsd).toFixed(2));
       claimableCount += 1;
     } else {
-      pendingAmountUsd = roundUsd(pendingAmountUsd + rewardAmountUsd);
+      pendingAmountUsd = Number((pendingAmountUsd + rewardAmountUsd).toFixed(2));
       pendingCount += 1;
     }
 
@@ -462,26 +441,16 @@ function renderBudgetRewardsSection(payload, wallet = null) {
   });
 
   if (payload?.summary && typeof payload.summary === "object") {
-    if (payload.summary.pendingAmountUsd !== undefined) {
-      pendingAmountUsd = roundUsd(payload.summary.pendingAmountUsd);
-    }
-    if (payload.summary.claimableAmountUsd !== undefined) {
-      claimableAmountUsd = roundUsd(payload.summary.claimableAmountUsd);
-    }
-    if (payload.summary.claimedAmountUsd !== undefined) {
-      claimedAmountUsd = roundUsd(payload.summary.claimedAmountUsd);
-    } else if (wallet?.claimedBudgetRewardsUsd !== undefined) {
-      claimedAmountUsd = roundUsd(wallet.claimedBudgetRewardsUsd);
-    }
-    if (payload.summary.pendingCount !== undefined) {
-      pendingCount = toFiniteNumber(payload.summary.pendingCount, pendingCount);
-    }
-    if (payload.summary.claimableCount !== undefined) {
-      claimableCount = toFiniteNumber(payload.summary.claimableCount, claimableCount);
-    }
-    if (payload.summary.claimedCount !== undefined) {
-      claimedCount = toFiniteNumber(payload.summary.claimedCount, claimedCount);
-    }
+    pendingAmountUsd = Number(payload.summary.pendingAmountUsd ?? pendingAmountUsd);
+    claimableAmountUsd = Number(payload.summary.claimableAmountUsd ?? claimableAmountUsd);
+    claimedAmountUsd = Number(
+      payload.summary.claimedAmountUsd ??
+        wallet?.claimedBudgetRewardsUsd ??
+        claimedAmountUsd
+    );
+    pendingCount = Number(payload.summary.pendingCount ?? pendingCount);
+    claimableCount = Number(payload.summary.claimableCount ?? claimableCount);
+    claimedCount = Number(payload.summary.claimedCount ?? claimedCount);
   }
 
   const summaryPendingEl = document.getElementById("budgetRewardsPendingAmount");
@@ -648,22 +617,19 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
   }
 
   try {
-    const uid = String(activeUserId || "").trim();
+    const uid = activeUserId || "";
     const response = await requestApi("/wallet/budget-rewards/claim", {
       method: "POST",
-      headers: uid ? { "x-user-id": uid } : {},
-      body: JSON.stringify({
-        campaignId: safeCampaignId,
-        ...(uid ? { userId: uid } : {})
-      })
+      headers: uid ? { "x-user-id": String(uid) } : {},
+      body: JSON.stringify({ campaignId: safeCampaignId })
     });
 
     if (response?.wallet) {
       renderBalances(response.wallet);
     } else if (typeof response?.newBalanceUsd === "number") {
       renderBalances({
-        balanceUsd: roundUsd(response.newBalanceUsd),
-        advertiserBalance: roundUsd(response.newBalanceUsd)
+        balanceUsd: response.newBalanceUsd,
+        advertiserBalance: response.newBalanceUsd
       });
     }
 
@@ -691,8 +657,8 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
                 updatedRewards.find((r) => String(r?.campaignId || "") === safeCampaignId)
                   ?.campaignTitle ||
                 safeCampaignId,
-              rewardAmountUsd: roundUsd(response?.rewardAmountUsd ?? 0),
-              rewardPercentage: toFiniteNumber(response?.rewardPercentage ?? 0, 0),
+              rewardAmountUsd: Number(response?.rewardAmountUsd ?? 0),
+              rewardPercentage: Number(response?.rewardPercentage ?? 0),
               claimedAt: nowIso,
               createdAt: nowIso
             },
@@ -723,7 +689,7 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
 
     const claimedAmtStr = formatMoney(response?.rewardAmountUsd ?? 0);
     notify(
-      `تمت إضافة مكافأة استهلاك الميزانية (${claimedAmtStr}) إلى رصيدك في TG Ads بنجاح`,
+      `تمت إضافة مكافأة استهلاك الميزانية (${claimedAmtStr}) إلى رصيدك بنجاح`,
       "success"
     );
 
@@ -1040,10 +1006,11 @@ function bindFormSubmit(formId, handler) {
 function renderBalances(wallet, { emitEvent = true } = {}) {
   if (!wallet) return;
 
-  const advBalance = roundUsd(wallet.advertiserBalance ?? wallet.balanceUsd ?? 0);
-  const pubBalance = roundUsd(wallet.publisherBalance ?? wallet.availableEarningsUsd ?? 0);
-  const balanceChanged = Math.abs(advBalance - latestAdvertiserBalance) > 1e-9;
-  latestAdvertiserBalance = advBalance;
+  const advBalance = wallet.advertiserBalance ?? wallet.balanceUsd ?? 0;
+  const pubBalance = wallet.publisherBalance ?? wallet.availableEarningsUsd ?? 0;
+  const parsedAdvBalance = Number.isFinite(Number(advBalance)) ? Number(advBalance) : 0;
+  const balanceChanged = Math.abs(parsedAdvBalance - latestAdvertiserBalance) > 1e-9;
+  latestAdvertiserBalance = parsedAdvBalance;
 
   const advEl = document.getElementById("advertiser-balance");
   const pubEl = document.getElementById("publisher-balance");
@@ -1061,20 +1028,18 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
   }
 
   const balanceMap = {
-    statBalanceUsd: roundUsd(wallet.balanceUsd ?? advBalance),
-    statAvailableEarningsUsd: roundUsd(wallet.availableEarningsUsd ?? pubBalance),
-    statPendingEarningsUsd: roundUsd(wallet.pendingEarningsUsd ?? 0),
-    statTotalEarnedUsd: roundUsd(wallet.totalEarnedUsd ?? 0),
-    statTotalSpentUsd: roundUsd(wallet.totalSpentUsd ?? 0),
-    statReferralEarningsUsd: roundUsd(
-      wallet.referralEarningsUsd ?? wallet.totalReferralEarnings ?? 0
-    )
+    statBalanceUsd: wallet.balanceUsd ?? advBalance,
+    statAvailableEarningsUsd: wallet.availableEarningsUsd ?? pubBalance,
+    statPendingEarningsUsd: wallet.pendingEarningsUsd ?? 0,
+    statTotalEarnedUsd: wallet.totalEarnedUsd ?? 0,
+    statTotalSpentUsd: wallet.totalSpentUsd ?? 0,
+    statReferralEarningsUsd: wallet.referralEarningsUsd ?? wallet.totalReferralEarnings ?? 0
   };
 
   Object.entries(balanceMap).forEach(([elementId, amount]) => {
     const el = document.getElementById(elementId);
     if (el) {
-      el.textContent = formatMoney(amount);
+      el.textContent = formatMoney(amount ?? 0);
     }
   });
 
@@ -1085,11 +1050,6 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
 
   if (emitEvent && balanceChanged) {
     try {
-      window.dispatchEvent(
-        new CustomEvent("tgads:wallet-updated", {
-          detail: { advertiserBalance: latestAdvertiserBalance, wallet, source: "wallet" }
-        })
-      );
       window.dispatchEvent(
         new CustomEvent("telega:wallet-updated", {
           detail: { advertiserBalance: latestAdvertiserBalance, wallet, source: "wallet" }
@@ -1105,7 +1065,7 @@ function bindExternalWalletUpdateListener() {
   if (externalWalletEventBound || typeof window === "undefined") return;
   externalWalletEventBound = true;
 
-  const handleWalletEvent = (event) => {
+  window.addEventListener("telega:wallet-updated", (event) => {
     const detail = event?.detail;
     if (!detail || detail.source === "wallet") return;
 
@@ -1123,64 +1083,51 @@ function bindExternalWalletUpdateListener() {
     }
 
     if (typeof detail.advertiserBalance === "number" && Number.isFinite(detail.advertiserBalance)) {
-      renderBalances({ advertiserBalance: roundUsd(detail.advertiserBalance) }, { emitEvent: false });
+      renderBalances({ advertiserBalance: detail.advertiserBalance }, { emitEvent: false });
       return;
     }
 
     if (typeof detail.balanceUsd === "number" && Number.isFinite(detail.balanceUsd)) {
-      renderBalances({ balanceUsd: roundUsd(detail.balanceUsd) }, { emitEvent: false });
+      renderBalances({ balanceUsd: detail.balanceUsd }, { emitEvent: false });
     }
-  };
-
-  window.addEventListener("tgads:wallet-updated", handleWalletEvent);
-  window.addEventListener("telega:wallet-updated", handleWalletEvent);
+  });
 }
 
 export async function syncLiveWalletStats(userId = "") {
-  if (activeLiveStatsPromise) {
-    return activeLiveStatsPromise;
-  }
+  try {
+    const targetUserId = userId || activeUserId || "";
+    if (!targetUserId) return null;
+    activeUserId = targetUserId;
 
-  activeLiveStatsPromise = (async () => {
-    try {
-      const targetUserId = String(userId || activeUserId || "").trim();
-      if (!targetUserId) return null;
-      activeUserId = targetUserId;
+    const stats = await fetchLiveStats(targetUserId, FORCE_SYNC_OPTIONS);
+    if (!stats) return null;
 
-      const stats = await fetchLiveStats(targetUserId, FORCE_SYNC_OPTIONS);
-      if (!stats) return null;
-
-      if (stats.rules) {
-        updateWalletRulesCache(stats.rules);
-      }
-
-      if (stats.wallet) {
-        renderBalances(stats.wallet);
-      }
-
-      try {
-        window.dispatchEvent(
-          new CustomEvent("tgads:live-stats-updated", {
-            detail: stats
-          })
-        );
-      } catch {
-        // تجاهل أخطاء الحدث
-      }
-
-      return stats;
-    } catch {
-      return null;
-    } finally {
-      activeLiveStatsPromise = null;
+    if (stats.rules) {
+      updateWalletRulesCache(stats.rules);
     }
-  })();
 
-  return activeLiveStatsPromise;
+    if (stats.wallet) {
+      renderBalances(stats.wallet);
+    }
+
+    try {
+      window.dispatchEvent(
+        new CustomEvent("tgads:live-stats-updated", {
+          detail: stats
+        })
+      );
+    } catch {
+      // تجاهل أخطاء الحدث
+    }
+
+    return stats;
+  } catch {
+    return null;
+  }
 }
 
 function startLiveStatsPolling(userId = "") {
-  const targetUserId = String(userId || activeUserId || "").trim();
+  const targetUserId = userId || activeUserId || "";
   if (targetUserId) {
     activeUserId = targetUserId;
   }
@@ -1326,91 +1273,79 @@ function renderWithdrawalTracker(withdrawals) {
 }
 
 export async function refreshWallet(userId, referredBy = "") {
-  const targetUid = String(userId || activeUserId || "").trim();
-  if (!targetUid) return null;
+  try {
+    if (!userId) return null;
+    activeUserId = userId;
 
-  if (activeRefreshPromise) {
-    return activeRefreshPromise;
-  }
+    const data = await fetchWalletOverview(userId, referredBy, FORCE_SYNC_OPTIONS);
+    if (!data) return null;
 
-  activeRefreshPromise = (async () => {
-    try {
-      activeUserId = targetUid;
-
-      const data = await fetchWalletOverview(targetUid, referredBy, FORCE_SYNC_OPTIONS);
-      if (!data) return null;
-
-      if (data.botUsername) {
-        activeBotUsername =
-          String(data.botUsername).replace(/^@/, "") || activeBotUsername;
-      }
-      if (data.referral) {
-        setInvitePayloadCache(data.referral);
-      }
-
-      if (data.rules) {
-        updateWalletRulesCache(data.rules);
-        if (data.rules.depositAddress) {
-          const depAddrInput = document.getElementById("depositAddressInput");
-          if (depAddrInput) {
-            depAddrInput.value = data.rules.depositAddress;
-          }
-        }
-        const withdrawAmountInput = document.getElementById("withdrawAmountInput");
-        if (withdrawAmountInput) {
-          updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
-        }
-      }
-
-      if (Array.isArray(data.deposits)) {
-        cachedDeposits = data.deposits;
-        hasLoadedDeposits = true;
-      }
-      if (Array.isArray(data.withdrawals)) {
-        cachedWithdrawals = data.withdrawals;
-        hasLoadedWithdrawals = true;
-      }
-
-      if (data.budgetRewards) {
-        latestBudgetRewardsPayload = data.budgetRewards;
-      }
-
-      renderBalances(data.wallet);
-      renderBudgetRewardsSection(latestBudgetRewardsPayload, data.wallet || null);
-      renderTransactionsList(data.recentTransactions || data.transactions || []);
-      renderRecentTransactions(data.recentTransactions || []);
-      renderWithdrawalTracker(data.withdrawals || []);
-
-      if (activeHistoryTab === "deposits") {
-        renderDepositsTableRows(cachedDeposits);
-      } else if (activeHistoryTab === "withdrawals") {
-        renderWithdrawalsTableRows(cachedWithdrawals);
-      } else {
-        hideWalletHistoryPanels();
-      }
-
-      try {
-        window.dispatchEvent(
-          new CustomEvent("tgads:live-stats-updated", {
-            detail: data
-          })
-        );
-      } catch {
-        // تجاهل أخطاء الحدث
-      }
-
-      startLiveStatsPolling(targetUid);
-
-      return data;
-    } catch (err) {
-      notify(err?.message || "تعذر تحديث بيانات المحفظة في TG Ads", "error");
-      return null;
-    } finally {
-      activeRefreshPromise = null;
+    if (data.botUsername) {
+      activeBotUsername =
+        String(data.botUsername).replace(/^@/, "") || activeBotUsername;
     }
-  })();
+    if (data.referral) {
+      setInvitePayloadCache(data.referral);
+    }
 
-  return activeRefreshPromise;
+    if (data.rules) {
+      updateWalletRulesCache(data.rules);
+      if (data.rules.depositAddress) {
+        const depAddrInput = document.getElementById("depositAddressInput");
+        if (depAddrInput) {
+          depAddrInput.value = data.rules.depositAddress;
+        }
+      }
+      const withdrawAmountInput = document.getElementById("withdrawAmountInput");
+      if (withdrawAmountInput) {
+        updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
+      }
+    }
+
+    if (Array.isArray(data.deposits)) {
+      cachedDeposits = data.deposits;
+      hasLoadedDeposits = true;
+    }
+    if (Array.isArray(data.withdrawals)) {
+      cachedWithdrawals = data.withdrawals;
+      hasLoadedWithdrawals = true;
+    }
+
+    if (data.budgetRewards) {
+      latestBudgetRewardsPayload = data.budgetRewards;
+    }
+
+    renderBalances(data.wallet);
+    renderBudgetRewardsSection(latestBudgetRewardsPayload, data.wallet || null);
+    renderTransactionsList(data.recentTransactions || data.transactions || []);
+    renderRecentTransactions(data.recentTransactions || []);
+    renderWithdrawalTracker(data.withdrawals || []);
+
+    if (activeHistoryTab === "deposits") {
+      renderDepositsTableRows(cachedDeposits);
+    } else if (activeHistoryTab === "withdrawals") {
+      renderWithdrawalsTableRows(cachedWithdrawals);
+    } else {
+      hideWalletHistoryPanels();
+    }
+
+    try {
+      window.dispatchEvent(
+        new CustomEvent("tgads:live-stats-updated", {
+          detail: data
+        })
+      );
+    } catch {
+      // تجاهل أخطاء الحدث
+    }
+
+    startLiveStatsPolling(userId);
+
+    return data;
+  } catch (err) {
+    notify(err?.message || "تعذر تحديث بيانات المحفظة", "error");
+    return null;
+  }
 }
 
 export async function loadAndRenderWallet(userId) {
@@ -1504,11 +1439,10 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
 
   bindFormSubmit("depositForm", async (form) => {
     const uid = resolveUserId();
-    const minDepositUsd = resolveMinDepositUsd(activeWalletRules);
-    const amountUsd = roundUsd(document.getElementById("depositAmountInput")?.value);
+    const amountUsd = Number(document.getElementById("depositAmountInput")?.value);
     const txid = document.getElementById("depositTxidInput")?.value.trim() || "";
-    if (!Number.isFinite(amountUsd) || amountUsd < minDepositUsd) {
-      throw new Error(`الحد الأدنى للشحن هو ${formatMoney(minDepositUsd)} عبر USDT - BEP20`);
+    if (!Number.isFinite(amountUsd) || amountUsd < 10) {
+      throw new Error("الحد الأدنى للشحن هو $10.00 عبر USDT - BEP20");
     }
     if (!txid) {
       throw new Error("يرجى إدخال رقم المعاملة (TXID)");
@@ -1517,16 +1451,15 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     hasLoadedDeposits = false;
     form.reset();
     openWalletActionPanel(null);
-    notify("تم إرسال طلب الإيداع إلى إدارة TG Ads للمراجعة بنجاح", "success");
+    notify("تم إرسال طلب الإيداع للمراجعة الإدارية بنجاح", "success");
     await triggerRefresh();
   });
 
   bindFormSubmit("withdrawForm", async (form) => {
     const uid = resolveUserId();
-    const amountUsd = roundUsd(document.getElementById("withdrawAmountInput")?.value);
+    const amountUsd = Number(document.getElementById("withdrawAmountInput")?.value);
     const trc20Address = document.getElementById("trc20AddressInput")?.value.trim() || "";
     const minWithdrawalUsd = resolveMinWithdrawalUsd(activeWalletRules);
-    const withdrawalFeeUsd = resolveWithdrawalFeeUsd(activeWalletRules);
     if (!trc20Address) {
       throw new Error("يرجى حفظ عنوان محفظة USDT - TRC20 أولاً");
     }
@@ -1534,9 +1467,6 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
       throw new Error(
         `الحد الأدنى للسحب هو ${formatMoney(minWithdrawalUsd)} عبر USDT - TRC20`
       );
-    }
-    if (amountUsd <= withdrawalFeeUsd) {
-      throw new Error(`مبلغ السحب يجب أن يتجاوز رسوم الشبكة (${formatMoney(withdrawalFeeUsd)})`);
     }
     await createWithdrawalRequest(uid, amountUsd, trc20Address);
     hasLoadedWithdrawals = false;
