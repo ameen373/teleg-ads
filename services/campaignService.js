@@ -495,49 +495,109 @@ export async function publishCampaignToChannel(campaignDoc, channelDoc) {
 
   const logId = `${campaignDoc.id}_${channelDoc.id}`;
   const logRef = collections.postLogs.doc(logId);
-  const existingLog = await logRef.get();
-
-  let preservedPreviousViews = 0;
-  let preservedSettledAmount = 0;
-  let preservedUnbilledCostUsd = 0;
-  let isRepublish = false;
-
-  if (existingLog.exists) {
-    const existingData = existingLog.data() || {};
-    if (String(existingData.status || "").toLowerCase() === "published" && existingData.messageId) {
-      return { ok: false, reason: "already_published" };
-    }
-    isRepublish = true;
-    preservedPreviousViews = Number(
-      existingData.previousRunViews ??
-        existingData.countedViews ??
-        existingData.trackedViews ??
-        0
-    );
-    preservedSettledAmount = roundMoney(Number(existingData.settledAmount || 0));
-    preservedUnbilledCostUsd = Number(existingData.unbilledCostUsd || 0);
-  } else {
-    const duplicateQuery = await collections.postLogs
-      .where("campaignId", "==", campaignDoc.id)
-      .where("channelId", "==", channelDoc.id)
-      .limit(1)
-      .get();
-    if (!duplicateQuery.empty) {
-      const dupData = duplicateQuery.docs[0].data() || {};
-      if (String(dupData.status || "").toLowerCase() === "published" && dupData.messageId) {
-        return { ok: false, reason: "already_published" };
-      }
-      isRepublish = true;
-      preservedPreviousViews = Number(
-        dupData.previousRunViews ?? dupData.countedViews ?? dupData.trackedViews ?? 0
-      );
-      preservedSettledAmount = roundMoney(Number(dupData.settledAmount || 0));
-      preservedUnbilledCostUsd = Number(dupData.unbilledCostUsd || 0);
-    }
-  }
-
   const publisherId = String(channel.ownerId || channel.ownerTelegramId || "");
   const advertiserId = String(campaign.advertiserId || campaign.advertiserTelegramId || "");
+
+  // قفل ذري لمنع النشر المكرر المتزامن لنفس الحملة في نفس القناة تحت الضغط العالي
+  const lockOutcome = await db.runTransaction(async (tx) => {
+    const [freshCampSnap, freshLogSnap] = await Promise.all([
+      tx.get(campaignDoc.ref),
+      tx.get(logRef)
+    ]);
+
+    if (!freshCampSnap.exists) {
+      return { acquired: false, reason: "campaign_not_found" };
+    }
+
+    const freshCamp = freshCampSnap.data() || {};
+    if (String(freshCamp.status || "").toLowerCase() !== "active") {
+      return { acquired: false, reason: "campaign_not_active" };
+    }
+
+    const freshRemaining = Number(
+      freshCamp.remainingBudgetUsd ??
+        freshCamp.remainingBudget ??
+        Number(freshCamp.budget || 0) - Number(freshCamp.spentAmount || 0)
+    );
+    if (freshRemaining < Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE)) {
+      return { acquired: false, reason: "insufficient_budget" };
+    }
+
+    const nowTs = Date.now();
+    let prevViews = 0;
+    let prevSettled = 0;
+    let prevUnbilled = 0;
+    let republish = false;
+    let prevStatus = "paused";
+
+    if (freshLogSnap.exists) {
+      const existingData = freshLogSnap.data() || {};
+      const existingStatus = String(existingData.status || "").toLowerCase();
+
+      if (existingStatus === "published" && existingData.messageId) {
+        return { acquired: false, reason: "already_published" };
+      }
+
+      // منع تداخل طلب نشر آخر جارٍ حالياً (مهلة القفل 60 ثانية)
+      if (
+        existingStatus === "publishing" &&
+        nowTs - Number(existingData.publishingStartedAt || 0) < 60000
+      ) {
+        return { acquired: false, reason: "publish_in_progress" };
+      }
+
+      republish = true;
+      prevStatus = existingData.status || "paused";
+      prevViews = Number(
+        existingData.previousRunViews ??
+          existingData.countedViews ??
+          existingData.trackedViews ??
+          0
+      );
+      prevSettled = roundMoney(Number(existingData.settledAmount || 0));
+      prevUnbilled = Number(existingData.unbilledCostUsd || 0);
+    }
+
+    tx.set(
+      logRef,
+      {
+        id: logId,
+        campaignId: campaignDoc.id,
+        channelId: channelDoc.id,
+        chatId: channel.chatId,
+        advertiserId,
+        advertiserTelegramId: advertiserId,
+        publisherId,
+        publisherTelegramId: publisherId,
+        status: "publishing",
+        publishingStartedAt: nowTs,
+        updatedAt: nowTs
+      },
+      { merge: true }
+    );
+
+    return {
+      acquired: true,
+      isRepublish: republish,
+      prevStatus,
+      preservedPreviousViews: prevViews,
+      preservedSettledAmount: prevSettled,
+      preservedUnbilledCostUsd: prevUnbilled
+    };
+  });
+
+  if (!lockOutcome.acquired) {
+    return { ok: false, reason: lockOutcome.reason };
+  }
+
+  const {
+    isRepublish,
+    prevStatus,
+    preservedPreviousViews,
+    preservedSettledAmount,
+    preservedUnbilledCostUsd
+  } = lockOutcome;
+
   const formattedText = formatAdvertiserPost(campaign, publisherId);
   const replyMarkup = campaign.buttonText
     ? {
@@ -553,56 +613,71 @@ export async function publishCampaignToChannel(campaignDoc, channelDoc) {
     : undefined;
 
   let sentMessage;
-  if (campaign.mediaType === "photo" && campaign.mediaUrl) {
-    const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "photo");
-    if (mediaInput.isBlob) {
-      const formData = new FormData();
-      formData.append("chat_id", String(channel.chatId));
-      formData.append("photo", mediaInput.blob, mediaInput.fileName);
-      formData.append("caption", formattedText);
-      formData.append("parse_mode", "HTML");
-      if (replyMarkup) {
-        formData.append("reply_markup", JSON.stringify(replyMarkup));
+  try {
+    if (campaign.mediaType === "photo" && campaign.mediaUrl) {
+      const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "photo");
+      if (mediaInput.isBlob) {
+        const formData = new FormData();
+        formData.append("chat_id", String(channel.chatId));
+        formData.append("photo", mediaInput.blob, mediaInput.fileName);
+        formData.append("caption", formattedText);
+        formData.append("parse_mode", "HTML");
+        if (replyMarkup) {
+          formData.append("reply_markup", JSON.stringify(replyMarkup));
+        }
+        sentMessage = await telegramApi("sendPhoto", formData);
+      } else {
+        sentMessage = await telegramApi("sendPhoto", {
+          chat_id: channel.chatId,
+          photo: mediaInput.value,
+          caption: formattedText,
+          parse_mode: "HTML",
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+        });
       }
-      sentMessage = await telegramApi("sendPhoto", formData);
+    } else if (campaign.mediaType === "video" && campaign.mediaUrl) {
+      const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "video");
+      if (mediaInput.isBlob) {
+        const formData = new FormData();
+        formData.append("chat_id", String(channel.chatId));
+        formData.append("video", mediaInput.blob, mediaInput.fileName);
+        formData.append("caption", formattedText);
+        formData.append("parse_mode", "HTML");
+        if (replyMarkup) {
+          formData.append("reply_markup", JSON.stringify(replyMarkup));
+        }
+        sentMessage = await telegramApi("sendVideo", formData);
+      } else {
+        sentMessage = await telegramApi("sendVideo", {
+          chat_id: channel.chatId,
+          video: mediaInput.value,
+          caption: formattedText,
+          parse_mode: "HTML",
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+        });
+      }
     } else {
-      sentMessage = await telegramApi("sendPhoto", {
+      sentMessage = await telegramApi("sendMessage", {
         chat_id: channel.chatId,
-        photo: mediaInput.value,
-        caption: formattedText,
+        text: formattedText,
         parse_mode: "HTML",
+        disable_web_page_preview: false,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
-  } else if (campaign.mediaType === "video" && campaign.mediaUrl) {
-    const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "video");
-    if (mediaInput.isBlob) {
-      const formData = new FormData();
-      formData.append("chat_id", String(channel.chatId));
-      formData.append("video", mediaInput.blob, mediaInput.fileName);
-      formData.append("caption", formattedText);
-      formData.append("parse_mode", "HTML");
-      if (replyMarkup) {
-        formData.append("reply_markup", JSON.stringify(replyMarkup));
-      }
-      sentMessage = await telegramApi("sendVideo", formData);
-    } else {
-      sentMessage = await telegramApi("sendVideo", {
-        chat_id: channel.chatId,
-        video: mediaInput.value,
-        caption: formattedText,
-        parse_mode: "HTML",
-        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
-      });
-    }
-  } else {
-    sentMessage = await telegramApi("sendMessage", {
-      chat_id: channel.chatId,
-      text: formattedText,
-      parse_mode: "HTML",
-      disable_web_page_preview: false,
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
-    });
+  } catch (sendErr) {
+    // تحرير القفل بأمان عند فشل إرسال الرسالة إلى تيليجرام
+    await logRef
+      .set(
+        {
+          status: prevStatus,
+          publishingStartedAt: null,
+          updatedAt: Date.now()
+        },
+        { merge: true }
+      )
+      .catch(() => {});
+    throw sendErr;
   }
 
   await logRef.set(
@@ -623,6 +698,7 @@ export async function publishCampaignToChannel(campaignDoc, channelDoc) {
       settledAmount: preservedSettledAmount,
       unbilledCostUsd: preservedUnbilledCostUsd,
       deletedFromChannel: false,
+      publishingStartedAt: null,
       status: "published",
       publishedAt: Date.now(),
       lastCheckedAt: Date.now(),
@@ -807,7 +883,9 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
 export async function syncViewsAndSettle() {
   if (!BOT_TOKEN || !sanitizeEnvId(VIEWS_CHECK_CHAT_ID)) return { syncedLogs: 0 };
 
-  const logsSnap = await collections.postLogs.get();
+  const logsSnap = await collections.postLogs
+    .where("status", "==", "published")
+    .get();
   let syncedLogs = 0;
   const exhaustedCampaignIds = new Set();
   const rewardUnlockedNotifications = new Map();
@@ -815,18 +893,8 @@ export async function syncViewsAndSettle() {
   const eligibleLogs = logsSnap.docs
     .map((docSnap) => ({ docSnap, data: docSnap.data() || {} }))
     .filter(({ data }) => {
-      const statusLower = String(data.status || "").toLowerCase();
       if (!data.messageId) return false;
       if (data.deletedFromChannel === true) return false;
-      if (
-        statusLower === "completed" ||
-        statusLower === "ended" ||
-        statusLower === "paused" ||
-        statusLower === "deleted" ||
-        statusLower === "deleted_by_publisher"
-      ) {
-        return false;
-      }
       return true;
     })
     .sort((a, b) => {
