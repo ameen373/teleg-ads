@@ -3,25 +3,6 @@ import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "/js/lan
 let alertTimer = null;
 let toastTimer = null;
 
-const TG_ADS_ESSENTIAL_FAQ = [
-  {
-    q: "كيف يتم شحن الرصيد في TG Ads؟",
-    a: "يتم الإيداع عبر شبكة USDT-BEP20 بحد أدنى $10.00 مع إدخال رقم المعاملة (TXID) للمراجعة والتأكيد."
-  },
-  {
-    q: "ما شروط السحب والرسوم المطبقة؟",
-    a: "يتم السحب عبر شبكة USDT-TRC20 بحد أدنى $30.00 ورسوم شبكة/معالجة قدرها $3.00 لكل طلب سحب."
-  },
-  {
-    q: "كيف يتم ربط القناة والموافقة عليها؟",
-    a: "أضف البوت الرسمي كمشرف في قناتك العامة، وتتم الموافقة تلقائياً للقنوات التي يتجاوز عدد مشتركيها 1,000 مشترك."
-  },
-  {
-    q: "كيف تُحتسب الأرباح ومكافآت الميزانية؟",
-    a: "تُضاف الأرباح ومكافآت استهلاك الميزانية وفق السجلات المعتمدة في المحفظة، وتخضع الأرباح لفترة حجز/تأكيد قبل قابليتها للسحب."
-  }
-];
-
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -37,15 +18,6 @@ function safeT(key) {
   } catch {
     return key;
   }
-}
-
-function toSafeNumber(value, fallback = 0) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : fallback;
-}
-
-function roundMoney(value) {
-  return Number(toSafeNumber(value, 0).toFixed(2));
 }
 
 function isAdminTarget(targetOrSection) {
@@ -80,9 +52,9 @@ function formatNotificationItemHtml(item) {
 
 function setCountBadgeElement(el, count) {
   if (!el) return;
-  const num = toSafeNumber(count, 0);
+  const num = Number(count) || 0;
   if (num > 0) {
-    el.textContent = num > 999 ? "999+" : String(Math.floor(num));
+    el.textContent = num > 999 ? "999+" : String(num);
     el.classList.remove("hidden");
   } else {
     el.classList.add("hidden");
@@ -90,7 +62,8 @@ function setCountBadgeElement(el, count) {
 }
 
 export function formatUsd(amount) {
-  return `$${roundMoney(amount).toFixed(2)}`;
+  const num = Number(amount);
+  return `$${(Number.isFinite(num) ? num : 0).toFixed(2)}`;
 }
 
 export function formatDate(isoString) {
@@ -216,11 +189,12 @@ export function setBudgetRewardClaimButtonState(campaignId, options = {}) {
 export function showBudgetRewardClaimedAlert(claimedAmountUsd, newBalanceUsd = null, campaignTitle = "") {
   const amountText = formatUsd(claimedAmountUsd);
   const titlePart = campaignTitle ? ` لحملة "${String(campaignTitle).trim()}"` : "";
-  const hasBalance =
-    newBalanceUsd !== null && newBalanceUsd !== undefined && Number.isFinite(Number(newBalanceUsd));
-  const balancePart = hasBalance ? ` • رصيدك الحالي: ${formatUsd(newBalanceUsd)}` : "";
+  const balancePart =
+    newBalanceUsd !== null && newBalanceUsd !== undefined && Number.isFinite(Number(newBalanceUsd))
+      ? ` • رصيدك الحالي: ${formatUsd(newBalanceUsd)}`
+      : "";
 
-  const message = `تمت إضافة مكافأة استهلاك الميزانية (${amountText})${titlePart} إلى رصيدك في TG Ads${balancePart}.`;
+  const message = `تمت إضافة مكافأة استهلاك الميزانية (${amountText})${titlePart} إلى رصيدك بنجاح${balancePart}.`;
   showAlert(message, "success");
   showToast(`🎁 تمت إضافة ${amountText} إلى رصيدك`);
 }
@@ -245,19 +219,19 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
 
   const normalized = rewards.map((item) => {
     const status = String(item?.status || "pending").toLowerCase();
-    const rewardAmountUsd = roundMoney(item?.rewardAmountUsd ?? item?.amountUsd ?? 0);
-    const rewardPercentage = toSafeNumber(item?.rewardPercentage ?? 0, 0);
-    const budgetUsd = roundMoney(item?.budgetUsd ?? item?.budget ?? 0);
-    const spentUsd = roundMoney(item?.spentUsd ?? item?.spentBudget ?? 0);
+    const rewardAmountUsd = Number(item?.rewardAmountUsd ?? item?.amountUsd ?? 0);
+    const rewardPercentage = Number(item?.rewardPercentage ?? 0);
+    const budgetUsd = Number(item?.budgetUsd ?? item?.budget ?? 0);
+    const spentUsd = Number(item?.spentUsd ?? item?.spentBudget ?? 0);
 
     if (status === "claimed") {
-      claimedAmountUsd = roundMoney(claimedAmountUsd + rewardAmountUsd);
+      claimedAmountUsd = Number((claimedAmountUsd + rewardAmountUsd).toFixed(2));
       claimedCount += 1;
     } else if (status === "claimable") {
-      claimableAmountUsd = roundMoney(claimableAmountUsd + rewardAmountUsd);
+      claimableAmountUsd = Number((claimableAmountUsd + rewardAmountUsd).toFixed(2));
       claimableCount += 1;
     } else {
-      pendingAmountUsd = roundMoney(pendingAmountUsd + rewardAmountUsd);
+      pendingAmountUsd = Number((pendingAmountUsd + rewardAmountUsd).toFixed(2));
       pendingCount += 1;
     }
 
@@ -274,24 +248,12 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
   });
 
   if (payload?.summary && typeof payload.summary === "object") {
-    if (payload.summary.pendingAmountUsd !== undefined) {
-      pendingAmountUsd = roundMoney(payload.summary.pendingAmountUsd);
-    }
-    if (payload.summary.claimableAmountUsd !== undefined) {
-      claimableAmountUsd = roundMoney(payload.summary.claimableAmountUsd);
-    }
-    if (payload.summary.claimedAmountUsd !== undefined) {
-      claimedAmountUsd = roundMoney(payload.summary.claimedAmountUsd);
-    }
-    if (payload.summary.pendingCount !== undefined) {
-      pendingCount = toSafeNumber(payload.summary.pendingCount, pendingCount);
-    }
-    if (payload.summary.claimableCount !== undefined) {
-      claimableCount = toSafeNumber(payload.summary.claimableCount, claimableCount);
-    }
-    if (payload.summary.claimedCount !== undefined) {
-      claimedCount = toSafeNumber(payload.summary.claimedCount, claimedCount);
-    }
+    pendingAmountUsd = Number(payload.summary.pendingAmountUsd ?? pendingAmountUsd);
+    claimableAmountUsd = Number(payload.summary.claimableAmountUsd ?? claimableAmountUsd);
+    claimedAmountUsd = Number(payload.summary.claimedAmountUsd ?? claimedAmountUsd);
+    pendingCount = Number(payload.summary.pendingCount ?? pendingCount);
+    claimableCount = Number(payload.summary.claimableCount ?? claimableCount);
+    claimedCount = Number(payload.summary.claimedCount ?? claimedCount);
   }
 
   const pendingSummaryEl = document.getElementById("budgetRewardsPendingAmount");
@@ -578,40 +540,12 @@ export function openLanguageModal(onLanguageChanged) {
 }
 
 export function openFaqModal() {
-  const container = document.createElement("div");
-  container.className = "cards-stack";
-  container.style.gap = "10px";
-
-  if (!TG_ADS_ESSENTIAL_FAQ.length) {
-    const emptyBox = document.createElement("div");
-    emptyBox.style.padding = "24px 12px";
-    emptyBox.style.textAlign = "center";
-    emptyBox.style.color = "var(--text-muted)";
-    emptyBox.textContent = safeT("modal_faq_empty");
-    container.appendChild(emptyBox);
-  } else {
-    TG_ADS_ESSENTIAL_FAQ.forEach((item) => {
-      const card = document.createElement("div");
-      card.className = "item-card";
-
-      const questionEl = document.createElement("strong");
-      questionEl.textContent = item.q;
-
-      const answerEl = document.createElement("p");
-      answerEl.className = "hint-text";
-      answerEl.style.marginTop = "6px";
-      answerEl.style.marginBottom = "0";
-      answerEl.textContent = item.a;
-
-      card.append(questionEl, answerEl);
-      container.appendChild(card);
-    });
-  }
-
-  const titleKey = safeT("modal_faq_title");
-  const modalTitle =
-    titleKey && titleKey !== "modal_faq_title" ? titleKey : "الأسئلة الشائعة - TG Ads";
-  openModal(modalTitle, container);
+  const emptyBox = document.createElement("div");
+  emptyBox.style.padding = "28px 12px";
+  emptyBox.style.textAlign = "center";
+  emptyBox.style.color = "var(--text-muted)";
+  emptyBox.textContent = safeT("modal_faq_empty");
+  openModal(safeT("modal_faq_title"), emptyBox);
 }
 
 function normalizeSupportTicketsList(payload) {
@@ -646,7 +580,7 @@ function renderSupportTicketsHtml(tickets) {
           ${
             replyText
               ? `<div class="mt-8" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
-                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">رد إدارة TG Ads:</strong>
+                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">رد الإدارة:</strong>
                   <p class="hint-text mt-8" style="margin-bottom:0;white-space:pre-wrap;">${escapeHtml(replyText)}</p>
                 </div>`
               : `<p class="hint-text mt-8" style="margin-bottom:0;">بانتظار رد الإدارة...</p>`
@@ -689,8 +623,6 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
   ticketsBox.style.overflowY = "auto";
   ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">جاري تحميل رسائل الدعم...</p></div>`;
 
-  let isSubmitting = false;
-
   async function refreshTicketsHistory() {
     if (!apiService || typeof apiService.getSupportTickets !== "function") {
       ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">لا توجد رسائل دعم سابقة.</p></div>`;
@@ -709,10 +641,8 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
   }
 
   sendBtn.addEventListener("click", async () => {
-    if (isSubmitting) return;
     const msg = textarea.value.trim();
     if (!msg) return;
-    isSubmitting = true;
     sendBtn.disabled = true;
     try {
       if (apiService && typeof apiService.sendSupportTicket === "function") {
@@ -724,7 +654,6 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
     } catch (err) {
       showToast(err?.message || safeT("support_sent"));
     } finally {
-      isSubmitting = false;
       sendBtn.disabled = false;
     }
   });
