@@ -245,6 +245,28 @@ export const ar = {
   btnOpenWithdraw: "سحب الأرباح",
   btnShowDepositsHistory: "📥 سجلات الإيداعات",
   btnShowWithdrawalsHistory: "📤 سجلات السحوبات",
+  tx_budget_reward: "مكافأة استهلاك الميزانية",
+
+  // مكافأة استهلاك الميزانية
+  budgetRewardsTitle: "🎁 مكافآت استهلاك الميزانية",
+  budgetRewardsSubtitle: "استرد مكافأة إضافية تُضاف إلى رصيدك بعد اكتمال استهلاك ميزانية حملاتك الإعلانية.",
+  budgetRewardTiersHint: "🎁 مكافأة استهلاك الميزانية: 5% للميزانيات أقل من $100 • 10% من $100 إلى $999 • 20% للميزانيات $1000 فأكثر (تُضاف لرصيدك عند اكتمال استهلاك الميزانية).",
+  budgetRewardTier1: "ميزانية أقل من $100 → مكافأة 5%",
+  budgetRewardTier2: "ميزانية من $100 إلى $999 → مكافأة 10%",
+  budgetRewardTier3: "ميزانية $1000 فأكثر → مكافأة 20%",
+  budgetRewardsPendingLabel: "مكافآت معلقة",
+  budgetRewardsClaimableLabel: "متاحة للمطالبة",
+  budgetRewardsClaimedLabel: "مضافة سابقاً",
+  rewardStatusPending: "معلقة",
+  rewardStatusClaimable: "جاهزة للمطالبة",
+  rewardStatusClaimed: "مضافة سابقاً",
+  btnClaimBudgetReward: "إضافة المكافأة إلى الرصيد",
+  btnClaimingBudgetReward: "جاري الإضافة...",
+  btnBudgetRewardClaimed: "✓ تمت الإضافة",
+  budgetRewardClaimedSuccess: "تمت إضافة مكافأة استهلاك الميزانية إلى رصيدك بنجاح.",
+  budgetRewardClaimError: "تعذر إضافة مكافأة استهلاك الميزانية حالياً.",
+  budgetRewardAlreadyClaimed: "تمت إضافة مكافأة هذه الحملة إلى رصيدك مسبقاً.",
+  budgetRewardNotCompleted: "لم يكتمل استهلاك ميزانية هذه الحملة بالكامل بعد.",
 
   // الإيداع (USDT - BEP20)
   depositTitle: "شحن الرصيد عبر USDT - BEP20",
