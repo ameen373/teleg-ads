@@ -1,411 +1,271 @@
-import { initI18n, applyTranslations, t, getLang } from "/js/language/i18n.js";
+import {
+  initLanguage,
+  setLanguage,
+  getCurrentLanguage,
+  t
+} from "/js/language/i18n.js";
 import {
   showToast,
   showAlert,
-  initNavigation,
-  activateSection,
-  setNavBadge,
-  renderNotificationsModal,
+  formatUsd,
+  formatDate,
+  copyToClipboard,
+  openModal,
+  closeModal,
   openLanguageModal,
   openFaqModal,
   openSupportModal,
-  copyToClipboard
+  renderNotificationsModal,
+  setNavBadge,
+  activateSection,
+  initNavigation
 } from "/js/modules/ui.js";
 import { ApiService } from "/js/modules/api.js";
-import { initChannelsModule, populateChannelSelects } from "/js/modules/channels.js";
-import { initCampaignsModule, populateCampaignTargetSelects } from "/js/modules/campaigns.js";
+import {
+  initChannelsModule,
+  populateChannelSelects,
+  syncLiveChannelStats
+} from "/js/modules/channels.js";
+import {
+  initCampaignsModule,
+  populateCampaignTargetSelects,
+  syncLiveCampaignStats
+} from "/js/modules/campaigns.js";
 import {
   initWalletModule,
-  initWalletAndReferralModule,
-  setInvitePayloadCache,
+  refreshWallet,
+  triggerReferralShare,
   buildUnifiedReferralLink,
-  triggerReferralShare
+  setInvitePayloadCache,
+  syncLiveWalletStats
 } from "/js/modules/wallet.js";
-import { initAdminModule } from "/js/modules/admin.js";
+import {
+  initAdminModule,
+  refreshAdminDashboard,
+  setCurrentAdminContext
+} from "/js/modules/admin.js";
 
-const tg = window.Telegram?.WebApp;
-if (tg) {
-  tg.ready();
-  tg.expand();
-}
+const OWNER_TELEGRAM_ID = "8510035364";
+const FALLBACK_BOT_USERNAME = "adTelega_bot";
 
-const DEFAULT_BOT_USERNAME = "adTelega_bot";
-const DEFAULT_OFFICIAL_CHANNEL = "https://t.me/ttelega_ads";
-const LIVE_SYNC_INTERVAL_MS = 15 * 1000;
-const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
-
-let botUsername = DEFAULT_BOT_USERNAME;
-let officialChannelUrl = DEFAULT_OFFICIAL_CHANNEL;
-let currentUser = null;
 let currentUserId = null;
-let api = null;
-let channelsCtrl = null;
-let campaignsCtrl = null;
-let walletCtrl = null;
-let adminCtrl = null;
-let liveSyncIntervalId = null;
-let liveSyncVisibilityBound = false;
-let isAppSyncing = false;
+let currentUserData = null;
+let currentBotUsername = FALLBACK_BOT_USERNAME;
+let currentRules = {
+  minDepositUsd: 10,
+  minWithdrawalUsd: 30,
+  withdrawalFeeUsd: 3,
+  depositAddress: ""
+};
+let apiService = null;
+let walletController = null;
+let channelsController = null;
+let campaignsController = null;
+let adminController = null;
+let isAppBootstrapping = false;
+let notificationsSyncInFlight = null;
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function safeT(key, fallback = "") {
+function getTelegramWebApp() {
   try {
-    const val = typeof t === "function" ? t(key) : "";
-    return val && val !== key ? val : fallback || key;
+    return window.Telegram?.WebApp || null;
   } catch {
-    return fallback || key;
+    return null;
   }
 }
 
-function getCleanBotUsername() {
-  return String(botUsername || DEFAULT_BOT_USERNAME).replace(/^@/, "").trim() || DEFAULT_BOT_USERNAME;
-}
-
-function getOfficialChannelLink() {
-  const raw = String(officialChannelUrl || DEFAULT_OFFICIAL_CHANNEL).trim();
-  if (!raw) return DEFAULT_OFFICIAL_CHANNEL;
-  if (/^https?:\/\//i.test(raw)) return raw;
-  return `https://t.me/${raw.replace(/^@/, "")}`;
-}
-
-function getTelegramUserData() {
+function getTelegramUser() {
+  const tg = getTelegramWebApp();
   const tgUser = tg?.initDataUnsafe?.user;
   if (tgUser && tgUser.id) {
-    return {
-      id: String(tgUser.id),
-      first_name: tgUser.first_name || "",
-      last_name: tgUser.last_name || "",
-      username: tgUser.username || "",
-      language_code: tgUser.language_code || "ar",
-      photo_url: tgUser.photo_url || ""
-    };
+    return tgUser;
   }
-
-  const params = new URLSearchParams(window.location.search);
-  const paramUserId = params.get("userId") || params.get("tgId");
-  if (paramUserId) {
-    return {
-      id: String(paramUserId),
-      first_name: params.get("firstName") || "TG Ads User",
-      last_name: "",
-      username: params.get("username") || "",
-      language_code: params.get("lang") || "ar",
-      photo_url: ""
-    };
-  }
-
-  try {
-    const savedId = localStorage.getItem("tg_ads_uid") || localStorage.getItem("telega_ads_uid");
-    if (savedId) {
-      return {
-        id: String(savedId),
-        first_name: "TG Ads User",
-        last_name: "",
-        username: "",
-        language_code: "ar",
-        photo_url: ""
-      };
-    }
-  } catch {
-    // تجاهل أخطاء الوصول إلى التخزين المحلي
-  }
-
   return null;
 }
 
-function getStartParam() {
-  const tgStart = tg?.initDataUnsafe?.start_param;
-  if (tgStart) return String(tgStart);
-  const params = new URLSearchParams(window.location.search);
-  return params.get("startapp") || params.get("start") || "";
+function getInitData() {
+  const tg = getTelegramWebApp();
+  return tg?.initData || "";
 }
 
-function applyAdminVisibility(isAdmin, resolvedAdminId = null, adminKey = "") {
-  const adminNavBtn = document.getElementById("nav-admin-btn");
-  const adminSection = document.getElementById("section-admin");
+function getStartParam() {
+  const tg = getTelegramWebApp();
+  const fromTg = tg?.initDataUnsafe?.start_param;
+  if (fromTg) return String(fromTg).trim();
 
-  if (!isAdmin) {
-    if (adminNavBtn) {
-      adminNavBtn.classList.add("hidden-admin");
-      adminNavBtn.classList.remove("active");
-      adminNavBtn.setAttribute("aria-hidden", "true");
-      adminNavBtn.style.display = "none";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return (
+      params.get("tgWebAppStartParam") ||
+      params.get("startapp") ||
+      params.get("start") ||
+      ""
+    ).trim();
+  } catch {
+    return "";
+  }
+}
+
+function resolveUserId() {
+  if (currentUserId) return String(currentUserId);
+  const tgUser = getTelegramUser();
+  if (tgUser?.id) return String(tgUser.id);
+  try {
+    const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
+    if (uidInput) return uidInput;
+    const saved = localStorage.getItem("telega_ads_uid")?.trim();
+    if (saved) return saved;
+  } catch {
+    // تجاهل أخطاء الوصول إلى DOM أو localStorage
+  }
+  return "";
+}
+
+function saveUserId(uid) {
+  if (!uid) return;
+  currentUserId = String(uid).trim();
+  try {
+    localStorage.setItem("telega_ads_uid", currentUserId);
+    const uidInput = document.getElementById("activeUserIdInput");
+    if (uidInput) {
+      uidInput.value = currentUserId;
     }
+  } catch {
+    // تجاهل أخطاء التخزين
+  }
+}
+
+function syncAdminAccess(userId, adminKey = "") {
+  const uid = String(userId || resolveUserId() || "").trim();
+  const adminSection = document.getElementById("section-admin");
+  const adminNavBtn = document.getElementById("nav-admin-btn");
+  const isOwnerCandidate = uid === OWNER_TELEGRAM_ID;
+
+  if (adminKey) {
+    setCurrentAdminContext(uid, adminKey);
+  } else if (uid) {
+    setCurrentAdminContext(uid);
+  }
+
+  if (!isOwnerCandidate) {
     if (adminSection) {
       adminSection.classList.add("hidden-admin");
-      adminSection.classList.remove("owner-unlocked", "active-view", "active");
+      adminSection.classList.remove("owner-unlocked", "active");
     }
-    if (typeof adminCtrl?.setAdminContext === "function") {
-      void adminCtrl.setAdminContext(null, { adminKey: "" });
+    if (adminNavBtn) {
+      adminNavBtn.classList.add("hidden", "hidden-admin");
+      adminNavBtn.disabled = true;
     }
-    return;
+    return false;
   }
 
   if (adminNavBtn) {
-    adminNavBtn.classList.remove("hidden-admin");
-    adminNavBtn.removeAttribute("aria-hidden");
-    adminNavBtn.style.display = "";
+    adminNavBtn.classList.remove("hidden", "hidden-admin");
+    adminNavBtn.disabled = false;
   }
-  if (adminSection) {
-    adminSection.classList.remove("hidden-admin");
-    adminSection.classList.add("owner-unlocked");
-  }
-  if (typeof adminCtrl?.setAdminContext === "function") {
-    void adminCtrl.setAdminContext(resolvedAdminId || currentUserId, { adminKey });
-  }
+  return true;
 }
 
-function formatCompactCount(num) {
-  const value = Number(num) || 0;
-  return value.toLocaleString("en-US");
-}
+function renderAccountProfile(user = {}, stats = {}) {
+  const tgUser = getTelegramUser();
+  const displayName =
+    user?.name ||
+    [tgUser?.first_name, tgUser?.last_name].filter(Boolean).join(" ").trim() ||
+    tgUser?.username ||
+    "مستخدم TG Ads";
+  const username = user?.username || tgUser?.username || "";
+  const uid = String(user?.id || user?.telegramId || resolveUserId() || "");
 
-function renderProfileAndStats(user, stats = {}) {
-  if (!user) return;
+  const nameEl = document.getElementById("account-name");
+  const userEl = document.getElementById("account-username");
+  const idEl = document.getElementById("account-id");
+  const avatarEl = document.getElementById("account-avatar");
 
-  const fullName =
-    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
-    user.name ||
-    user.username ||
-    `User #${user.id}`;
-  const usernameHandle = user.username ? `@${String(user.username).replace(/^@/, "")}` : `ID: ${user.id}`;
-  const initials = Array.from(fullName.trim())[0]?.toUpperCase() || "T";
-
-  const nameEl = document.getElementById("profile-name");
-  const handleEl = document.getElementById("profile-username");
-  const idEl = document.getElementById("profile-id");
-  const avatarEl = document.getElementById("profile-avatar");
-
-  if (nameEl) nameEl.textContent = fullName;
-  if (handleEl) handleEl.textContent = usernameHandle;
-  if (idEl) idEl.textContent = `ID: ${user.id}`;
-
+  if (nameEl) nameEl.textContent = displayName;
+  if (userEl) userEl.textContent = username ? `@${String(username).replace(/^@/, "")}` : "TG Ads";
+  if (idEl) idEl.textContent = uid ? `ID: ${uid}` : "";
   if (avatarEl) {
-    const rawPhoto = String(user.photoUrl || user.photo_url || "").trim();
-    const safePhoto = /^(https?:\/\/|data:image\/)/i.test(rawPhoto) ? rawPhoto : "";
-    if (safePhoto) {
-      avatarEl.innerHTML = `<img src="${escapeHtml(safePhoto)}" alt="${escapeHtml(fullName)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" />`;
-    } else {
-      avatarEl.textContent = initials;
-    }
+    const firstChar = Array.from(String(displayName).replace(/^@/, ""))[0] || "T";
+    avatarEl.textContent = firstChar.toUpperCase();
   }
 
-  const advBal = Number(user.advertiserBalance ?? user.balanceUsd ?? 0);
-  const pubBal = Number(user.publisherBalance ?? user.availableEarningsUsd ?? 0);
-  const pendingEarn = Number(user.pendingEarningsUsd ?? 0);
-  const totalEarned = Number(user.totalEarnedUsd ?? 0);
-  const totalSpent = Number(user.totalSpentUsd ?? 0);
-  const refEarnings = Number(user.referralEarningsUsd ?? user.totalReferralEarnings ?? 0);
-
-  const advBalEl = document.getElementById("advertiser-balance");
-  const pubBalEl = document.getElementById("publisher-balance");
-  if (advBalEl) advBalEl.textContent = `$${advBal.toFixed(2)}`;
-  if (pubBalEl) pubBalEl.textContent = `$${pubBal.toFixed(2)}`;
-
-  const statAdvEl = document.getElementById("stat-advertiser-balance");
-  const statPubEl = document.getElementById("stat-publisher-balance");
-  const statPendingEl = document.getElementById("stat-pending-earnings");
-  const statEarnedEl = document.getElementById("stat-total-earned");
-  const statSpentEl = document.getElementById("stat-total-spent");
-  const statRefEl = document.getElementById("stat-referral-earnings");
-  const statChannelsEl = document.getElementById("stat-channels-count");
-  const statCampaignsEl = document.getElementById("stat-campaigns-count");
-
-  if (statAdvEl) statAdvEl.textContent = `$${advBal.toFixed(2)}`;
-  if (statPubEl) statPubEl.textContent = `$${pubBal.toFixed(2)}`;
-  if (statPendingEl) statPendingEl.textContent = `$${pendingEarn.toFixed(2)}`;
-  if (statEarnedEl) statEarnedEl.textContent = `$${totalEarned.toFixed(2)}`;
-  if (statSpentEl) statSpentEl.textContent = `$${totalSpent.toFixed(2)}`;
-  if (statRefEl) statRefEl.textContent = `$${refEarnings.toFixed(2)}`;
-
-  const channelsCount = Number(stats.channelsCount ?? stats.approvedChannelsCount ?? 0);
-  const campaignsCount = Number(stats.campaignsCount ?? stats.activeCampaignsCount ?? 0);
-  if (statChannelsEl) statChannelsEl.textContent = formatCompactCount(channelsCount);
-  if (statCampaignsEl) statCampaignsEl.textContent = formatCompactCount(campaignsCount);
-
-  setNavBadge("channels", channelsCount);
-  setNavBadge("campaigns", campaignsCount);
-}
-
-function renderReferralUI(referralData = {}) {
-  if (referralData && typeof referralData === "object") {
-    setInvitePayloadCache(referralData);
+  const refLink = buildUnifiedReferralLink(uid, () => currentBotUsername);
+  const refInput = document.getElementById("referralLinkInput");
+  if (refInput) {
+    refInput.value = refLink;
   }
 
-  const uid = currentUserId || referralData.userId || "guest";
-  const refLink =
-    referralData.referralLink || buildUnifiedReferralLink(uid, () => getCleanBotUsername());
-
-  const linkInput = document.getElementById("referral-link-input");
-  const linkDisplay = document.getElementById("referral-link-display");
-  if (linkInput) linkInput.value = refLink;
-  if (linkDisplay) linkDisplay.textContent = refLink;
-
-  const countEl = document.getElementById("referral-count");
-  const earnedEl = document.getElementById("referral-earnings");
-  const listEl = document.getElementById("referrals-list");
-
-  const invitedCount = Number(
-    referralData.referralsCount ??
-      referralData.invitedCount ??
-      (Array.isArray(referralData.referrals) ? referralData.referrals.length : 0)
-  );
-  const totalCommission = Number(
-    referralData.referralEarningsUsd ?? referralData.totalCommissionUsd ?? 0
-  );
-
-  if (countEl) countEl.textContent = formatCompactCount(invitedCount);
-  if (earnedEl) earnedEl.textContent = `$${totalCommission.toFixed(2)}`;
-
-  if (listEl) {
-    const referrals = Array.isArray(referralData.referrals) ? referralData.referrals : [];
-    if (!referrals.length) {
-      listEl.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
-        safeT("noReferralsYet", "لا توجد إحالات مسجلة بعد في TG Ads.")
-      )}</p></div>`;
-    } else {
-      listEl.innerHTML = referrals
-        .map((r) => {
-          const rName = escapeHtml(r.name || r.username || `User #${r.id}`);
-          const rEarned = Number(r.commissionEarnedUsd ?? r.earnedUsd ?? 0).toFixed(2);
-          return `
-            <div class="item-card">
-              <div class="item-top">
-                <strong>${rName}</strong>
-                <span class="pill">+$${rEarned}</span>
-              </div>
-            </div>
-          `;
-        })
-        .join("");
-    }
+  const refCountEl = document.getElementById("statReferralsCount");
+  if (refCountEl) {
+    const count =
+      stats?.referralsCount ??
+      user?.referralsCount ??
+      (Array.isArray(user?.referrals) ? user.referrals.length : 0);
+    refCountEl.textContent = String(Number(count) || 0);
   }
 }
 
-async function refreshAllUserData({ force = true } = {}) {
-  if (!currentUserId || !api || isAppSyncing) return;
-  isAppSyncing = true;
+async function syncNotificationsAndBadges() {
+  const uid = resolveUserId();
+  if (!uid || !apiService || typeof apiService.getNotifications !== "function") return;
 
-  try {
-    const syncOpts = force ? FORCE_SYNC_OPTIONS : undefined;
-    const [liveStats, walletOverview, referralsData, notificationsData] = await Promise.all([
-      api.fetchLiveStats(currentUserId, syncOpts).catch(() => null),
-      api.fetchWalletOverview(currentUserId, "", syncOpts).catch(() => null),
-      api.fetchReferrals(currentUserId, typeof getLang === "function" ? getLang() : "ar").catch(() => null),
-      api.getNotifications(currentUserId).catch(() => null)
-    ]);
+  if (notificationsSyncInFlight) {
+    return notificationsSyncInFlight;
+  }
 
-    if (walletOverview?.user) {
-      currentUser = {
-        ...currentUser,
-        ...walletOverview.user,
-        ...(walletOverview.wallet || {})
-      };
-    } else if (walletOverview?.wallet) {
-      currentUser = {
-        ...currentUser,
-        ...walletOverview.wallet
-      };
-    }
-
-    if (liveStats?.user) {
-      currentUser = { ...currentUser, ...liveStats.user };
-    }
-
-    renderProfileAndStats(currentUser, liveStats || {});
-
-    if (referralsData) {
-      renderReferralUI(referralsData);
-    } else if (walletOverview?.referral) {
-      renderReferralUI(walletOverview.referral);
-    }
-
-    if (notificationsData) {
-      renderNotificationsModal(notificationsData.notifications || []);
-    }
-
-    await Promise.all([
-      typeof channelsCtrl?.syncLiveChannelStats === "function"
-        ? channelsCtrl.syncLiveChannelStats(currentUserId).catch(() => null)
-        : typeof channelsCtrl?.loadChannels === "function"
-          ? channelsCtrl.loadChannels().catch(() => null)
-          : Promise.resolve(null),
-      typeof campaignsCtrl?.syncLiveCampaignStats === "function"
-        ? campaignsCtrl.syncLiveCampaignStats().catch(() => null)
-        : typeof campaignsCtrl?.loadCampaigns === "function"
-          ? campaignsCtrl.loadCampaigns().catch(() => null)
-          : Promise.resolve(null)
-    ]);
-
+  notificationsSyncInFlight = (async () => {
     try {
-      window.dispatchEvent(
-        new CustomEvent("tgads:live-stats-updated", {
-          detail: {
-            userId: currentUserId,
-            liveStats,
-            walletOverview
-          }
-        })
-      );
+      const res = await apiService.getNotifications(uid);
+      const list = Array.isArray(res?.notifications)
+        ? res.notifications
+        : Array.isArray(res)
+          ? res
+          : [];
+      renderNotificationsModal(list);
+      const unreadCount = list.filter((n) => !n?.read).length;
+      setNavBadge("notifications", unreadCount);
     } catch {
-      // تجاهل أخطاء الحدث
+      // تجاهل أخطاء جلب الإشعارات الصامتة
+    } finally {
+      notificationsSyncInFlight = null;
     }
-  } finally {
-    isAppSyncing = false;
+  })();
+
+  return notificationsSyncInFlight;
+}
+
+async function refreshAllModules() {
+  const uid = resolveUserId();
+  if (!uid) return;
+
+  await Promise.allSettled([
+    refreshWallet(uid),
+    channelsController?.loadChannels ? channelsController.loadChannels() : Promise.resolve(),
+    campaignsController?.loadCampaigns ? campaignsController.loadCampaigns() : Promise.resolve(),
+    syncNotificationsAndBadges()
+  ]);
+
+  if (uid === OWNER_TELEGRAM_ID) {
+    await refreshAdminDashboard(uid).catch(() => {});
   }
 }
 
-function startAppLiveSyncLoop() {
-  if (!liveSyncVisibilityBound && typeof document !== "undefined") {
-    liveSyncVisibilityBound = true;
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && currentUserId) {
-        refreshAllUserData({ force: true }).catch(() => {});
-      }
-    });
-  }
-
-  if (liveSyncIntervalId) {
-    clearInterval(liveSyncIntervalId);
-    liveSyncIntervalId = null;
-  }
-
-  liveSyncIntervalId = setInterval(() => {
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
-      return;
-    }
-    if (currentUserId) {
-      refreshAllUserData({ force: true }).catch(() => {});
-    }
-  }, LIVE_SYNC_INTERVAL_MS);
-}
-
-function bindGlobalUiActions() {
+function bindTopAndAccountEvents() {
   const langBtn = document.getElementById("btn-open-language");
   if (langBtn && !langBtn.dataset.bound) {
     langBtn.dataset.bound = "true";
     langBtn.addEventListener("click", () => {
-      openLanguageModal(() => {
-        applyTranslations();
-        if (window.__TELEGA_META__) {
-          populateChannelSelects(
-            window.__TELEGA_META__.languages || [],
-            window.__TELEGA_META__.categories || []
-          );
-          populateCampaignTargetSelects(
-            window.__TELEGA_META__.languages || [],
-            window.__TELEGA_META__.categories || []
-          );
+      openLanguageModal(async (nextLang) => {
+        if (nextLang && currentUserId && apiService?.initUser) {
+          try {
+            await apiService.initUser(currentUserId, { lang: nextLang });
+          } catch {
+            // تجاهل
+          }
         }
-        renderProfileAndStats(currentUser);
+        const meta = window.__TELEGA_META__ || {};
+        populateChannelSelects(meta.languages || [], meta.categories || []);
+        populateCampaignTargetSelects(meta.languages || [], meta.categories || []);
+        renderAccountProfile(currentUserData || {});
       });
     });
   }
@@ -413,183 +273,211 @@ function bindGlobalUiActions() {
   const faqBtn = document.getElementById("btn-open-faq");
   if (faqBtn && !faqBtn.dataset.bound) {
     faqBtn.dataset.bound = "true";
-    faqBtn.addEventListener("click", openFaqModal);
+    faqBtn.addEventListener("click", () => openFaqModal());
   }
 
   const supportBtn = document.getElementById("btn-open-support");
   if (supportBtn && !supportBtn.dataset.bound) {
     supportBtn.dataset.bound = "true";
-    supportBtn.addEventListener("click", () => {
-      openSupportModal(api, tg, getCleanBotUsername());
-    });
-  }
-
-  const officialChannelBtn = document.getElementById("btn-official-channel");
-  if (officialChannelBtn && !officialChannelBtn.dataset.bound) {
-    officialChannelBtn.dataset.bound = "true";
-    officialChannelBtn.addEventListener("click", () => {
-      const targetUrl = getOfficialChannelLink();
-      if (tg && typeof tg.openTelegramLink === "function") {
-        tg.openTelegramLink(targetUrl);
-      } else {
-        window.open(targetUrl, "_blank", "noopener,noreferrer");
-      }
-    });
-  }
-
-  const copyRefBtn = document.getElementById("btn-copy-referral");
-  if (copyRefBtn && !copyRefBtn.dataset.bound) {
-    copyRefBtn.dataset.bound = "true";
-    copyRefBtn.addEventListener("click", async () => {
-      const linkVal =
-        document.getElementById("referral-link-input")?.value ||
-        buildUnifiedReferralLink(currentUserId, () => getCleanBotUsername());
-      const ok = await copyToClipboard(linkVal);
-      showToast(ok ? safeT("copied", "تم النسخ") : "تعذر النسخ");
-    });
-  }
-
-  const shareRefBtn = document.getElementById("btn-share-referral");
-  if (shareRefBtn && !shareRefBtn.dataset.bound) {
-    shareRefBtn.dataset.bound = "true";
-    shareRefBtn.addEventListener("click", async () => {
-      await triggerReferralShare(currentUserId, () => getCleanBotUsername());
-    });
+    supportBtn.addEventListener("click", () =>
+      openSupportModal(apiService, getTelegramWebApp(), currentBotUsername)
+    );
   }
 
   const notifBtn = document.getElementById("btn-open-notifications");
-  const notifDrawer = document.getElementById("notifications-drawer");
-  const closeNotifBtn = document.getElementById("btn-close-notifications");
   if (notifBtn && !notifBtn.dataset.bound) {
     notifBtn.dataset.bound = "true";
     notifBtn.addEventListener("click", async () => {
-      if (notifDrawer) {
-        notifDrawer.classList.toggle("hidden");
+      await syncNotificationsAndBadges();
+      const drawer = document.getElementById("notifications-drawer");
+      if (drawer) {
+        drawer.classList.toggle("hidden");
       }
-      if (currentUserId && api) {
-        const data = await api.getNotifications(currentUserId).catch(() => null);
-        if (data) {
-          renderNotificationsModal(data.notifications || []);
-          await api.markNotificationsRead(currentUserId).catch(() => {});
-        }
+      if (apiService?.markNotificationsRead) {
+        await apiService.markNotificationsRead().catch(() => {});
+        setNavBadge("notifications", 0);
       }
     });
   }
-  if (closeNotifBtn && !closeNotifBtn.dataset.bound) {
-    closeNotifBtn.dataset.bound = "true";
-    closeNotifBtn.addEventListener("click", () => {
-      notifDrawer?.classList.add("hidden");
+
+  const closeNotifDrawerBtn = document.getElementById("btn-close-notifications-drawer");
+  if (closeNotifDrawerBtn && !closeNotifDrawerBtn.dataset.bound) {
+    closeNotifDrawerBtn.dataset.bound = "true";
+    closeNotifDrawerBtn.addEventListener("click", () => {
+      document.getElementById("notifications-drawer")?.classList.add("hidden");
     });
   }
+
+  const copyRefBtn = document.getElementById("copyReferralLinkBtn");
+  if (copyRefBtn && !copyRefBtn.dataset.bound) {
+    copyRefBtn.dataset.bound = "true";
+    copyRefBtn.addEventListener("click", async () => {
+      const uid = resolveUserId();
+      const link =
+        document.getElementById("referralLinkInput")?.value ||
+        buildUnifiedReferralLink(uid, () => currentBotUsername);
+      const ok = await copyToClipboard(link);
+      showToast(ok ? "تم نسخ رابط الإحالة الخاص بـ TG Ads" : "تعذر نسخ الرابط");
+    });
+  }
+
+  const shareRefBtn = document.getElementById("shareReferralLinkBtn");
+  if (shareRefBtn && !shareRefBtn.dataset.bound) {
+    shareRefBtn.dataset.bound = "true";
+    shareRefBtn.addEventListener("click", async () => {
+      const uid = resolveUserId();
+      await triggerReferralShare(uid, () => currentBotUsername);
+    });
+  }
+
+  window.addEventListener("tgads:live-stats-updated", (event) => {
+    const detail = event?.detail;
+    if (detail && typeof detail === "object") {
+      renderAccountProfile(detail.user || currentUserData || {}, detail);
+    }
+  });
 }
 
-async function bootstrapApp() {
+async function bootstrapTgAdsApp() {
+  if (isAppBootstrapping) return;
+  isAppBootstrapping = true;
+
   try {
-    initI18n();
-    applyTranslations();
-  } catch {
-    // المتابعة حتى لو تعذرت التهيئة الأولية للترجمة
-  }
-
-  const tgUser = getTelegramUserData();
-  const startParam = getStartParam();
-  const initData = tg?.initData || "";
-
-  api = new ApiService(initData, {
-    userId: tgUser?.id || ""
-  });
-
-  let meta = null;
-  try {
-    meta = await api.getMeta();
-    window.__TELEGA_META__ = meta;
-    if (meta?.botUsername) {
-      botUsername = String(meta.botUsername).replace(/^@/, "").trim() || DEFAULT_BOT_USERNAME;
+    const tg = getTelegramWebApp();
+    if (tg) {
+      try {
+        tg.ready();
+        tg.expand();
+      } catch {
+        // تجاهل في حال عدم توفر بعض دوال WebApp
+      }
     }
-    if (meta?.officialChannel) {
-      officialChannelUrl = String(meta.officialChannel).trim() || DEFAULT_OFFICIAL_CHANNEL;
+
+    initLanguage();
+
+    const initialUid = resolveUserId();
+    const initialAdminKey = "";
+    apiService = new ApiService(getInitData(), {
+      userId: initialUid,
+      adminKey: initialAdminKey
+    });
+
+    syncAdminAccess(initialUid, initialAdminKey);
+
+    let meta = null;
+    try {
+      meta = await apiService.getMeta();
+      if (meta && typeof meta === "object") {
+        window.__TELEGA_META__ = meta;
+        if (meta.botUsername) {
+          currentBotUsername = String(meta.botUsername).replace(/^@/, "") || FALLBACK_BOT_USERNAME;
+        }
+        if (meta.rules && typeof meta.rules === "object") {
+          currentRules = { ...currentRules, ...meta.rules };
+        }
+      }
+    } catch {
+      meta = window.__TELEGA_META__ || null;
     }
+
     populateChannelSelects(meta?.languages || [], meta?.categories || []);
     populateCampaignTargetSelects(meta?.languages || [], meta?.categories || []);
-  } catch {
-    // استخدام القيم الافتراضية لمنصة TG Ads عند تعذر جلب meta
-  }
 
-  initNavigation((targetSectionId) => {
-    const cleanName = String(targetSectionId || "").replace(/^section-/, "");
-    activateSection(cleanName);
-    if (currentUserId) {
-      refreshAllUserData({ force: true }).catch(() => {});
+    const tgUser = getTelegramUser();
+    const startParam = getStartParam();
+    const referredBy = startParam.startsWith("ref_") ? startParam.replace(/^ref_/i, "") : "";
+    const activeLang = getCurrentLanguage();
+
+    let initResponse = null;
+    if (tgUser?.id) {
+      saveUserId(tgUser.id);
+      apiService.setUserId(tgUser.id);
+      initResponse = await apiService.initUser(tgUser, {
+        referredBy,
+        lang: activeLang
+      }).catch(() => null);
+    } else if (initialUid) {
+      saveUserId(initialUid);
+      apiService.setUserId(initialUid);
+      initResponse = await apiService.initUser(initialUid, {
+        referredBy,
+        lang: activeLang
+      }).catch(() => null);
     }
-  });
 
-  bindGlobalUiActions();
+    if (initResponse?.user) {
+      currentUserData = initResponse.user;
+      const resolvedId = String(initResponse.user.id || initResponse.user.telegramId || resolveUserId() || "");
+      if (resolvedId) {
+        saveUserId(resolvedId);
+        apiService.setUserId(resolvedId);
+      }
+    }
+    if (initResponse?.botUsername) {
+      currentBotUsername = String(initResponse.botUsername).replace(/^@/, "") || currentBotUsername;
+    }
+    if (initResponse?.referral) {
+      setInvitePayloadCache(initResponse.referral);
+    }
+    if (initResponse?.rules && typeof initResponse.rules === "object") {
+      currentRules = { ...currentRules, ...initResponse.rules };
+    }
 
-  if (!tgUser?.id) {
-    applyAdminVisibility(false);
-    showAlert("يرجى فتح TG Ads من داخل بوت تيليجرام لتفعيل الحساب والمحفظة.", "warning");
-    return;
-  }
+    const finalUid = resolveUserId();
+    syncAdminAccess(finalUid);
 
-  currentUserId = String(tgUser.id);
-  api.setUserId(currentUserId);
+    const moduleContext = {
+      api: apiService,
+      userId: finalUid,
+      user: currentUserData,
+      botUsername: currentBotUsername,
+      rules: currentRules
+    };
 
-  let initResponse = null;
-  try {
-    initResponse = await api.initUser(tgUser, {
-      referredBy: startParam,
-      lang: typeof getLang === "function" ? getLang() : "ar"
+    walletController = initWalletModule(moduleContext);
+    channelsController = initChannelsModule(moduleContext);
+    campaignsController = initCampaignsModule(moduleContext);
+    adminController = initAdminModule({
+      userId: finalUid,
+      adminKey: initialAdminKey
     });
-    currentUser = initResponse?.user || {
-      id: currentUserId,
-      firstName: tgUser.first_name,
-      lastName: tgUser.last_name,
-      username: tgUser.username,
-      photoUrl: tgUser.photo_url
-    };
-  } catch (err) {
-    currentUser = {
-      id: currentUserId,
-      firstName: tgUser.first_name,
-      lastName: tgUser.last_name,
-      username: tgUser.username,
-      photoUrl: tgUser.photo_url
-    };
-    showAlert(err?.message || "تعذر مزامنة بيانات المستخدم مع TG Ads", "warning");
+
+    initNavigation((targetSectionId) => {
+      const cleanSection = String(targetSectionId || "").replace(/^section-/, "");
+      if (cleanSection === "wallet" && finalUid) {
+        refreshWallet(finalUid).catch(() => {});
+      } else if (cleanSection === "channels" && finalUid) {
+        channelsController?.loadChannels?.().catch(() => {});
+      } else if (cleanSection === "campaigns" && finalUid) {
+        campaignsController?.loadCampaigns?.().catch(() => {});
+      } else if (cleanSection === "admin" && finalUid === OWNER_TELEGRAM_ID) {
+        refreshAdminDashboard(finalUid).catch(() => {});
+      }
+    });
+
+    bindTopAndAccountEvents();
+    renderAccountProfile(currentUserData || {});
+
+    if (finalUid) {
+      await refreshAllModules();
+      await Promise.allSettled([
+        syncLiveWalletStats(finalUid),
+        syncLiveChannelStats(finalUid),
+        syncLiveCampaignStats()
+      ]);
+      renderAccountProfile(currentUserData || {});
+    }
+
+    activateSection("account");
+  } finally {
+    isAppBootstrapping = false;
   }
-
-  const isAdmin = Boolean(
-    initResponse?.isAdmin ||
-      initResponse?.user?.isAdmin ||
-      (meta?.adminIds && Array.isArray(meta.adminIds) && meta.adminIds.includes(String(currentUserId)))
-  );
-
-  const moduleCtx = {
-    api,
-    userId: currentUserId,
-    user: currentUser,
-    botUsername: getCleanBotUsername(),
-    rules: meta?.rules || null,
-    isAdmin
-  };
-
-  channelsCtrl = initChannelsModule(moduleCtx);
-  campaignsCtrl = initCampaignsModule(moduleCtx);
-  walletCtrl = initWalletModule(moduleCtx);
-  adminCtrl = initAdminModule(moduleCtx);
-
-  applyAdminVisibility(isAdmin, currentUserId);
-
-  renderProfileAndStats(currentUser, initResponse?.stats || {});
-  renderReferralUI(initResponse?.referral || { userId: currentUserId });
-
-  await initWalletAndReferralModule(currentUserId, getCleanBotUsername(), startParam).catch(() => {});
-  await refreshAllUserData({ force: true }).catch(() => {});
-  startAppLiveSyncLoop();
 }
 
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", bootstrapApp);
+  document.addEventListener("DOMContentLoaded", () => {
+    bootstrapTgAdsApp().catch(() => {});
+  });
 } else {
-  void bootstrapApp();
+  bootstrapTgAdsApp().catch(() => {});
 }
