@@ -3,7 +3,10 @@ import {
   CONFIG,
   TRANSACTION_TYPES,
   TRANSACTION_STATUS,
+  BUDGET_REWARD_STATUS,
   roundMoney,
+  roundExact,
+  calculateBudgetReward,
   createEarningHoldRecord,
   createTransactionRecord
 } from "../models.js";
@@ -26,6 +29,7 @@ import {
 import {
   generateId,
   toTimeMs,
+  sortByCreatedAtDesc,
   ensureUserDoc
 } from "./walletService.js";
 
@@ -169,6 +173,223 @@ export async function saveBufferToStorage(buffer, filePath, contentType) {
     mediaType: isVideo ? "video" : "photo",
     filePath: fileInfo.file_path
   };
+}
+
+export async function initializeCampaignBudgetReward(campaignId, budgetUsdInput = null) {
+  const safeCampaignId = String(campaignId || "").trim();
+  if (!safeCampaignId) {
+    throw new Error("معرف الحملة مطلوب لتهيئة مكافأة الميزانية");
+  }
+
+  const campaignRef = collections.campaigns.doc(safeCampaignId);
+
+  return db.runTransaction(async (tx) => {
+    const campSnap = await tx.get(campaignRef);
+    if (!campSnap.exists) {
+      throw new Error("الحملة غير موجودة");
+    }
+
+    const campData = campSnap.data() || {};
+    const totalBudget = roundMoney(
+      budgetUsdInput !== null && budgetUsdInput !== undefined
+        ? budgetUsdInput
+        : campData.budgetUsd ?? campData.totalBudget ?? campData.budget ?? 0
+    );
+    const spentBudget = roundMoney(
+      campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
+    );
+    const remainingBudget = roundMoney(
+      campData.remainingBudgetUsd ??
+        campData.remainingBudget ??
+        Math.max(0, totalBudget - spentBudget)
+    );
+
+    const isExhausted = totalBudget > 0 && (remainingBudget <= 0 || spentBudget >= totalBudget);
+    const rewardCalc = calculateBudgetReward(totalBudget, spentBudget, isExhausted);
+
+    const existingStatus = campData.budgetRewardStatus;
+    let nextStatus = BUDGET_REWARD_STATUS.PENDING;
+    if (
+      existingStatus === BUDGET_REWARD_STATUS.CLAIMED ||
+      campData.budgetRewardClaimed === true
+    ) {
+      nextStatus = BUDGET_REWARD_STATUS.CLAIMED;
+    } else if (rewardCalc.budgetExhausted) {
+      nextStatus = BUDGET_REWARD_STATUS.CLAIMABLE;
+    }
+
+    const rewardFields = {
+      budgetRewardTierId: rewardCalc.tierId,
+      budgetRewardRate: roundExact(rewardCalc.rewardRate, 4),
+      budgetRewardPercentage: rewardCalc.rewardPercentage,
+      budgetRewardAmountUsd: rewardCalc.rewardAmountUsd,
+      budgetRewardStatus: nextStatus,
+      budgetRewardClaimed: nextStatus === BUDGET_REWARD_STATUS.CLAIMED,
+      budgetRewardClaimedAt:
+        nextStatus === BUDGET_REWARD_STATUS.CLAIMED
+          ? campData.budgetRewardClaimedAt || new Date().toISOString()
+          : null,
+      budgetRewardClaimId: campData.budgetRewardClaimId || null,
+      updatedAt: Date.now()
+    };
+
+    tx.update(campaignRef, rewardFields);
+
+    return {
+      campaignId: safeCampaignId,
+      advertiserId: String(campData.advertiserId || campData.advertiserTelegramId || "").trim(),
+      campaignTitle: String(campData.title || "").trim(),
+      budgetUsd: totalBudget,
+      spentUsd: spentBudget,
+      remainingBudgetUsd: remainingBudget,
+      ...rewardFields
+    };
+  });
+}
+
+export async function getAdvertiserBudgetRewards(advertiserId) {
+  const safeAdvertiserId = String(advertiserId || "").trim();
+  if (!safeAdvertiserId) {
+    return {
+      advertiserId: "",
+      summary: {
+        totalCampaignsWithRewards: 0,
+        pendingAmountUsd: 0,
+        claimableAmountUsd: 0,
+        claimedAmountUsd: 0,
+        pendingCount: 0,
+        claimableCount: 0,
+        claimedCount: 0
+      },
+      rewards: [],
+      claimsHistory: []
+    };
+  }
+
+  try {
+    const [byAdvIdSnap, byAdvTgIdSnap, claimsSnap] = await Promise.all([
+      collections.campaigns.where("advertiserId", "==", safeAdvertiserId).get(),
+      collections.campaigns.where("advertiserTelegramId", "==", safeAdvertiserId).get(),
+      collections.budgetRewardClaims
+        ? collections.budgetRewardClaims.where("userId", "==", safeAdvertiserId).get()
+        : Promise.resolve({ docs: [] })
+    ]);
+
+    const campaignDocsMap = new Map();
+    for (const docSnap of byAdvIdSnap.docs) {
+      campaignDocsMap.set(docSnap.id, docSnap);
+    }
+    for (const docSnap of byAdvTgIdSnap.docs) {
+      if (!campaignDocsMap.has(docSnap.id)) {
+        campaignDocsMap.set(docSnap.id, docSnap);
+      }
+    }
+
+    let pendingAmountUsd = 0;
+    let claimableAmountUsd = 0;
+    let claimedAmountUsd = 0;
+    let pendingCount = 0;
+    let claimableCount = 0;
+    let claimedCount = 0;
+
+    const rewardsList = [];
+
+    for (const [campId, docSnap] of campaignDocsMap.entries()) {
+      const c = docSnap.data() || {};
+      const budgetUsd = roundMoney(c.budgetUsd ?? c.totalBudget ?? c.budget ?? 0);
+      const spentUsd = roundMoney(c.spentUsd ?? c.spentBudget ?? c.spentAmount ?? 0);
+      const remainingBudgetUsd = roundMoney(
+        c.remainingBudgetUsd ?? c.remainingBudget ?? Math.max(0, budgetUsd - spentUsd)
+      );
+
+      const isExhausted =
+        budgetUsd > 0 && (remainingBudgetUsd <= 0 || spentUsd >= budgetUsd);
+      const rewardCalc = calculateBudgetReward(budgetUsd, spentUsd, isExhausted);
+
+      const rewardRate = roundExact(
+        c.budgetRewardRate ?? rewardCalc.rewardRate,
+        4
+      );
+      const rewardPercentage = Number(
+        c.budgetRewardPercentage ?? rewardCalc.rewardPercentage
+      );
+      const rewardAmountUsd = roundMoney(
+        c.budgetRewardAmountUsd ?? roundMoney(budgetUsd * rewardRate)
+      );
+
+      let status = c.budgetRewardStatus;
+      if (!Object.values(BUDGET_REWARD_STATUS).includes(status)) {
+        if (c.budgetRewardClaimed === true || c.budgetRewardClaimedAt) {
+          status = BUDGET_REWARD_STATUS.CLAIMED;
+        } else if (rewardCalc.budgetExhausted) {
+          status = BUDGET_REWARD_STATUS.CLAIMABLE;
+        } else {
+          status = BUDGET_REWARD_STATUS.PENDING;
+        }
+      }
+
+      if (status === BUDGET_REWARD_STATUS.CLAIMED) {
+        claimedAmountUsd = roundMoney(claimedAmountUsd + rewardAmountUsd);
+        claimedCount += 1;
+      } else if (status === BUDGET_REWARD_STATUS.CLAIMABLE) {
+        claimableAmountUsd = roundMoney(claimableAmountUsd + rewardAmountUsd);
+        claimableCount += 1;
+      } else {
+        pendingAmountUsd = roundMoney(pendingAmountUsd + rewardAmountUsd);
+        pendingCount += 1;
+      }
+
+      const progressPercent =
+        budgetUsd > 0
+          ? Math.min(100, roundMoney((spentUsd / budgetUsd) * 100))
+          : 0;
+
+      rewardsList.push({
+        campaignId: campId,
+        campaignTitle: String(c.title || "").trim(),
+        campaignStatus: String(c.status || "").trim(),
+        budgetUsd,
+        spentUsd,
+        remainingBudgetUsd,
+        progressPercent,
+        tierId: String(c.budgetRewardTierId || rewardCalc.tierId),
+        rewardRate,
+        rewardPercentage,
+        rewardAmountUsd,
+        status,
+        claimed: status === BUDGET_REWARD_STATUS.CLAIMED,
+        claimedAt: c.budgetRewardClaimedAt || null,
+        claimId: c.budgetRewardClaimId || null,
+        createdAt: c.createdAt || null,
+        updatedAt: c.updatedAt || null
+      });
+    }
+
+    const claimsHistory = sortByCreatedAtDesc(
+      (claimsSnap.docs || []).map((d) => ({
+        id: d.id,
+        ...(d.data() || {})
+      }))
+    );
+
+    return {
+      advertiserId: safeAdvertiserId,
+      summary: {
+        totalCampaignsWithRewards: rewardsList.length,
+        pendingAmountUsd,
+        claimableAmountUsd,
+        claimedAmountUsd,
+        pendingCount,
+        claimableCount,
+        claimedCount
+      },
+      rewards: sortByCreatedAtDesc(rewardsList),
+      claimsHistory
+    };
+  } catch (error) {
+    console.error("[getAdvertiserBudgetRewards Error]:", error);
+    throw error;
+  }
 }
 
 export async function syncCampaignPublishedStats(campaignId) {
@@ -452,6 +673,19 @@ export async function dispatchCampaign(campaignDoc) {
   );
   const t = campaign.targeting || {};
 
+  // ضمان تهيئة حقول مكافأة الميزانية المعلّقة (pending) عند إطلاق الحملة إن لم تكن مهيأة مسبقاً
+  if (
+    budgetUsd > 0 &&
+    (!campaign.budgetRewardStatus || campaign.budgetRewardAmountUsd === undefined)
+  ) {
+    await initializeCampaignBudgetReward(campaignDoc.id, budgetUsd).catch((err) => {
+      console.error(
+        `[dispatchCampaign initializeCampaignBudgetReward Error] (${campaignDoc.id}):`,
+        err?.message || err
+      );
+    });
+  }
+
   const approvedSnap = await collections.channels
     .where("status", "==", "approved")
     .get();
@@ -576,6 +810,7 @@ export async function syncViewsAndSettle() {
   const logsSnap = await collections.postLogs.get();
   let syncedLogs = 0;
   const exhaustedCampaignIds = new Set();
+  const rewardUnlockedNotifications = new Map();
 
   const eligibleLogs = logsSnap.docs
     .map((docSnap) => ({ docSnap, data: docSnap.data() || {} }))
@@ -693,6 +928,7 @@ export async function syncViewsAndSettle() {
     ).toISOString();
 
     let budgetExhausted = false;
+    let newlyUnlockedRewardInfo = null;
 
     await db.runTransaction(async (tx) => {
       const freshLog = await tx.get(logDoc.ref);
@@ -717,15 +953,89 @@ export async function syncViewsAndSettle() {
       }
 
       const campData = freshCampaign.data() || {};
+      const totalCampaignBudget = roundMoney(
+        campData.budgetUsd ?? campData.totalBudget ?? campData.budget ?? 0
+      );
+      const prevSpent = roundMoney(
+        campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
+      );
       const latestRemaining = Number(
         campData.remainingBudgetUsd ?? campData.remainingBudget ?? 0
       );
+
+      const rewardCalc = calculateBudgetReward(
+        totalCampaignBudget,
+        prevSpent,
+        latestRemaining <= 0
+      );
+      const rewardRate = roundExact(
+        campData.budgetRewardRate ?? rewardCalc.rewardRate,
+        4
+      );
+      const rewardPercentage = Number(
+        campData.budgetRewardPercentage ?? rewardCalc.rewardPercentage
+      );
+      const rewardAmountUsd = roundMoney(
+        campData.budgetRewardAmountUsd ?? roundMoney(totalCampaignBudget * rewardRate)
+      );
+      const currentRewardStatus = Object.values(BUDGET_REWARD_STATUS).includes(
+        campData.budgetRewardStatus
+      )
+        ? campData.budgetRewardStatus
+        : campData.budgetRewardClaimed === true
+          ? BUDGET_REWARD_STATUS.CLAIMED
+          : BUDGET_REWARD_STATUS.PENDING;
+
+      const advertiserId = String(
+        campData.advertiserId || campData.advertiserTelegramId || ""
+      ).trim();
+      const advertiserRef = advertiserId ? collections.users.doc(advertiserId) : null;
+      const advertiserSnap =
+        advertiserRef && latestRemaining <= 0 ? await tx.get(advertiserRef) : null;
+
       if (latestRemaining <= 0) {
+        const shouldUnlockNow =
+          totalCampaignBudget > 0 &&
+          rewardAmountUsd > 0 &&
+          currentRewardStatus === BUDGET_REWARD_STATUS.PENDING;
+
         tx.update(logDoc.ref, {
           lastCheckedAt: checkTimestamp,
           updatedAt: checkTimestamp
         });
-        tx.update(campaignRef, { status: "paused", updatedAt: Date.now() });
+        tx.update(campaignRef, {
+          status: "paused",
+          budgetRewardTierId: campData.budgetRewardTierId || rewardCalc.tierId,
+          budgetRewardRate: rewardRate,
+          budgetRewardPercentage: rewardPercentage,
+          budgetRewardAmountUsd: rewardAmountUsd,
+          budgetRewardStatus: shouldUnlockNow
+            ? BUDGET_REWARD_STATUS.CLAIMABLE
+            : currentRewardStatus,
+          updatedAt: Date.now()
+        });
+
+        if (shouldUnlockNow && advertiserRef && advertiserSnap?.exists) {
+          const advData = advertiserSnap.data() || {};
+          tx.update(advertiserRef, {
+            claimableBudgetRewardsUsd: roundMoney(
+              Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
+            ),
+            updatedAt: nowIso
+          });
+        }
+
+        if (shouldUnlockNow && advertiserId) {
+          newlyUnlockedRewardInfo = {
+            campaignId: log.campaignId,
+            advertiserId,
+            campaignTitle: String(campData.title || "").trim(),
+            budgetUsd: totalCampaignBudget,
+            rewardPercentage,
+            rewardAmountUsd
+          };
+        }
+
         budgetExhausted = true;
         return;
       }
@@ -773,14 +1083,37 @@ export async function syncViewsAndSettle() {
         chargeableCost > 0
           ? roundMoney(Math.max(0, latestRemaining - chargeableCost))
           : latestRemaining;
-      const prevSpent = roundMoney(
-        campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
-      );
       const nextSpent =
         chargeableCost > 0 ? roundMoney(prevSpent + chargeableCost) : prevSpent;
 
-      if (newRemainingBudget <= 0) {
+      const isNowExhausted =
+        newRemainingBudget <= 0 ||
+        (totalCampaignBudget > 0 && nextSpent >= totalCampaignBudget);
+
+      if (isNowExhausted) {
         budgetExhausted = true;
+      }
+
+      const shouldUnlockReward =
+        isNowExhausted &&
+        totalCampaignBudget > 0 &&
+        rewardAmountUsd > 0 &&
+        currentRewardStatus === BUDGET_REWARD_STATUS.PENDING;
+
+      const nextRewardStatus = shouldUnlockReward
+        ? BUDGET_REWARD_STATUS.CLAIMABLE
+        : currentRewardStatus;
+
+      let activeAdvertiserRef = null;
+      let activeAdvertiserSnap = null;
+      if (shouldUnlockReward && advertiserId) {
+        if (advertiserId === txPublisherId && publisherSnap.exists) {
+          activeAdvertiserRef = publisherRef;
+          activeAdvertiserSnap = publisherSnap;
+        } else {
+          activeAdvertiserRef = collections.users.doc(advertiserId);
+          activeAdvertiserSnap = await tx.get(activeAdvertiserRef);
+        }
       }
 
       tx.update(logDoc.ref, {
@@ -801,9 +1134,29 @@ export async function syncViewsAndSettle() {
         spentAmount: nextSpent,
         totalViews: Number(campData.totalViews || 0) + deltaViews,
         "stats.totalViews": Number(campData.stats?.totalViews || 0) + deltaViews,
-        status: newRemainingBudget <= 0 ? "paused" : campData.status,
+        status: isNowExhausted ? "paused" : campData.status,
+        budgetRewardTierId: campData.budgetRewardTierId || rewardCalc.tierId,
+        budgetRewardRate: rewardRate,
+        budgetRewardPercentage: rewardPercentage,
+        budgetRewardAmountUsd: rewardAmountUsd,
+        budgetRewardStatus: nextRewardStatus,
         updatedAt: Date.now()
       });
+
+      if (
+        shouldUnlockReward &&
+        activeAdvertiserRef &&
+        activeAdvertiserSnap?.exists &&
+        advertiserId !== txPublisherId
+      ) {
+        const advData = activeAdvertiserSnap.data() || {};
+        tx.update(activeAdvertiserRef, {
+          claimableBudgetRewardsUsd: roundMoney(
+            Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
+          ),
+          updatedAt: nowIso
+        });
+      }
 
       const chData = freshChannel.data() || {};
       tx.update(channelRef, {
@@ -817,11 +1170,19 @@ export async function syncViewsAndSettle() {
         const nextPending = roundMoney((pubData.pendingEarningsUsd || 0) + netPublisherEarnings);
         const nextTotalEarned = roundMoney((pubData.totalEarnedUsd || 0) + netPublisherEarnings);
 
-        tx.update(publisherRef, {
+        const publisherUpdates = {
           pendingEarningsUsd: nextPending,
           totalEarnedUsd: nextTotalEarned,
           updatedAt: nowIso
-        });
+        };
+
+        if (shouldUnlockReward && advertiserId === txPublisherId) {
+          publisherUpdates.claimableBudgetRewardsUsd = roundMoney(
+            Number(pubData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
+          );
+        }
+
+        tx.update(publisherRef, publisherUpdates);
 
         const holdId = generateId("hold");
         tx.set(
@@ -859,6 +1220,19 @@ export async function syncViewsAndSettle() {
             updatedAt: nowIso
           })
         );
+      } else if (
+        shouldUnlockReward &&
+        advertiserId === txPublisherId &&
+        publisherRef &&
+        publisherSnap.exists
+      ) {
+        const pubData = publisherSnap.data() || {};
+        tx.update(publisherRef, {
+          claimableBudgetRewardsUsd: roundMoney(
+            Number(pubData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
+          ),
+          updatedAt: nowIso
+        });
       }
 
       if (chargeableCost > 0 && referrerRef && referrerId && referralCommission > 0) {
@@ -916,8 +1290,26 @@ export async function syncViewsAndSettle() {
         );
       }
 
+      if (shouldUnlockReward && advertiserId) {
+        newlyUnlockedRewardInfo = {
+          campaignId: log.campaignId,
+          advertiserId,
+          campaignTitle: String(campData.title || "").trim(),
+          budgetUsd: totalCampaignBudget,
+          rewardPercentage,
+          rewardAmountUsd
+        };
+      }
+
       syncedLogs += 1;
     });
+
+    if (newlyUnlockedRewardInfo && newlyUnlockedRewardInfo.campaignId) {
+      rewardUnlockedNotifications.set(
+        newlyUnlockedRewardInfo.campaignId,
+        newlyUnlockedRewardInfo
+      );
+    }
 
     if (budgetExhausted && log.campaignId) {
       exhaustedCampaignIds.add(String(log.campaignId).trim());
@@ -930,10 +1322,26 @@ export async function syncViewsAndSettle() {
     }
   }
 
+  for (const rewardInfo of rewardUnlockedNotifications.values()) {
+    try {
+      await sendSystemNotification(
+        rewardInfo.advertiserId,
+        "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉",
+        `تهانينا! تم استهلاك ميزانية حملتك "${rewardInfo.campaignTitle}" ($${rewardInfo.budgetUsd.toFixed(2)}) بالكامل. أصبحت مكافأتك بنسبة ${rewardInfo.rewardPercentage}% وقيمتها $${rewardInfo.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
+        "reward"
+      );
+    } catch (notifyErr) {
+      console.error(
+        `[syncViewsAndSettle reward notification Error] (${rewardInfo.campaignId}):`,
+        notifyErr?.message || notifyErr
+      );
+    }
+  }
+
   return { syncedLogs };
 }
 
 // روابط الملف:
 // يستورد من: path و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/errorMiddleware.js و../bot/telegramBot.js و../bot/botNotifications.js و./referralService.js و./walletService.js.
-// يصدّر: detectMediaKind, resolveDefaultFileName, extractTelegramFilePathFromUrl, buildTelegramMediaInput, saveBufferToStorage, syncCampaignPublishedStats, removeCampaignPostsFromChannels, publishCampaignToChannel, dispatchCampaign, fetchForwardedMessageViews, syncViewsAndSettle.
+// يصدّر: detectMediaKind, resolveDefaultFileName, extractTelegramFilePathFromUrl, buildTelegramMediaInput, saveBufferToStorage, initializeCampaignBudgetReward, getAdvertiserBudgetRewards, syncCampaignPublishedStats, removeCampaignPostsFromChannels, publishCampaignToChannel, dispatchCampaign, fetchForwardedMessageViews, syncViewsAndSettle.
 // يرتبط بـ: jobs/releaseEarningsJob.js وroutes/campaignRoutes.js وroutes/adminRoutes.js.
