@@ -161,42 +161,45 @@ router.get(
   asyncHandler(async (req, res) => {
     await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
     const snap = await collections.campaigns.where("advertiserId", "==", req.uid).get();
-    const campaigns = [];
 
-    for (const doc of snap.docs) {
-      const logsSnap = await collections.postLogs.where("campaignId", "==", doc.id).get();
-      const postLogs = logsSnap.docs.map((l) => ({
-        id: l.id,
-        channelId: l.data().channelId,
-        countedViews: l.data().countedViews ?? l.data().trackedViews ?? 0,
-        settledAmount: l.data().settledAmount ?? 0,
-        status: l.data().status || "published",
-        publishedAt: l.data().publishedAt
-      }));
+    const campaigns = await Promise.all(
+      snap.docs.map(async (doc) => {
+        const logsSnap = await collections.postLogs.where("campaignId", "==", doc.id).get();
+        const postLogs = logsSnap.docs.map((l) => ({
+          id: l.id,
+          channelId: l.data().channelId,
+          countedViews: l.data().countedViews ?? l.data().trackedViews ?? 0,
+          settledAmount: l.data().settledAmount ?? 0,
+          status: l.data().status || "published",
+          publishedAt: l.data().publishedAt
+        }));
 
-      const actualPublishedCount = postLogs.filter(
-        (l) => String(l.status || "").toLowerCase() === "published"
-      ).length;
+        const actualPublishedCount = postLogs.filter(
+          (l) => String(l.status || "").toLowerCase() === "published"
+        ).length;
 
-      const docData = doc.data() || {};
-      const storedStats = docData.stats || {};
-      if (Number(storedStats.channelsPublished ?? -1) !== actualPublishedCount) {
-        await doc.ref.update({
-          "stats.channelsPublished": actualPublishedCount
-        }).catch(() => {});
-      }
+        const docData = doc.data() || {};
+        const storedStats = docData.stats || {};
+        if (Number(storedStats.channelsPublished ?? -1) !== actualPublishedCount) {
+          await doc.ref
+            .update({
+              "stats.channelsPublished": actualPublishedCount
+            })
+            .catch(() => {});
+        }
 
-      campaigns.push({
-        id: doc.id,
-        ...docData,
-        stats: {
-          ...storedStats,
-          channelsPublished: actualPublishedCount
-        },
-        logs: postLogs,
-        postLogs
-      });
-    }
+        return {
+          id: doc.id,
+          ...docData,
+          stats: {
+            ...storedStats,
+            channelsPublished: actualPublishedCount
+          },
+          logs: postLogs,
+          postLogs
+        };
+      })
+    );
 
     res.json({ campaigns: sortByCreatedAtDesc(campaigns) });
   })
@@ -214,7 +217,7 @@ router.post(
       .trim();
     const budgetUsd = roundMoney(payload.budgetUsd ?? payload.budget ?? 0);
 
-    if (!isDraft && (!title || !adText || budgetUsd <= 0)) {
+    if (!isDraft && (!title || !adText || !Number.isFinite(budgetUsd) || budgetUsd <= 0)) {
       return res.status(400).json({ error: "يرجى استكمال بيانات الحملة والميزانية" });
     }
 
@@ -424,6 +427,9 @@ router.patch(
     if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة" });
     }
+    if (existingCampaign.settled) {
+      return res.status(400).json({ error: "لا يمكن تعديل حملة تمت تسويتها وإنهاؤها" });
+    }
 
     const allowedStatuses = new Set(["active", "paused", "draft"]);
     let nextStatus = existingCampaign.status || "draft";
@@ -459,6 +465,9 @@ router.patch(
           throw new Error("الحملة غير موجودة");
         }
         const curr = freshSnap.data() || {};
+        if (curr.settled) {
+          throw new Error("لا يمكن تعديل حملة تمت تسويتها وإنهاؤها");
+        }
         const currStatusLower = String(curr.status || "").toLowerCase();
         const nextStatusLower = String(nextStatus).toLowerCase();
 
@@ -691,22 +700,47 @@ router.post(
     const campaignId = (req.params.id || "").toString().trim();
     const addBudget = roundMoney(req.body?.addBudget || 0);
 
+    if (!Number.isFinite(addBudget) || addBudget < 0) {
+      return res.status(400).json({ error: "قيمة الميزانية المضافة غير صالحة" });
+    }
+
     const campaignRef = collections.campaigns.doc(campaignId);
     const campaignSnap = await campaignRef.get();
     if (!campaignSnap.exists) return res.status(404).json({ error: "الحملة غير موجودة" });
 
-    const campaign = campaignSnap.data();
-    if (String(campaign.advertiserId) !== req.uid && !req.isAdmin) {
+    const initialCampaign = campaignSnap.data() || {};
+    const ownerId = String(
+      initialCampaign.advertiserId || initialCampaign.advertiserTelegramId || ""
+    );
+    if (ownerId !== req.uid && !req.isAdmin) {
       return res.status(403).json({ error: "غير مصرح لك باستئناف هذه الحملة" });
     }
 
     const nowIso = new Date().toISOString();
     const txId = generateId("tx");
     try {
-      if (addBudget > 0) {
-        await db.runTransaction(async (tx) => {
-          const userRef = collections.users.doc(req.uid);
+      const resumeResult = await db.runTransaction(async (tx) => {
+        const freshCampSnap = await tx.get(campaignRef);
+        if (!freshCampSnap.exists) {
+          throw new Error("الحملة غير موجودة");
+        }
+        const camp = freshCampSnap.data() || {};
+        if (camp.settled) {
+          throw new Error("لا يمكن استئناف حملة تمت تسويتها وإنهاؤها");
+        }
+
+        const targetOwnerId = String(camp.advertiserId || camp.advertiserTelegramId || req.uid);
+        const currBudget = roundMoney(camp.budgetUsd ?? camp.totalBudget ?? camp.budget ?? 0);
+        const currRemaining = roundMoney(
+          camp.remainingBudgetUsd ?? camp.remainingBudget ?? 0
+        );
+
+        if (addBudget > 0) {
+          const userRef = collections.users.doc(targetOwnerId);
           const userSnap = await tx.get(userRef);
+          if (!userSnap.exists) {
+            throw new Error("حساب المعلن غير موجود");
+          }
           const userData = userSnap.data() || {};
           const currentBal = roundMoney(
             userData.balanceUsd ?? userData.advertiserBalance ?? 0
@@ -715,12 +749,14 @@ router.post(
             throw new Error("رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
           }
           const nextBal = roundMoney(currentBal - addBudget);
-          const campaignTitle = campaign.title || campaignId;
+          const nextBudget = roundMoney(currBudget + addBudget);
+          const nextRemaining = roundMoney(currRemaining + addBudget);
+          const campaignTitle = camp.title || campaignId;
 
           const spendTx = createTransactionRecord({
             id: txId,
-            userId: req.uid,
-            userTelegramId: req.uid,
+            userId: targetOwnerId,
+            userTelegramId: targetOwnerId,
             walletType: "advertiser",
             type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
             status: TRANSACTION_STATUS.COMPLETED,
@@ -741,25 +777,36 @@ router.post(
           });
           tx.set(collections.transactions.doc(txId), spendTx);
           tx.update(campaignRef, {
-            budgetUsd: roundMoney(Number(campaign.budgetUsd || 0) + addBudget),
-            totalBudget: roundMoney(Number(campaign.totalBudget || 0) + addBudget),
-            budget: roundMoney(Number(campaign.budget || 0) + addBudget),
-            remainingBudgetUsd: roundMoney(Number(campaign.remainingBudgetUsd || 0) + addBudget),
-            remainingBudget: roundMoney(Number(campaign.remainingBudget || 0) + addBudget),
+            budgetUsd: nextBudget,
+            totalBudget: nextBudget,
+            budget: nextBudget,
+            remainingBudgetUsd: nextRemaining,
+            remainingBudget: nextRemaining,
             status: "active",
             updatedAt: Date.now()
           });
-        });
 
-        const nextTotalBudget = roundMoney(Number(campaign.budgetUsd || 0) + addBudget);
-        await initializeCampaignBudgetReward(campaignId, nextTotalBudget).catch((err) => {
+          return { nextTotalBudget: nextBudget };
+        }
+
+        if (currRemaining <= 0) {
+          throw new Error("ميزانية الحملة مستهلكة بالكامل؛ يرجى إضافة ميزانية للاستئناف");
+        }
+
+        tx.update(campaignRef, { status: "active", updatedAt: Date.now() });
+        return { nextTotalBudget: currBudget };
+      });
+
+      if (addBudget > 0) {
+        await initializeCampaignBudgetReward(
+          campaignId,
+          resumeResult.nextTotalBudget
+        ).catch((err) => {
           console.error(
             `[POST /campaigns/:id/resume initializeCampaignBudgetReward Error] (${campaignId}):`,
             err?.message || err
           );
         });
-      } else {
-        await campaignRef.update({ status: "active", updatedAt: Date.now() });
       }
 
       const refreshedSnap = await campaignRef.get();
@@ -953,7 +1000,6 @@ router.delete(
     }
 
     const statusLower = String(campaign.status || "").toLowerCase();
-    const isDraft = statusLower === "draft";
     const isPublishedOrPaused =
       statusLower === "active" ||
       statusLower === "published" ||
