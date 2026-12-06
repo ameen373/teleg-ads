@@ -3,6 +3,25 @@ import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "/js/lan
 let alertTimer = null;
 let toastTimer = null;
 
+const FAQ_ITEMS = Object.freeze([
+  {
+    q: "ما هي منصة TG Ads وكيف تعمل؟",
+    a: "منصة TG Ads تربط المعلنين بأصحاب قنوات تيليجرام لنشر الحملات الإعلانية وتتبع المشاهدات والميزانيات وإدارة الأرباح والمحفظة."
+  },
+  {
+    q: "كيف أضيف قناتي وأبدأ تحقيق الأرباح؟",
+    a: "أضف البوت الرسمي للمنصة كمشرف في قناتك العامة بصلاحيات النشر، ثم أكمل خطوات الإعداد وتحديد سعر CPM والتصنيف واللغة."
+  },
+  {
+    q: "ما هما شبكتا الإيداع والسحب المعتمدتان؟",
+    a: "يتم الشحن عبر شبكة USDT - BEP20 (بحد أدنى $10.00 مع إدخال TXID للمراجعة)، ويتم السحب عبر شبكة USDT - TRC20 (بحد أدنى $30.00 ورسوم $3.00)."
+  },
+  {
+    q: "كيف تُحتسب مكافأة استهلاك الميزانية للمعلن؟",
+    a: "تُحتسب المكافأة تلقائياً بنسبة مئوية من ميزانية الحملة عند اكتمال استهلاكها، ويمكن المطالبة بإضافتها إلى الرصيد فور جاهزيتها."
+  }
+]);
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -194,7 +213,7 @@ export function showBudgetRewardClaimedAlert(claimedAmountUsd, newBalanceUsd = n
       ? ` • رصيدك الحالي: ${formatUsd(newBalanceUsd)}`
       : "";
 
-  const message = `تمت إضافة مكافأة استهلاك الميزانية (${amountText})${titlePart} إلى رصيدك بنجاح${balancePart}.`;
+  const message = `تمت إضافة مكافأة استهلاك الميزانية (${amountText})${titlePart} إلى رصيدك في TG Ads بنجاح${balancePart}.`;
   showAlert(message, "success");
   showToast(`🎁 تمت إضافة ${amountText} إلى رصيدك`);
 }
@@ -540,12 +559,24 @@ export function openLanguageModal(onLanguageChanged) {
 }
 
 export function openFaqModal() {
-  const emptyBox = document.createElement("div");
-  emptyBox.style.padding = "28px 12px";
-  emptyBox.style.textAlign = "center";
-  emptyBox.style.color = "var(--text-muted)";
-  emptyBox.textContent = safeT("modal_faq_empty");
-  openModal(safeT("modal_faq_title"), emptyBox);
+  const wrapper = document.createElement("div");
+  wrapper.className = "cards-stack";
+  wrapper.style.display = "flex";
+  wrapper.style.flexDirection = "column";
+  wrapper.style.gap = "10px";
+
+  wrapper.innerHTML = FAQ_ITEMS.map(
+    (entry) => `
+      <div class="item-card">
+        <strong>${escapeHtml(entry.q)}</strong>
+        <p class="hint-text mt-8" style="margin-bottom:0;line-height:1.6;">${escapeHtml(entry.a)}</p>
+      </div>
+    `
+  ).join("");
+
+  const titleKey = safeT("modal_faq_title");
+  const modalTitle = titleKey && titleKey !== "modal_faq_title" ? titleKey : "الأسئلة الشائعة — TG Ads";
+  openModal(modalTitle, wrapper);
 }
 
 function normalizeSupportTicketsList(payload) {
@@ -558,7 +589,7 @@ function normalizeSupportTicketsList(payload) {
 
 function renderSupportTicketsHtml(tickets) {
   if (!Array.isArray(tickets) || !tickets.length) {
-    return `<div class="item-card"><p class="hint-text">لا توجد رسائل دعم سابقة.</p></div>`;
+    return `<div class="item-card"><p class="hint-text">لا توجد رسائل دعم سابقة في TG Ads.</p></div>`;
   }
 
   return tickets
@@ -580,10 +611,10 @@ function renderSupportTicketsHtml(tickets) {
           ${
             replyText
               ? `<div class="mt-8" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
-                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">رد الإدارة:</strong>
+                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">رد إدارة TG Ads:</strong>
                   <p class="hint-text mt-8" style="margin-bottom:0;white-space:pre-wrap;">${escapeHtml(replyText)}</p>
                 </div>`
-              : `<p class="hint-text mt-8" style="margin-bottom:0;">بانتظار رد الإدارة...</p>`
+              : `<p class="hint-text mt-8" style="margin-bottom:0;">بانتظار رد إدارة TG Ads...</p>`
           }
         </div>
       `;
@@ -615,7 +646,7 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
   const historyHeading = document.createElement("h4");
   historyHeading.style.margin = "4px 0 0";
   historyHeading.style.fontSize = "0.92rem";
-  historyHeading.textContent = "سجل رسائل الدعم والردود";
+  historyHeading.textContent = "سجل رسائل الدعم والردود — TG Ads";
 
   const ticketsBox = document.createElement("div");
   ticketsBox.className = "cards-stack";
@@ -625,7 +656,7 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
 
   async function refreshTicketsHistory() {
     if (!apiService || typeof apiService.getSupportTickets !== "function") {
-      ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">لا توجد رسائل دعم سابقة.</p></div>`;
+      ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">لا توجد رسائل دعم سابقة في TG Ads.</p></div>`;
       return;
     }
 
