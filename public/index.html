@@ -2,15 +2,15 @@
 <html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title data-i18n="pageTitle">TG Ads - Telegram Ad Network</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Telega.ads - Telegram Ad Network</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
   <div id="app-loader" class="loader-overlay">
     <div class="pulse-ring"></div>
-    <span class="loader-text" data-i18n="appName">TG Ads</span>
+    <span class="loader-text">Telega.ads</span>
   </div>
 
   <div id="app-container" class="app-wrapper app-shell hidden">
@@ -18,17 +18,17 @@
     <header class="top-bar topbar glass-panel">
       <div class="brand brand-wrap">
         <span class="brand-dot"></span>
-        <h1 class="brand-title" data-i18n="appName">TG Ads</h1>
+        <h1 class="brand-title" data-i18n="appName">Telega.ads</h1>
         <span id="user-badge" class="user-badge hidden"></span>
       </div>
       <div class="header-actions topbar-actions">
         <input type="text" id="activeUserIdInput" class="modern-input input-sm hidden" placeholder="UID" />
         <button id="switchUserBtn" class="secondary-btn btn-sm hidden" type="button" data-i18n="switchUser">Switch</button>
-        <button id="btn-notifications" class="icon-btn" type="button" aria-label="Notifications" data-i18n-aria-label="navNotifications">
+        <button id="btn-notifications" class="icon-btn" type="button" aria-label="Notifications">
           🔔 <span id="notif-badge" class="badge hidden">0</span>
         </button>
-        <select id="lang-switcher" class="lang-select hidden" aria-label="Language" data-i18n-aria-label="btn_language"></select>
-        <button id="btn-header-lang" class="icon-btn" type="button" aria-label="Language" data-i18n-aria-label="btn_language">
+        <select id="lang-switcher" class="lang-select hidden" aria-label="Language"></select>
+        <button id="btn-header-lang" class="icon-btn" type="button" aria-label="Language">
           <span id="current-flag">🇬🇧</span>
         </button>
       </div>
@@ -100,13 +100,13 @@
           </div>
 
           <div class="wizard-steps row-gap mb-12">
-            <button type="button" class="step-chip chip-btn channel-step-tab active" data-channel-step="1" data-i18n="step1Title">
+            <button type="button" class="step-chip chip-btn channel-step-tab active" data-channel-step="1">
               1. إضافة البوت كمسؤول
             </button>
-            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="2" data-i18n="step2Title">
+            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="2">
               2. بيانات وإعدادات القناة
             </button>
-            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="3" data-i18n="step3Title">
+            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="3">
               3. تأكيد الإضافة
             </button>
           </div>
@@ -114,10 +114,10 @@
           <!-- الخطوة 1: إضافة البوت كمسؤول والانتظار التلقائي للتعرف عليه -->
           <div id="channel-step-1" class="channel-step-box">
             <div class="form-group">
-              <a id="channel-step1-bot-link" href="https://t.me/adTelega_bot?startchannel=admin" target="_blank" rel="noopener noreferrer" class="primary-btn full-width" data-i18n="btnGoAddBot">
+              <a id="channel-step1-bot-link" href="https://t.me/adTelega_bot?startchannel=admin" target="_blank" rel="noopener noreferrer" class="primary-btn full-width">
                 إضافة @adTelega_bot كمسؤول في القناة
               </a>
-              <p id="bot-detection-status" class="hint-text mt-8" data-i18n="pollingStatusWaiting">
+              <p id="bot-detection-status" class="hint-text mt-8">
                 بانتظار إضافتك للبوت كمسؤول في القناة العامة... سيتعرف البوت وينتقل تلقائياً للخطوة الثانية.
               </p>
               <p class="hint-text" data-i18n="publicChannelOnlyHint">
@@ -125,7 +125,7 @@
               </p>
             </div>
 
-            <button id="btn-check-bot-added" class="secondary-btn full-width" type="button" data-i18n="btnCheckNow">
+            <button id="btn-check-bot-added" class="secondary-btn full-width" type="button">
               تحقق من إضافة البوت الآن
             </button>
           </div>
@@ -163,8 +163,8 @@
             </div>
 
             <div class="row-gap">
-              <button id="btn-step2-back" class="secondary-btn" type="button" data-i18n="btnPrev">السابق</button>
-              <button id="btn-step2-next" class="primary-btn full-width" type="button" data-i18n="btnNext">التالي: تأكيد الإضافة</button>
+              <button id="btn-step2-back" class="secondary-btn" type="button">السابق</button>
+              <button id="btn-step2-next" class="primary-btn full-width" type="button">التالي: تأكيد الإضافة</button>
             </div>
           </div>
 
@@ -176,7 +176,7 @@
               <button id="btn-confirm-add-channel" class="primary-btn full-width" type="button" data-i18n="saveChannelBtn">
                 تأكيد وحفظ القناة
               </button>
-              <button id="btn-step3-back" class="secondary-btn full-width" type="button" data-i18n="btnPrev">
+              <button id="btn-step3-back" class="secondary-btn full-width" type="button">
                 العودة لتعديل البيانات
               </button>
             </div>
@@ -220,13 +220,13 @@
 
           <!-- شريط التنقل بين الخطوات الثلاث -->
           <div class="wizard-steps row-gap mb-12">
-            <button type="button" class="step-chip chip-btn campaign-step-tab active" data-campaign-step="1" data-i18n="wizardStep1Title">
+            <button type="button" class="step-chip chip-btn campaign-step-tab active" data-campaign-step="1">
               1. محتوى الإعلان
             </button>
-            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="2" data-i18n="wizardStep2Title">
+            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="2">
               2. الميزانية والاستهداف
             </button>
-            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="3" data-i18n="wizardStep3Title">
+            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="3">
               3. الجدولة والإطلاق
             </button>
           </div>
@@ -257,11 +257,11 @@
                 <option value="Join Channel">Join Channel</option>
                 <option value="custom" data-i18n="customButtonOption">Custom Button Text</option>
               </select>
-              <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" data-i18n-placeholder="labelCustomButtonText" placeholder="نص الزر المخصص..." />
-              <input id="campaign-btn-url" type="url" class="modern-input mt-8" data-i18n-placeholder="labelButtonUrl" placeholder="رابط الزر https://t.me/... أو https://..." />
+              <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" placeholder="نص الزر المخصص..." />
+              <input id="campaign-btn-url" type="url" class="modern-input mt-8" placeholder="رابط الزر https://t.me/... أو https://..." />
             </div>
 
-            <button id="btn-camp-step1-next" class="primary-btn full-width" type="button" data-i18n="btnNext">
+            <button id="btn-camp-step1-next" class="primary-btn full-width" type="button">
               التالي: الميزانية والاستهداف ←
             </button>
           </div>
@@ -269,29 +269,29 @@
           <!-- الخطوة 2: الميزانية والاستهداف -->
           <div id="campaign-step-2" class="campaign-step-box hidden">
             <div class="item-card mb-12 item-top">
-              <span class="hint-text" data-i18n="advertiserWallet">رصيد المعلن المتاح في المحفظة:</span>
+              <span class="hint-text">رصيد المعلن المتاح في المحفظة:</span>
               <strong id="campaign-wallet-balance-display" class="highlight-success">$0.00 USDT</strong>
             </div>
 
             <div class="form-group">
               <label for="ad-budget-input" data-i18n="campaignBudgetLabel">Campaign Budget (USDT)</label>
               <input type="number" id="ad-budget-input" class="modern-input" min="1" step="0.01" data-i18n-placeholder="placeholder_budget" placeholder="10.00" />
-              <p id="campaign-budget-warning" class="hint-text hidden budget-warning-text" data-i18n="insufficientBudgetError">
+              <p id="campaign-budget-warning" class="hint-text hidden budget-warning-text">
                 ⚠️ الميزانية المدخلة أكبر من رصيدك المتاح حالياً. يمكنك الحفظ كمسودة أو شحن المحفظة.
               </p>
               <p class="hint-text mt-8" data-i18n="budgetRewardTiersHint">
-                🎁 مكافأة استهلاك الميزانية: 5% للميزانيات أقل من $100 • 10% من $100 إلى $999.99 • 20% للميزانيات $1,000 فأكثر (تُضاف لرصيدك عند اكتمال استهلاك الميزانية).
+                🎁 مكافأة استهلاك الميزانية: 5% للميزانيات أقل من $100 • 10% من $100 إلى $999 • 20% للميزانيات $1000 فأكثر (تُضاف لرصيدك عند اكتمال استهلاك الميزانية).
               </p>
             </div>
 
             <div id="open-targeting-banner" class="info-banner hidden" data-i18n="openTargetingNotice">
-              🌍 الاستهداف المفتوح مفعّل تلقائياً لأن الميزانية أكبر من $1,000.
+              🌍 الاستهداف المفتوح مفعّل تلقائياً لأن الميزانية أكبر من $1000.
             </div>
 
             <div class="form-group">
               <label class="checkbox-row">
                 <input id="campaign-open-targeting" type="checkbox" />
-                <span data-i18n="openTargetingLabel">🌍 استهداف مفتوح (النشر في جميع القنوات عند ميزانية أكبر من $1,000)</span>
+                <span data-i18n="openTargetingLabel">🌍 استهداف مفتوح (النشر في جميع القنوات عند ميزانية أكبر من $1000)</span>
               </label>
             </div>
 
@@ -321,16 +321,16 @@
               <!-- اختيار قنوات محددة اختيارياً -->
               <div class="form-group">
                 <div class="item-top mb-12">
-                  <label class="label-inline" data-i18n="step2ChannelsBudget">تحديد قنوات معينة (اختياري)</label>
-                  <span id="selected-channels-count-badge" class="pill" data-i18n="allLabel">الكل حسب الفلتر</span>
+                  <label class="label-inline">تحديد قنوات معينة (اختياري)</label>
+                  <span id="selected-channels-count-badge" class="pill">الكل حسب الفلتر</span>
                 </div>
                 <div id="wizard-selectable-channels" class="cards-stack selectable-channels-box"></div>
               </div>
             </div>
 
             <div class="row-gap">
-              <button id="btn-camp-step2-back" class="secondary-btn" type="button" data-i18n="btnPrev">→ السابق</button>
-              <button id="btn-camp-step2-next" class="primary-btn full-width" type="button" data-i18n="btnNext">
+              <button id="btn-camp-step2-back" class="secondary-btn" type="button">→ السابق</button>
+              <button id="btn-camp-step2-next" class="primary-btn full-width" type="button">
                 التالي: الجدولة والمعاينة ←
               </button>
             </div>
@@ -366,7 +366,7 @@
               </button>
             </div>
 
-            <button id="btn-camp-step3-back" class="secondary-btn full-width mt-8" type="button" data-i18n="btnPrev">
+            <button id="btn-camp-step3-back" class="secondary-btn full-width mt-8" type="button">
               → العودة لتعديل الميزانية والاستهداف
             </button>
           </div>
@@ -375,12 +375,12 @@
         <!-- لوحة حملاتي الإعلانية -->
         <div id="my-campaigns-panel" class="collapsible-panel">
           <div class="row-gap mb-12 filter-scroll-row">
-            <button type="button" class="chip-btn campaign-status-filter active" data-camp-filter="all" data-i18n="allLabel">الكل</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="active" data-i18n="statusActive">نشطة</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="scheduled" data-i18n="statusScheduled">مجدولة</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="paused" data-i18n="statusPaused">متوقفة</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="draft" data-i18n="statusDraft">مسودات</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="ended" data-i18n="statusEnded">منتهية</button>
+            <button type="button" class="chip-btn campaign-status-filter active" data-camp-filter="all">الكل</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="active">نشطة</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="scheduled">مجدولة</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="paused">متوقفة</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="draft">مسودات</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="ended">منتهية</button>
           </div>
           <div id="my-campaigns-list" class="cards-stack stack-list"></div>
           <div id="campaigns-list" class="cards-container hidden"></div>
@@ -392,8 +392,8 @@
             <input id="search-verified-channels" type="search" class="modern-input" data-i18n-placeholder="searchChannelPlaceholder" placeholder="ابحث عن قناة بالاسم أو المعرف..." />
           </div>
           <div class="row-gap mb-12">
-            <button id="btn-filter-all-channels" class="chip-btn active" type="button" data-i18n="allLabel">الكل</button>
-            <button id="btn-filter-fav-channels" class="chip-btn" type="button" data-i18n="btnFavoritesOnly">⭐ المفضلة</button>
+            <button id="btn-filter-all-channels" class="chip-btn active" type="button">الكل</button>
+            <button id="btn-filter-fav-channels" class="chip-btn" type="button">⭐ المفضلة</button>
           </div>
           <div id="verified-channels-list" class="cards-stack stack-list"></div>
         </div>
@@ -412,7 +412,7 @@
 
         <div class="glass-panel referral-box">
           <p class="referral-desc" data-i18n="referralDesc">
-            Automatically earn 10% of referred friends earnings through your referral link.
+            Automatically earn <strong>10%</strong> of total profits from publisher friends referred via your invite link.
           </p>
 
           <button id="shareReferralLinkBtn" class="primary-btn full-width ripple" type="button" data-action="share-referral" data-i18n="btn_share_ref_link">
@@ -635,11 +635,11 @@
             </div>
             <div class="wallet-step-badge">
               <span class="step-num">10%</span>
-              <span data-i18n="budgetRewardTier2">ميزانية من $100 إلى $999.99 → مكافأة 10%</span>
+              <span data-i18n="budgetRewardTier2">ميزانية من $100 إلى $999 → مكافأة 10%</span>
             </div>
             <div class="wallet-step-badge">
               <span class="step-num">20%</span>
-              <span data-i18n="budgetRewardTier3">ميزانية $1,000 فأكثر → مكافأة 20%</span>
+              <span data-i18n="budgetRewardTier3">ميزانية $1000 فأكثر → مكافأة 20%</span>
             </div>
           </div>
 
