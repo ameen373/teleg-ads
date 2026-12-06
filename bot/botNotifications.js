@@ -40,6 +40,64 @@ export async function sendSystemNotification(userId, title, message, type = "inf
   }
 }
 
+export async function notifyBudgetRewardClaimable(advertiserId, details = {}) {
+  if (!advertiserId) return;
+  try {
+    const campaignTitle = String(
+      details.campaignTitle || details.title || details.campaignId || "الحملة الإعلانية"
+    ).trim();
+    const budgetVal = Number(details.budgetUsd ?? details.budget ?? 0);
+    const rewardPct = Number(details.rewardPercentage ?? 0);
+    const rewardAmountVal = Number(details.rewardAmountUsd ?? details.amountUsd ?? 0);
+
+    const budgetFormatted = Number.isFinite(budgetVal) ? budgetVal.toFixed(2) : "0.00";
+    const rewardFormatted = Number.isFinite(rewardAmountVal)
+      ? rewardAmountVal.toFixed(2)
+      : "0.00";
+    const pctFormatted = Number.isFinite(rewardPct) ? rewardPct : 0;
+
+    const title = "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉";
+    const message =
+      `تم استهلاك ميزانية حملتك "${campaignTitle}" ($${budgetFormatted}) بالكامل.\n` +
+      `• نسبة المكافأة: ${pctFormatted}%\n` +
+      `• قيمة المكافأة المتاحة: $${rewardFormatted}\n` +
+      `يمكنك الآن التوجه إلى المحفظة والضغط على "إضافة المكافأة إلى الرصيد" لإضافتها إلى رصيدك الإعلاني.`;
+
+    await sendSystemNotification(advertiserId, title, message, "budget_reward_claimable");
+  } catch (err) {
+    console.error("[notifyBudgetRewardClaimable Error]:", err?.message || err);
+  }
+}
+
+export async function notifyBudgetRewardClaimed(advertiserId, details = {}) {
+  if (!advertiserId) return;
+  try {
+    const campaignTitle = String(
+      details.campaignTitle || details.title || details.campaignId || "الحملة الإعلانية"
+    ).trim();
+    const rewardPct = Number(details.rewardPercentage ?? 0);
+    const rewardAmountVal = Number(details.rewardAmountUsd ?? details.amountUsd ?? 0);
+    const newBalanceVal = Number(details.newBalanceUsd ?? details.balanceUsd ?? 0);
+
+    const rewardFormatted = Number.isFinite(rewardAmountVal)
+      ? rewardAmountVal.toFixed(2)
+      : "0.00";
+    const balanceFormatted = Number.isFinite(newBalanceVal)
+      ? newBalanceVal.toFixed(2)
+      : "0.00";
+    const pctFormatted = Number.isFinite(rewardPct) ? rewardPct : 0;
+
+    const title = "تمت إضافة مكافأة الميزانية إلى رصيدك! ✅";
+    const message =
+      `تم صرف مكافأة استهلاك الميزانية (${pctFormatted}%) للحملة "${campaignTitle}" بقيمة $${rewardFormatted} وإضافتها إلى رصيدك الإعلاني بنجاح.\n` +
+      `• رصيدك الإعلاني الحالي: $${balanceFormatted}`;
+
+    await sendSystemNotification(advertiserId, title, message, "budget_reward_claimed");
+  } catch (err) {
+    console.error("[notifyBudgetRewardClaimed Error]:", err?.message || err);
+  }
+}
+
 export async function notifyAdmins(title, message) {
   await sendSystemNotification("ADMIN", title, message, "admin");
   for (const adminId of ADMIN_IDS) {
@@ -49,5 +107,5 @@ export async function notifyAdmins(title, message) {
 
 // روابط الملف:
 // يستورد من: ../config/envConfig.js و../config/firebaseConfig.js و./telegramBot.js.
-// يصدّر: sendSystemNotification وnotifyAdmins.
-// يرتبط بـ: bot/botCommands.js وservices/campaignService.js وjobs/releaseEarningsJob.js وroutes/channelRoutes.js وroutes/walletRoutes.js وroutes/supportRoutes.js وroutes/adminRoutes.js.
+// يصدّر: sendSystemNotification وnotifyBudgetRewardClaimable وnotifyBudgetRewardClaimed وnotifyAdmins.
+// يرتبط بـ: bot/botCommands.js وservices/campaignService.js وservices/walletService.js وjobs/releaseEarningsJob.js وroutes/channelRoutes.js وroutes/walletRoutes.js وroutes/supportRoutes.js وroutes/adminRoutes.js.
