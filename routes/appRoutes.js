@@ -14,7 +14,7 @@ import {
   config,
   isUserAdmin
 } from "../config/envConfig.js";
-import { collections } from "../config/firebaseConfig.js";
+import { collections, db } from "../config/firebaseConfig.js";
 import { mimeTypesByExt } from "../middlewares/errorMiddleware.js";
 import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
 import { ensureUserDoc, releaseMatureEarningsForUser } from "../services/walletService.js";
@@ -136,7 +136,7 @@ router.post(
       isOwner: ownerFlag,
       isAdmin: ownerFlag,
       ownerOnly: ownerFlag,
-      officialChannel: process.env.OFFICIAL_CHANNEL_URL || "https://t.me/ttelega_ads",
+      officialChannel: process.env.OFFICIAL_CHANNEL_URL || "https://t.me/tg_ads",
       botUsername: BOT_USERNAME,
       referral: invite
     });
@@ -190,23 +190,41 @@ router.post(
   "/user/favorites",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const { channelId } = req.body || {};
+    const channelId = String(req.body?.channelId || "").trim();
     if (!channelId) return res.status(400).json({ error: "channelId required" });
 
     const userRef = collections.users.doc(req.uid);
-    const snap = await userRef.get();
-    if (!snap.exists) return res.status(404).json({ error: "User not found" });
+    try {
+      const nextFavs = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(userRef);
+        if (!snap.exists) {
+          const err = new Error("User not found");
+          err.statusCode = 404;
+          throw err;
+        }
 
-    const currentFavs = Array.isArray(snap.data().favoriteChannels)
-      ? snap.data().favoriteChannels
-      : [];
-    const exists = currentFavs.includes(String(channelId));
-    const nextFavs = exists
-      ? currentFavs.filter((id) => id !== String(channelId))
-      : [...currentFavs, String(channelId)];
+        const currentFavs = Array.isArray(snap.data().favoriteChannels)
+          ? snap.data().favoriteChannels.map((id) => String(id))
+          : [];
+        const exists = currentFavs.includes(channelId);
+        const updatedFavs = exists
+          ? currentFavs.filter((id) => id !== channelId)
+          : [...currentFavs, channelId];
 
-    await userRef.update({ favoriteChannels: nextFavs, updatedAt: new Date().toISOString() });
-    res.json({ favoriteChannels: nextFavs });
+        tx.update(userRef, {
+          favoriteChannels: updatedFavs,
+          updatedAt: new Date().toISOString()
+        });
+        return updatedFavs;
+      });
+
+      return res.json({ favoriteChannels: nextFavs });
+    } catch (err) {
+      if (err?.statusCode === 404) {
+        return res.status(404).json({ error: err.message });
+      }
+      throw err;
+    }
   })
 );
 
