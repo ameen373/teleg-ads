@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import express from "express";
 import {
   WALLET_CONSTANTS,
@@ -311,7 +312,7 @@ router.post(
     const amountUsd = roundMoney(req.body?.amountUsd ?? req.body?.amount);
     const txid = (req.body?.txid || req.body?.txHash || "").toString().trim();
 
-    if (amountUsd < config.minDepositUsd) {
+    if (!Number.isFinite(amountUsd) || amountUsd < config.minDepositUsd) {
       return res.status(400).json({
         error: `الحد الأدنى للإيداع في TG Ads هو $${config.minDepositUsd.toFixed(2)}`
       });
@@ -328,7 +329,8 @@ router.post(
     }
 
     const nowIso = new Date().toISOString();
-    const depositId = generateId("dep");
+    const txidHash = crypto.createHash("sha256").update(txid.toLowerCase()).digest("hex").slice(0, 24);
+    const depositId = `dep_${txidHash}`;
     const transactionId = generateId("tx");
 
     const depositRecord = {
@@ -363,10 +365,24 @@ router.post(
       updatedAt: nowIso
     });
 
-    await db.runTransaction(async (tx) => {
-      tx.set(collections.deposits.doc(depositId), depositRecord);
-      tx.set(collections.transactions.doc(transactionId), txRecord);
-    });
+    try {
+      await db.runTransaction(async (tx) => {
+        const depRef = collections.deposits.doc(depositId);
+        const existingDep = await tx.get(depRef);
+        if (existingDep.exists) {
+          const err = new Error("رقم المعاملة (TXID) مسجل مسبقاً");
+          err.statusCode = 409;
+          throw err;
+        }
+        tx.set(depRef, depositRecord);
+        tx.set(collections.transactions.doc(transactionId), txRecord);
+      });
+    } catch (err) {
+      if (err?.statusCode === 409) {
+        return res.status(409).json({ error: err.message });
+      }
+      throw err;
+    }
 
     await notifyAdmins(
       "طلب إيداع جديد USDT - BEP20 في TG Ads",
@@ -390,7 +406,7 @@ router.post(
       .toString()
       .trim();
 
-    if (amountUsd < config.minWithdrawalUsd) {
+    if (!Number.isFinite(amountUsd) || amountUsd < config.minWithdrawalUsd) {
       return res.status(400).json({
         error: `الحد الأدنى للسحب في TG Ads هو $${config.minWithdrawalUsd.toFixed(2)}`
       });
@@ -529,7 +545,7 @@ router.post(
     if (!targetUserId) {
       return res.status(400).json({ error: "معرف المستخدم المستحق للربح مطلوب" });
     }
-    if (grossAmountUsd <= 0) {
+    if (!Number.isFinite(grossAmountUsd) || grossAmountUsd <= 0) {
       return res.status(400).json({ error: "قيمة الربح يجب أن تكون أكبر من صفر" });
     }
 
@@ -680,6 +696,6 @@ router.post(
 export default router;
 
 // روابط الملف:
-// يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../services/walletService.js و../services/campaignService.js و../services/referralService.js و../bot/botNotifications.js و../jobs/releaseEarningsJob.js.
+// يستورد من: crypto وexpress و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../services/walletService.js و../services/campaignService.js و../services/referralService.js و../bot/botNotifications.js و../jobs/releaseEarningsJob.js.
 // يصدّر: router الافتراضي لمسارات الإحصائيات الحية والمحفظة والمطالبة بمكافآت الميزانية والإيداع والسحب وإضافة الأرباح.
 // يرتبط بـ: server.js تحت البادئة /api.
