@@ -3,22 +3,22 @@ import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "/js/lan
 let alertTimer = null;
 let toastTimer = null;
 
-const FAQ_ITEMS = Object.freeze([
+const TG_ADS_CORE_FAQ = Object.freeze([
   {
-    q: "ما هي منصة TG Ads وكيف تعمل؟",
-    a: "منصة TG Ads تربط المعلنين بأصحاب قنوات تيليجرام لنشر الحملات الإعلانية وتتبع المشاهدات والميزانيات وإدارة الأرباح والمحفظة."
+    q: "كيف أضيف قناتي إلى TG Ads وأبدأ الربح؟",
+    a: "أضف بوت TG Ads (@adTelega_bot) كمشرف بصلاحية النشر في قناتك العامة، ثم أكمل إعداد سعر CPM (من $1 إلى $3 لكل 1000 مشاهدة) واللغة والتصنيف. القنوات التي تتجاوز 1,000 مشترك تُقبل تلقائياً، بينما تُراجع القنوات الأقل من 1,000 مشترك."
   },
   {
-    q: "كيف أضيف قناتي وأبدأ تحقيق الأرباح؟",
-    a: "أضف البوت الرسمي للمنصة كمشرف في قناتك العامة بصلاحيات النشر، ثم أكمل خطوات الإعداد وتحديد سعر CPM والتصنيف واللغة."
+    q: "كيف يتم احتساب الأرباح وموعد فك التعليق (24 ساعة)؟",
+    a: "تُحتسب الأرباح بناءً على المشاهدات الفعلية والموثقة لكل منشور إعلاني وفق سعر CPM المحدد للقناة، وتبقى في رصيد معلق لمدة 24 ساعة قبل انتقالها إلى الرصيد القابل للسحب."
   },
   {
-    q: "ما هما شبكتا الإيداع والسحب المعتمدتان؟",
-    a: "يتم الشحن عبر شبكة USDT - BEP20 (بحد أدنى $10.00 مع إدخال TXID للمراجعة)، ويتم السحب عبر شبكة USDT - TRC20 (بحد أدنى $30.00 ورسوم $3.00)."
+    q: "ما هي حدود ورسوم الإيداع والسحب ونظام الإحالة؟",
+    a: "الإيداع متاح عبر USDT - BEP20 بحد أدنى $10.00 مع رقم المعاملة (TXID) للمراجعة، والسحب عبر USDT - TRC20 بحد أدنى $30.00 ورسوم $3.00. كما يمنح نظام الإحالة عمولة 10% على أرباح الناشرين المُحالين."
   },
   {
-    q: "كيف تُحتسب مكافأة استهلاك الميزانية للمعلن؟",
-    a: "تُحتسب المكافأة تلقائياً بنسبة مئوية من ميزانية الحملة عند اكتمال استهلاكها، ويمكن المطالبة بإضافتها إلى الرصيد فور جاهزيتها."
+    q: "كيف أطلق حملة إعلانية وأستفيد من مكافأة استهلاك الميزانية؟",
+    a: "من قسم الحملات في TG Ads يمكنك إنشاء حملة في 3 خطوات (المحتوى والوسائط، الميزانية والاستهداف، المعاينة والجدولة)، وعند استهلاك ميزانية الحملة بالكامل تصبح مكافأة استهلاك الميزانية جاهزة لإضافتها إلى رصيدك."
   }
 ]);
 
@@ -31,12 +31,18 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-function safeT(key) {
+function safeT(key, fallback = "") {
   try {
-    return typeof t === "function" ? t(key) : key;
+    if (typeof t === "function") {
+      const res = t(key);
+      if (typeof res === "string" && res.trim() !== "" && res !== key) {
+        return res;
+      }
+    }
   } catch {
-    return key;
+    // تجاهل خطأ الترجمة واستخدام القيمة الاحتياطية
   }
+  return fallback || key;
 }
 
 function isAdminTarget(targetOrSection) {
@@ -82,7 +88,8 @@ function setCountBadgeElement(el, count) {
 
 export function formatUsd(amount) {
   const num = Number(amount);
-  return `$${(Number.isFinite(num) ? num : 0).toFixed(2)}`;
+  const safeNum = Number.isFinite(num) ? Math.round(num * 100) / 100 : 0;
+  return `$${safeNum.toFixed(2)}`;
 }
 
 export function formatDate(isoString) {
@@ -141,8 +148,8 @@ export function getTransactionTypeLabel(type) {
   };
   const i18nKey = keyMap[type];
   if (i18nKey) {
-    const translated = safeT(i18nKey);
-    if (translated && translated !== i18nKey) return translated;
+    const translated = safeT(i18nKey, "");
+    if (translated) return translated;
   }
   return fallbackMap[type] || String(type || "");
 }
@@ -434,6 +441,7 @@ export function showAlert(message, type = "success") {
 
 export function showToast(message) {
   const text = String(message ?? "");
+  if (!text) return;
   const container = document.getElementById("toast-container");
   if (container) {
     const toast = document.createElement("div");
@@ -471,14 +479,16 @@ export function renderNotificationsModal(notifications = []) {
   setCountBadgeElement(countEl, items.length);
   setCountBadgeElement(badgeEl, items.length);
 
-  const emptyHtml = `<div class="item-card"><p class="hint-text">${escapeHtml(safeT("noData"))}</p></div>`;
+  const emptyHtml = `<div class="item-card"><p class="hint-text">${escapeHtml(safeT("noData", "لا توجد إشعارات حالياً"))}</p></div>`;
   const renderedHtml = items.length ? items.map(formatNotificationItemHtml).join("") : emptyHtml;
 
-  if (drawerListEl) {
+  if (drawerListEl && drawerListEl.dataset.lastHtml !== renderedHtml) {
+    drawerListEl.dataset.lastHtml = renderedHtml;
     drawerListEl.innerHTML = renderedHtml;
   }
 
-  if (listEl) {
+  if (listEl && listEl.dataset.lastHtml !== renderedHtml) {
+    listEl.dataset.lastHtml = renderedHtml;
     listEl.innerHTML = renderedHtml;
   }
 }
@@ -533,7 +543,7 @@ export function openLanguageModal(onLanguageChanged) {
       ? isSelected
         ? "<span>✓</span>"
         : ""
-      : `<span class="badge-soon">${escapeHtml(safeT("soon") || "Soon")}</span>`;
+      : `<span class="badge-soon">${escapeHtml(safeT("soon", "Soon"))}</span>`;
 
     btn.innerHTML = `<span>${safeFlag} &nbsp; ${safeLabel}</span>${rightBadge}`;
 
@@ -545,7 +555,7 @@ export function openLanguageModal(onLanguageChanged) {
       closeModal();
       requestAnimationFrame(() => updateActiveNavPill());
       if (!lang.active) {
-        showToast(safeT("lang_not_ready"));
+        showToast(safeT("lang_not_ready", "هذه اللغة قيد التجهيز في TG Ads"));
       }
       if (typeof onLanguageChanged === "function") {
         onLanguageChanged(targetLang);
@@ -555,28 +565,24 @@ export function openLanguageModal(onLanguageChanged) {
     wrapper.appendChild(btn);
   });
 
-  openModal(safeT("modal_select_lang"), wrapper);
+  openModal(safeT("modal_select_lang", "اختر اللغة - TG Ads"), wrapper);
 }
 
 export function openFaqModal() {
   const wrapper = document.createElement("div");
   wrapper.className = "cards-stack";
-  wrapper.style.display = "flex";
-  wrapper.style.flexDirection = "column";
   wrapper.style.gap = "10px";
 
-  wrapper.innerHTML = FAQ_ITEMS.map(
+  wrapper.innerHTML = TG_ADS_CORE_FAQ.map(
     (entry) => `
       <div class="item-card">
-        <strong>${escapeHtml(entry.q)}</strong>
-        <p class="hint-text mt-8" style="margin-bottom:0;line-height:1.6;">${escapeHtml(entry.a)}</p>
+        <strong style="display:block;margin-bottom:6px;">${escapeHtml(entry.q)}</strong>
+        <p class="hint-text" style="margin:0;line-height:1.6;">${escapeHtml(entry.a)}</p>
       </div>
     `
   ).join("");
 
-  const titleKey = safeT("modal_faq_title");
-  const modalTitle = titleKey && titleKey !== "modal_faq_title" ? titleKey : "الأسئلة الشائعة — TG Ads";
-  openModal(modalTitle, wrapper);
+  openModal(safeT("modal_faq_title", "الأسئلة الشائعة - TG Ads"), wrapper);
 }
 
 function normalizeSupportTicketsList(payload) {
@@ -631,22 +637,22 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
   const desc = document.createElement("p");
   desc.style.fontSize = "0.9rem";
   desc.style.color = "var(--text-muted)";
-  desc.textContent = safeT("modal_support_desc");
+  desc.textContent = safeT("modal_support_desc", "تواصل مع فريق دعم TG Ads لأي استفسار أو مساعدة.");
 
   const textarea = document.createElement("textarea");
   textarea.className = "modern-input";
   textarea.rows = 4;
-  textarea.placeholder = safeT("placeholder_support_msg");
+  textarea.placeholder = safeT("placeholder_support_msg", "اكتب رسالتك إلى دعم TG Ads...");
 
   const sendBtn = document.createElement("button");
   sendBtn.type = "button";
   sendBtn.className = "primary-btn full-width";
-  sendBtn.textContent = safeT("btn_send_support");
+  sendBtn.textContent = safeT("btn_send_support", "إرسال الرسالة");
 
   const historyHeading = document.createElement("h4");
   historyHeading.style.margin = "4px 0 0";
   historyHeading.style.fontSize = "0.92rem";
-  historyHeading.textContent = "سجل رسائل الدعم والردود — TG Ads";
+  historyHeading.textContent = "سجل رسائل الدعم والردود";
 
   const ticketsBox = document.createElement("div");
   ticketsBox.className = "cards-stack";
@@ -680,17 +686,17 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
         await apiService.sendSupportTicket(msg);
       }
       textarea.value = "";
-      showToast(safeT("support_sent"));
+      showToast(safeT("support_sent", "تم إرسال رسالتك إلى دعم TG Ads"));
       await refreshTicketsHistory();
     } catch (err) {
-      showToast(err?.message || safeT("support_sent"));
+      showToast(err?.message || safeT("support_sent", "تم إرسال رسالتك إلى دعم TG Ads"));
     } finally {
       sendBtn.disabled = false;
     }
   });
 
   container.append(desc, textarea, sendBtn, historyHeading, ticketsBox);
-  openModal(safeT("modal_support_title"), container);
+  openModal(safeT("modal_support_title", "الدعم الفني - TG Ads"), container);
   void refreshTicketsHistory();
 }
 
