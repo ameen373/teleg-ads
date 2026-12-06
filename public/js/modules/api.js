@@ -1,8 +1,3 @@
-const GET_CACHE_TTL_MS = 2500;
-const GET_CACHE_MAX_ENTRIES = 120;
-const getResponseCache = new Map();
-const inFlightGetRequests = new Map();
-
 function getDefaultInitData() {
   try {
     return window?.Telegram?.WebApp?.initData || "";
@@ -52,101 +47,34 @@ function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
 }
 
-function pruneGetCache() {
-  const now = Date.now();
-  for (const [key, entry] of getResponseCache.entries()) {
-    if (!entry || entry.expiresAt <= now) {
-      getResponseCache.delete(key);
-    }
-  }
-  while (getResponseCache.size > GET_CACHE_MAX_ENTRIES) {
-    const oldestKey = getResponseCache.keys().next().value;
-    if (!oldestKey) break;
-    getResponseCache.delete(oldestKey);
-  }
-}
-
-function clearGetCache() {
-  getResponseCache.clear();
-}
-
-function buildCacheKey(url, headers = {}) {
-  const uid = String(headers["x-user-id"] || headers["X-User-Id"] || "");
-  const adminKey = String(headers["x-admin-key"] || "");
-  return `${url}::uid=${uid}::adm=${adminKey ? "1" : "0"}`;
-}
-
 async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Request failed") {
-  const method = String(options.method || "GET").toUpperCase();
-  const isFormData = options.body instanceof FormData;
-  const rawHeaders = {
-    ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(options.headers || {})
-  };
+  try {
+    const isFormData = options.body instanceof FormData;
+    const headers = {
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(options.headers || {})
+    };
 
-  Object.keys(rawHeaders).forEach((key) => {
-    if (rawHeaders[key] === undefined || rawHeaders[key] === null || rawHeaders[key] === "") {
-      delete rawHeaders[key];
-    }
-  });
-
-  const bypassCache =
-    method !== "GET" ||
-    options.cacheBypass === true ||
-    /[?&]forceSync=1(?:&|$)/.test(url);
-
-  const cacheKey = buildCacheKey(url, rawHeaders);
-
-  if (!bypassCache && method === "GET") {
-    pruneGetCache();
-    const cached = getResponseCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.data;
-    }
-    const inflight = inFlightGetRequests.get(cacheKey);
-    if (inflight) {
-      return inflight;
-    }
-  }
-
-  const runFetch = async () => {
-    try {
-      const response = await fetch(url, {
-        ...options,
-        method,
-        headers: rawHeaders
-      });
-
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
+    Object.keys(headers).forEach((key) => {
+      if (headers[key] === undefined || headers[key] === null || headers[key] === "") {
+        delete headers[key];
       }
-
-      if (method !== "GET") {
-        clearGetCache();
-      } else if (!bypassCache) {
-        getResponseCache.set(cacheKey, {
-          data,
-          expiresAt: Date.now() + GET_CACHE_TTL_MS
-        });
-      }
-
-      return data;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error || fallbackPrefix);
-      throw error instanceof Error ? error : new Error(message);
-    }
-  };
-
-  if (!bypassCache && method === "GET") {
-    const promise = runFetch().finally(() => {
-      inFlightGetRequests.delete(cacheKey);
     });
-    inFlightGetRequests.set(cacheKey, promise);
-    return promise;
-  }
 
-  return runFetch();
+    const response = await fetch(url, {
+      ...options,
+      headers
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
+    }
+    return data;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error || fallbackPrefix);
+    throw error instanceof Error ? error : new Error(message);
+  }
 }
 
 export async function requestApi(path, options = {}) {
