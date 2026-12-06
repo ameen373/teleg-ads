@@ -1,10 +1,3 @@
-const USER_ID_STORAGE_KEY = "tg_ads_uid";
-const LEGACY_USER_ID_STORAGE_KEY = "telega_ads_uid";
-const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
-const UPLOAD_REQUEST_TIMEOUT_MS = 30000;
-
-const inflightGetRequests = new Map();
-
 function getDefaultInitData() {
   try {
     return window?.Telegram?.WebApp?.initData || "";
@@ -15,16 +8,7 @@ function getDefaultInitData() {
 
 function getSavedUserId() {
   try {
-    const current = localStorage.getItem(USER_ID_STORAGE_KEY)?.trim();
-    if (current) {
-      return current;
-    }
-    const legacy = localStorage.getItem(LEGACY_USER_ID_STORAGE_KEY)?.trim() || "";
-    if (legacy) {
-      localStorage.setItem(USER_ID_STORAGE_KEY, legacy);
-      return legacy;
-    }
-    return "";
+    return localStorage.getItem("telega_ads_uid")?.trim() || "";
   } catch {
     return "";
   }
@@ -32,10 +16,8 @@ function getSavedUserId() {
 
 function saveUserId(userId) {
   try {
-    const normalized = String(userId || "").trim();
-    if (normalized) {
-      localStorage.setItem(USER_ID_STORAGE_KEY, normalized);
-      localStorage.setItem(LEGACY_USER_ID_STORAGE_KEY, normalized);
+    if (userId) {
+      localStorage.setItem("telega_ads_uid", String(userId).trim());
     }
   } catch {
     // تجاهل أخطاء التخزين في حال عدم توفر localStorage
@@ -47,29 +29,7 @@ function normalizeUserId(value, fallback = "") {
 }
 
 function buildUserIdHeader(userId) {
-  const normalized = normalizeUserId(userId);
-  return normalized ? { "x-user-id": normalized } : {};
-}
-
-function buildAdminKeyHeader(adminKey) {
-  const normalized = String(adminKey || "").trim();
-  return normalized ? { "x-admin-key": normalized } : {};
-}
-
-function createIdempotencyKey() {
-  try {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return `tgads_${crypto.randomUUID()}`;
-    }
-  } catch {
-    // fallback below
-  }
-  return `tgads_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function isMutatingMethod(method = "GET") {
-  const upper = String(method || "GET").toUpperCase();
-  return upper === "POST" || upper === "PUT" || upper === "PATCH" || upper === "DELETE";
+  return userId ? { "x-user-id": String(userId) } : {};
 }
 
 function buildQueryString(paramsObj = {}) {
@@ -87,111 +47,34 @@ function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
 }
 
-function createTimeoutSignal(externalSignal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error("TG Ads request timed out"));
-  }, timeoutMs);
-
-  const onExternalAbort = () => {
-    clearTimeout(timer);
-    controller.abort(externalSignal?.reason || new Error("TG Ads request aborted"));
-  };
-
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      onExternalAbort();
-    } else {
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-  }
-
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timer);
-      if (externalSignal) {
-        externalSignal.removeEventListener("abort", onExternalAbort);
-      }
-    },
-    isTimedOut: () => timedOut
-  };
-}
-
 async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Request failed") {
-  const method = String(options.method || "GET").toUpperCase();
-  const isFormData = options.body instanceof FormData;
-  const timeoutMs =
-    typeof options.timeoutMs === "number" && options.timeoutMs > 0
-      ? options.timeoutMs
-      : isFormData
-        ? UPLOAD_REQUEST_TIMEOUT_MS
-        : DEFAULT_REQUEST_TIMEOUT_MS;
-
-  const headers = {
-    ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(isMutatingMethod(method) && !options.headers?.["Idempotency-Key"] && !options.headers?.["idempotency-key"]
-      ? { "Idempotency-Key": createIdempotencyKey() }
-      : {}),
-    ...(options.headers || {})
-  };
-
-  Object.keys(headers).forEach((key) => {
-    if (headers[key] === undefined || headers[key] === null || headers[key] === "") {
-      delete headers[key];
-    }
-  });
-
-  const { timeoutMs: _ignoredTimeout, dedupe: _ignoredDedupe, ...fetchOptions } = options;
-  const { signal, cleanup, isTimedOut } = createTimeoutSignal(options.signal, timeoutMs);
-
   try {
-    const response = await fetch(url, {
-      ...fetchOptions,
-      method,
-      headers,
-      signal
+    const isFormData = options.body instanceof FormData;
+    const headers = {
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(options.headers || {})
+    };
+
+    Object.keys(headers).forEach((key) => {
+      if (headers[key] === undefined || headers[key] === null || headers[key] === "") {
+        delete headers[key];
+      }
     });
 
-    const rawText = await response.text().catch(() => "");
-    let data = {};
-    if (rawText) {
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        data = {};
-      }
-    }
+    const response = await fetch(url, {
+      ...options,
+      headers
+    });
 
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
     }
     return data;
   } catch (error) {
-    if (isTimedOut()) {
-      throw new Error(`${fallbackPrefix}: انتهت مهلة الاتصال بالخادم`);
-    }
     const message = error instanceof Error ? error.message : String(error || fallbackPrefix);
     throw error instanceof Error ? error : new Error(message);
-  } finally {
-    cleanup();
   }
-}
-
-async function executeDedupedGet(dedupeKey, executor) {
-  if (inflightGetRequests.has(dedupeKey)) {
-    return inflightGetRequests.get(dedupeKey);
-  }
-  const promise = Promise.resolve()
-    .then(executor)
-    .finally(() => {
-      inflightGetRequests.delete(dedupeKey);
-    });
-  inflightGetRequests.set(dedupeKey, promise);
-  return promise;
 }
 
 export async function requestApi(path, options = {}) {
@@ -199,34 +82,24 @@ export async function requestApi(path, options = {}) {
   const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
   const liveInitData = getDefaultInitData();
   const initData = options.initData || liveInitData;
-  const method = String(options.method || "GET").toUpperCase();
 
   const mergedOptions = {
     ...options,
-    method,
     headers: {
       ...(initData ? { "X-Telegram-Init-Data": initData } : {}),
       ...(options.headers || {})
     }
   };
 
-  const url = `/api${normalizedPath}`;
-  if (method === "GET" && options.dedupe !== false && !options.signal) {
-    const authMarker = mergedOptions.headers["x-user-id"] || mergedOptions.headers["x-admin-key"] || "";
-    return executeDedupedGet(`${method}:${url}:${authMarker}`, () =>
-      executeHttpRequest(url, mergedOptions, "TG Ads Request failed")
-    );
-  }
-
-  return executeHttpRequest(url, mergedOptions, "TG Ads Request failed");
+  return executeHttpRequest(`/api${normalizedPath}`, mergedOptions, "TG Ads Request failed");
 }
 
 export class ApiService {
   constructor(initData = "", options = {}) {
     this.initData = initData || getDefaultInitData() || "";
     this.baseUrl = String(options.baseUrl || "/api").replace(/\/+$/, "");
-    this.defaultUserId = options.userId ? String(options.userId).trim() : "";
-    this.defaultAdminKey = options.adminKey ? String(options.adminKey).trim() : "";
+    this.defaultUserId = options.userId ? String(options.userId) : "";
+    this.defaultAdminKey = options.adminKey ? String(options.adminKey) : "";
   }
 
   get userId() {
@@ -234,7 +107,7 @@ export class ApiService {
   }
 
   set userId(value) {
-    this.defaultUserId = value ? String(value).trim() : "";
+    this.defaultUserId = value ? String(value) : "";
     if (this.defaultUserId) {
       saveUserId(this.defaultUserId);
     }
@@ -245,7 +118,7 @@ export class ApiService {
   }
 
   set adminKey(value) {
-    this.defaultAdminKey = value ? String(value).trim() : "";
+    this.defaultAdminKey = value ? String(value) : "";
   }
 
   setUserId(userId) {
@@ -264,36 +137,21 @@ export class ApiService {
     return normalizeUserId(explicitUserId, this.defaultUserId);
   }
 
-  resolveAdminKey(explicitAdminKey = "") {
-    return String(explicitAdminKey || this.defaultAdminKey || "").trim();
-  }
-
   async request(endpoint, options = {}) {
     const rawEndpoint = String(endpoint || "");
     const normalizedEndpoint = rawEndpoint.startsWith("/") ? rawEndpoint : `/${rawEndpoint}`;
     const fullUrl = `${this.baseUrl}${normalizedEndpoint}`;
     const effectiveInitData = this.resolveInitData(options.initData);
-    const method = String(options.method || "GET").toUpperCase();
 
     try {
       const mergedOptions = {
         ...options,
-        method,
         headers: {
           ...(effectiveInitData ? { "X-Telegram-Init-Data": effectiveInitData } : {}),
           ...buildUserIdHeader(this.defaultUserId),
-          ...buildAdminKeyHeader(this.defaultAdminKey),
           ...(options.headers || {})
         }
       };
-
-      if (method === "GET" && options.dedupe !== false && !options.signal) {
-        const authMarker =
-          mergedOptions.headers["x-user-id"] || mergedOptions.headers["x-admin-key"] || "";
-        return await executeDedupedGet(`${method}:${fullUrl}:${authMarker}`, () =>
-          executeHttpRequest(fullUrl, mergedOptions, "TG Ads HTTP")
-        );
-      }
 
       return await executeHttpRequest(fullUrl, mergedOptions, "TG Ads HTTP");
     } catch (error) {
@@ -305,19 +163,13 @@ export class ApiService {
 
   // ==================== Meta & Auth & Notifications ====================
 
-  getMeta(options = {}) {
-    return this.request("/meta", options);
+  getMeta() {
+    return this.request("/meta");
   }
 
-  syncUser(userPayload = {}, options = {}) {
-    const uid = this.resolveUserId(userPayload?.userId || userPayload?.telegramId || userPayload?.id);
+  syncUser(userPayload = {}) {
     return this.request("/auth/sync", {
-      ...options,
       method: "POST",
-      headers: {
-        ...buildUserIdHeader(uid),
-        ...(options.headers || {})
-      },
       body: JSON.stringify(userPayload)
     });
   }
@@ -328,14 +180,10 @@ export class ApiService {
       isTgObject ? userIdOrTelegramUser?.id : userIdOrTelegramUser
     );
 
-    if (resolvedUserId) {
-      this.defaultUserId = resolvedUserId;
-      saveUserId(resolvedUserId);
-    }
+    if (resolvedUserId) saveUserId(resolvedUserId);
 
     const payload = isTgObject
       ? {
-          ...(resolvedUserId ? { userId: resolvedUserId } : {}),
           name:
             [userIdOrTelegramUser.first_name, userIdOrTelegramUser.last_name]
               .filter(Boolean)
@@ -363,12 +211,7 @@ export class ApiService {
       ...resolveForceSyncParam(options)
     });
     return this.request(`/stats/live${qs}`, {
-      ...options,
-      dedupe: options?.forceSync === true ? false : options?.dedupe,
-      headers: {
-        ...buildUserIdHeader(resolvedUserId),
-        ...(options?.headers || {})
-      }
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
@@ -389,12 +232,9 @@ export class ApiService {
     });
   }
 
-  markNotificationsRead(userId = "") {
-    const resolvedUserId = this.resolveUserId(userId);
+  markNotificationsRead() {
     return this.request("/notifications/read", {
-      method: "POST",
-      headers: buildUserIdHeader(resolvedUserId),
-      body: JSON.stringify(resolvedUserId ? { userId: resolvedUserId } : {})
+      method: "POST"
     });
   }
 
@@ -406,15 +246,10 @@ export class ApiService {
     });
   }
 
-  sendSupportTicket(message, userId = "") {
-    const resolvedUserId = this.resolveUserId(userId);
+  sendSupportTicket(message) {
     return this.request("/support", {
       method: "POST",
-      headers: buildUserIdHeader(resolvedUserId),
-      body: JSON.stringify({
-        message,
-        ...(resolvedUserId ? { userId: resolvedUserId } : {})
-      })
+      body: JSON.stringify({ message })
     });
   }
 
@@ -422,9 +257,7 @@ export class ApiService {
 
   getChannels(options = { forceSync: false }) {
     const qs = buildQueryString(resolveForceSyncParam(options));
-    return this.request(`/channels${qs}`, {
-      dedupe: options?.forceSync === true ? false : options?.dedupe
-    });
+    return this.request(`/channels${qs}`);
   }
 
   addChannel(usernameOrPayload) {
@@ -432,10 +265,8 @@ export class ApiService {
       usernameOrPayload && typeof usernameOrPayload === "object"
         ? usernameOrPayload
         : { username: usernameOrPayload };
-    const ownerId = this.resolveUserId(body?.ownerTelegramId || body?.ownerId || body?.userId);
     return this.request("/channels", {
       method: "POST",
-      headers: buildUserIdHeader(ownerId),
       body: JSON.stringify(body)
     });
   }
@@ -447,11 +278,7 @@ export class ApiService {
       ...resolveForceSyncParam(options)
     });
     return this.request(`/channels${qs}`, {
-      dedupe: options?.forceSync === true ? false : options?.dedupe,
-      headers: {
-        ...buildUserIdHeader(resolvedOwnerId),
-        ...(options?.headers || {})
-      }
+      headers: buildUserIdHeader(resolvedOwnerId)
     });
   }
 
@@ -460,7 +287,6 @@ export class ApiService {
     const qs = buildQueryString({ userId: resolvedUserId, channel: channelHint });
 
     return this.request(`/channels/detected${qs}`, {
-      dedupe: false,
       headers: buildUserIdHeader(resolvedUserId)
     });
   }
@@ -469,13 +295,12 @@ export class ApiService {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({ userId: resolvedUserId });
     return this.request(`/channels/detected${qs}`, {
-      dedupe: false,
       headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
   configureChannel(payload = {}) {
-    const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.ownerTelegramId || payload?.userId);
+    const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.userId);
     return this.request("/channels/configure", {
       method: "POST",
       headers: buildUserIdHeader(resolvedUserId),
@@ -495,10 +320,8 @@ export class ApiService {
   }
 
   updateChannel(channelId, payload = {}) {
-    const ownerId = this.resolveUserId(payload?.ownerTelegramId || payload?.ownerId || payload?.userId);
     return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}`, {
       method: "PATCH",
-      headers: buildUserIdHeader(ownerId),
       body: JSON.stringify(payload)
     });
   }
@@ -515,23 +338,18 @@ export class ApiService {
     fd.append("media", file);
     return this.request("/media/upload", {
       method: "POST",
-      body: fd,
-      timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS
+      body: fd
     });
   }
 
   getCampaigns(options = { forceSync: false }) {
     const qs = buildQueryString(resolveForceSyncParam(options));
-    return this.request(`/campaigns${qs}`, {
-      dedupe: options?.forceSync === true ? false : options?.dedupe
-    });
+    return this.request(`/campaigns${qs}`);
   }
 
   createCampaign(payload = {}) {
-    const uid = this.resolveUserId(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId);
     return this.request("/campaigns", {
       method: "POST",
-      headers: buildUserIdHeader(uid),
       body: JSON.stringify(payload)
     });
   }
@@ -560,11 +378,7 @@ export class ApiService {
       ...resolveForceSyncParam(options)
     });
     return this.request(`/campaigns${qs}`, {
-      dedupe: options?.forceSync === true ? false : options?.dedupe,
-      headers: {
-        ...buildUserIdHeader(resolvedId),
-        ...(options?.headers || {})
-      }
+      headers: buildUserIdHeader(resolvedId)
     });
   }
 
@@ -572,17 +386,14 @@ export class ApiService {
     const resolvedId = this.resolveUserId(advertiserId);
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/resume`, {
       method: "POST",
-      headers: buildUserIdHeader(resolvedId),
       body: JSON.stringify({ advertiserId: resolvedId || advertiserId, addBudget })
     });
   }
 
-  settleCampaign(campaignId, spentUsd, advertiserId = "") {
-    const resolvedId = this.resolveUserId(advertiserId);
+  settleCampaign(campaignId, spentUsd) {
     const body = spentUsd !== undefined ? { spentUsd } : {};
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/settle`, {
       method: "POST",
-      headers: buildUserIdHeader(resolvedId),
       body: JSON.stringify(body)
     });
   }
@@ -590,9 +401,7 @@ export class ApiService {
   getPublishLogs(userId = "") {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({ userId: resolvedUserId });
-    return this.request(`/logs/publications${qs}`, {
-      headers: buildUserIdHeader(resolvedUserId)
-    });
+    return this.request(`/logs/publications${qs}`);
   }
 
   // ==================== Wallet & Referrals ====================
@@ -606,11 +415,7 @@ export class ApiService {
     });
 
     return this.request(`/wallet/overview${qs}`, {
-      dedupe: options?.forceSync === true ? false : options?.dedupe,
-      headers: {
-        ...buildUserIdHeader(resolvedUserId),
-        ...(options?.headers || {})
-      }
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
@@ -621,11 +426,7 @@ export class ApiService {
       ...resolveForceSyncParam(options)
     });
     return this.request(`/wallet/budget-rewards${qs}`, {
-      dedupe: options?.forceSync === true ? false : options?.dedupe,
-      headers: {
-        ...buildUserIdHeader(resolvedUserId),
-        ...(options?.headers || {})
-      }
+      headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
@@ -700,115 +501,80 @@ export class ApiService {
 
   // ==================== TG Ads Admin ====================
 
-  getAdminStats(adminKey = "") {
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
-    return this.request("/admin/stats", {
-      headers: buildAdminKeyHeader(resolvedAdminKey)
-    });
+  getAdminStats() {
+    return this.request("/admin/stats");
   }
 
-  sendAdminBroadcast(message, adminKey = "") {
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+  sendAdminBroadcast(message) {
     return this.request("/admin/broadcast", {
       method: "POST",
-      headers: buildAdminKeyHeader(resolvedAdminKey),
       body: JSON.stringify({ message })
     });
   }
 
-  getAdminSupportTickets(adminKey = "") {
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
-    return this.request("/admin/support", {
-      headers: buildAdminKeyHeader(resolvedAdminKey)
-    });
+  getAdminSupportTickets() {
+    return this.request("/admin/support");
   }
 
-  replySupportTicket(ticketId, reply, adminKey = "") {
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+  replySupportTicket(ticketId, reply) {
     const safeId = encodeURIComponent(String(ticketId ?? ""));
     return this.request(`/admin/support/${safeId}/reply`, {
       method: "POST",
-      headers: buildAdminKeyHeader(resolvedAdminKey),
       body: JSON.stringify({ reply })
     });
   }
 
   fetchAdminOverview(adminKey) {
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
-    if (resolvedAdminKey) {
-      this.defaultAdminKey = resolvedAdminKey;
-    }
+    const resolvedAdminKey = String(adminKey || this.defaultAdminKey || "").trim();
     return this.request("/admin/overview", {
-      headers: buildAdminKeyHeader(resolvedAdminKey)
+      headers: resolvedAdminKey ? { "x-admin-key": resolvedAdminKey } : {}
     });
   }
 
   reviewDeposit(adminKey, depositId, decision, adminNote = "") {
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+    const resolvedAdminKey = String(adminKey || this.defaultAdminKey || "").trim();
     const safeId = encodeURIComponent(String(depositId ?? ""));
     return this.request(`/admin/deposits/${safeId}/review`, {
       method: "POST",
-      headers: buildAdminKeyHeader(resolvedAdminKey),
+      headers: resolvedAdminKey ? { "x-admin-key": resolvedAdminKey } : {},
       body: JSON.stringify({ decision, adminNote })
     });
   }
 
   updateWithdrawalStep(adminKey, withdrawalId, payload = {}) {
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+    const resolvedAdminKey = String(adminKey || this.defaultAdminKey || "").trim();
     const safeId = encodeURIComponent(String(withdrawalId ?? ""));
     return this.request(`/admin/withdrawals/${safeId}/step`, {
       method: "POST",
-      headers: buildAdminKeyHeader(resolvedAdminKey),
+      headers: resolvedAdminKey ? { "x-admin-key": resolvedAdminKey } : {},
       body: JSON.stringify(payload)
     });
   }
 
-  getPendingAdminChannels(adminId = "", adminKey = "") {
+  getPendingAdminChannels(adminId = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     const qs = buildQueryString({ adminId: resolvedAdminId });
-    return this.request(`/admin/channels/pending${qs}`, {
-      headers: {
-        ...buildUserIdHeader(resolvedAdminId),
-        ...buildAdminKeyHeader(resolvedAdminKey)
-      }
-    });
+    return this.request(`/admin/channels/pending${qs}`);
   }
 
-  decideChannel(channelId, adminId = "", decision = "", adminKey = "") {
+  decideChannel(channelId, adminId = "", decision = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     return this.request(`/admin/channels/${encodeURIComponent(String(channelId ?? ""))}/decision`, {
       method: "POST",
-      headers: {
-        ...buildUserIdHeader(resolvedAdminId),
-        ...buildAdminKeyHeader(resolvedAdminKey)
-      },
       body: JSON.stringify({ adminId: resolvedAdminId || adminId, decision })
     });
   }
 
-  getAdminHealth(adminId = "", adminKey = "") {
+  getAdminHealth(adminId = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     const qs = buildQueryString({ adminId: resolvedAdminId });
-    return this.request(`/admin/health${qs}`, {
-      headers: {
-        ...buildUserIdHeader(resolvedAdminId),
-        ...buildAdminKeyHeader(resolvedAdminKey)
-      }
-    });
+    return this.request(`/admin/health${qs}`);
   }
 
-  createBackup(adminId = "", adminKey = "") {
+  createBackup(adminId = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
-    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     return this.request("/admin/backup", {
       method: "POST",
-      headers: {
-        ...buildUserIdHeader(resolvedAdminId),
-        ...buildAdminKeyHeader(resolvedAdminKey)
-      },
       body: JSON.stringify({ adminId: resolvedAdminId || adminId })
     });
   }
