@@ -29,7 +29,7 @@ export const ALL_19_LANGUAGES = SUPPORTED_LANGUAGES.map((item) => ({
 }));
 
 const STORAGE_KEY = "tg_ads_lang";
-const LEGACY_STORAGE_KEY = "telega_ads_lang";
+const LEGACY_STORAGE_KEYS = ["telega_ads_lang"];
 const FALLBACK_LANG = "ar";
 const dictionaries = { ar, en };
 
@@ -90,14 +90,17 @@ function getBrowserLang() {
 }
 
 function readSavedLang() {
-  const currentSaved = normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
-  if (currentSaved) return currentSaved;
+  const primary = normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
+  if (primary) return primary;
 
-  const legacySaved = normalizeSupportedLang(safeLocalStorageGet(LEGACY_STORAGE_KEY));
-  if (legacySaved) {
-    safeLocalStorageSet(STORAGE_KEY, legacySaved);
-    return legacySaved;
+  for (const legacyKey of LEGACY_STORAGE_KEYS) {
+    const legacy = normalizeSupportedLang(safeLocalStorageGet(legacyKey));
+    if (legacy) {
+      safeLocalStorageSet(STORAGE_KEY, legacy);
+      return legacy;
+    }
   }
+
   return null;
 }
 
@@ -164,15 +167,6 @@ export function setLanguage(langCode) {
   currentLang = target;
   writeSavedLang(target);
   applyTranslations();
-
-  try {
-    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-      window.dispatchEvent(new CustomEvent("tg:language-changed", { detail: { lang: target } }));
-    }
-  } catch {
-    // تجاهل أخطاء الحدث في البيئات غير الداعمة
-  }
-
   return target;
 }
 
@@ -199,17 +193,26 @@ export function t(key) {
   }
 }
 
-function applyAttributeTranslations(attrName, applyFn) {
-  document.querySelectorAll(`[${attrName}]`).forEach((el) => {
+export function getFaqItems() {
+  const items = t("faqItems");
+  return Array.isArray(items) ? items : [];
+}
+
+function applyAttributeTranslations(selector, applyFn) {
+  const nodes = document.querySelectorAll(selector);
+  if (!nodes.length) return;
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const el = nodes[i];
     try {
-      const key = el.getAttribute(attrName);
-      if (key) {
-        applyFn(el, t(key));
+      const text = applyFn(el);
+      if (typeof text === "string" && el.textContent !== text) {
+        el.textContent = text;
       }
     } catch {
       // تجاهل خطأ عنصر فردي دون تعطيل بقية العناصر
     }
-  });
+  }
 }
 
 export function applyTranslations() {
@@ -217,36 +220,63 @@ export function applyTranslations() {
     if (typeof document === "undefined") return;
 
     const dict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
+    const nextLang = currentLang;
+    const nextDir = resolveDir(nextLang, dict);
 
-    document.documentElement.lang = currentLang;
-    document.documentElement.dir = resolveDir(currentLang, dict);
+    if (document.documentElement.lang !== nextLang) {
+      document.documentElement.lang = nextLang;
+    }
+    if (document.documentElement.dir !== nextDir) {
+      document.documentElement.dir = nextDir;
+    }
 
     const flagEl = document.getElementById("current-flag");
-    if (flagEl && dict.flag) {
+    if (flagEl && dict.flag && flagEl.textContent !== dict.flag) {
       flagEl.textContent = dict.flag;
     }
 
-    applyAttributeTranslations("data-i18n", (el, text) => {
-      el.textContent = text;
+    applyAttributeTranslations("[data-i18n]", (el) => {
+      const key = el.getAttribute("data-i18n");
+      if (!key) return null;
+      const val = t(key);
+      return typeof val === "string" ? val : null;
     });
 
-    applyAttributeTranslations("data-i18n-placeholder", (el, text) => {
-      el.setAttribute("placeholder", text);
-    });
+    const placeholderNodes = document.querySelectorAll("[data-i18n-placeholder]");
+    for (let i = 0; i < placeholderNodes.length; i += 1) {
+      const el = placeholderNodes[i];
+      try {
+        const key = el.getAttribute("data-i18n-placeholder");
+        if (!key) continue;
+        const val = t(key);
+        if (typeof val === "string" && el.getAttribute("placeholder") !== val) {
+          el.setAttribute("placeholder", val);
+        }
+      } catch {
+        // تجاهل خطأ عنصر فردي
+      }
+    }
 
-    applyAttributeTranslations("data-i18n-aria", (el, text) => {
-      el.setAttribute("aria-label", text);
-    });
+    const ariaNodes = document.querySelectorAll("[data-i18n-aria-label]");
+    for (let i = 0; i < ariaNodes.length; i += 1) {
+      const el = ariaNodes[i];
+      try {
+        const key = el.getAttribute("data-i18n-aria-label");
+        if (!key) continue;
+        const val = t(key);
+        if (typeof val === "string" && el.getAttribute("aria-label") !== val) {
+          el.setAttribute("aria-label", val);
+        }
+      } catch {
+        // تجاهل خطأ عنصر فردي
+      }
+    }
 
-    applyAttributeTranslations("data-i18n-title", (el, text) => {
-      el.setAttribute("title", text);
-    });
-
-    const toggleLabel = currentLang === "ar" ? "EN" : "AR";
+    const toggleLabel = nextLang === "ar" ? "EN" : "AR";
     ["langToggleBtn", "btn-toggle-lang"].forEach((id) => {
       try {
         const btn = document.getElementById(id);
-        if (btn) {
+        if (btn && btn.textContent !== toggleLabel) {
           btn.textContent = toggleLabel;
         }
       } catch {
