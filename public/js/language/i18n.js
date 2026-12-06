@@ -28,8 +28,7 @@ export const ALL_19_LANGUAGES = SUPPORTED_LANGUAGES.map((item) => ({
   label: `${item.flag} ${item.label}`
 }));
 
-const STORAGE_KEY = "tg_ads_lang";
-const LEGACY_STORAGE_KEYS = ["telega_ads_lang"];
+const STORAGE_KEY = "telega_ads_lang";
 const FALLBACK_LANG = "ar";
 const dictionaries = { ar, en };
 
@@ -90,18 +89,7 @@ function getBrowserLang() {
 }
 
 function readSavedLang() {
-  const primary = normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
-  if (primary) return primary;
-
-  for (const legacyKey of LEGACY_STORAGE_KEYS) {
-    const legacy = normalizeSupportedLang(safeLocalStorageGet(legacyKey));
-    if (legacy) {
-      safeLocalStorageSet(STORAGE_KEY, legacy);
-      return legacy;
-    }
-  }
-
-  return null;
+  return normalizeSupportedLang(safeLocalStorageGet(STORAGE_KEY));
 }
 
 function writeSavedLang(langCode) {
@@ -193,26 +181,17 @@ export function t(key) {
   }
 }
 
-export function getFaqItems() {
-  const items = t("faqItems");
-  return Array.isArray(items) ? items : [];
-}
-
 function applyAttributeTranslations(selector, applyFn) {
-  const nodes = document.querySelectorAll(selector);
-  if (!nodes.length) return;
-
-  for (let i = 0; i < nodes.length; i += 1) {
-    const el = nodes[i];
+  document.querySelectorAll(selector).forEach((el) => {
     try {
-      const text = applyFn(el);
-      if (typeof text === "string" && el.textContent !== text) {
-        el.textContent = text;
+      const key = el.getAttribute(selector.slice(1, -1));
+      if (key) {
+        applyFn(el, t(key));
       }
     } catch {
       // تجاهل خطأ عنصر فردي دون تعطيل بقية العناصر
     }
-  }
+  });
 }
 
 export function applyTranslations() {
@@ -220,63 +199,28 @@ export function applyTranslations() {
     if (typeof document === "undefined") return;
 
     const dict = dictionaries[currentLang] || dictionaries[FALLBACK_LANG];
-    const nextLang = currentLang;
-    const nextDir = resolveDir(nextLang, dict);
 
-    if (document.documentElement.lang !== nextLang) {
-      document.documentElement.lang = nextLang;
-    }
-    if (document.documentElement.dir !== nextDir) {
-      document.documentElement.dir = nextDir;
-    }
+    document.documentElement.lang = currentLang;
+    document.documentElement.dir = resolveDir(currentLang, dict);
 
     const flagEl = document.getElementById("current-flag");
-    if (flagEl && dict.flag && flagEl.textContent !== dict.flag) {
+    if (flagEl && dict.flag) {
       flagEl.textContent = dict.flag;
     }
 
-    applyAttributeTranslations("[data-i18n]", (el) => {
-      const key = el.getAttribute("data-i18n");
-      if (!key) return null;
-      const val = t(key);
-      return typeof val === "string" ? val : null;
+    applyAttributeTranslations("[data-i18n]", (el, text) => {
+      el.textContent = text;
     });
 
-    const placeholderNodes = document.querySelectorAll("[data-i18n-placeholder]");
-    for (let i = 0; i < placeholderNodes.length; i += 1) {
-      const el = placeholderNodes[i];
-      try {
-        const key = el.getAttribute("data-i18n-placeholder");
-        if (!key) continue;
-        const val = t(key);
-        if (typeof val === "string" && el.getAttribute("placeholder") !== val) {
-          el.setAttribute("placeholder", val);
-        }
-      } catch {
-        // تجاهل خطأ عنصر فردي
-      }
-    }
+    applyAttributeTranslations("[data-i18n-placeholder]", (el, text) => {
+      el.setAttribute("placeholder", text);
+    });
 
-    const ariaNodes = document.querySelectorAll("[data-i18n-aria-label]");
-    for (let i = 0; i < ariaNodes.length; i += 1) {
-      const el = ariaNodes[i];
-      try {
-        const key = el.getAttribute("data-i18n-aria-label");
-        if (!key) continue;
-        const val = t(key);
-        if (typeof val === "string" && el.getAttribute("aria-label") !== val) {
-          el.setAttribute("aria-label", val);
-        }
-      } catch {
-        // تجاهل خطأ عنصر فردي
-      }
-    }
-
-    const toggleLabel = nextLang === "ar" ? "EN" : "AR";
+    const toggleLabel = currentLang === "ar" ? "EN" : "AR";
     ["langToggleBtn", "btn-toggle-lang"].forEach((id) => {
       try {
         const btn = document.getElementById(id);
-        if (btn && btn.textContent !== toggleLabel) {
+        if (btn) {
           btn.textContent = toggleLabel;
         }
       } catch {
