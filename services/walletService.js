@@ -1,10 +1,16 @@
 import crypto from "crypto";
 import {
   USER_ROLES,
+  TRANSACTION_TYPES,
+  TRANSACTION_STATUS,
+  BUDGET_REWARD_STATUS,
   roundMoney,
+  roundExact,
+  calculateBudgetReward,
   createUserRecord,
   createEarningHoldRecord,
-  createTransactionRecord
+  createTransactionRecord,
+  createBudgetRewardClaimRecord
 } from "../models.js";
 import { config, isUserAdmin } from "../config/envConfig.js";
 import { collections, db } from "../config/firebaseConfig.js";
@@ -168,9 +174,229 @@ export async function releaseMatureEarningsForUser(uid) {
   });
 }
 
+export async function claimBudgetReward(advertiserId, campaignId) {
+  const safeAdvertiserId = String(advertiserId || "").trim();
+  const safeCampaignId = String(campaignId || "").trim();
+
+  if (!safeAdvertiserId) {
+    const err = new Error("معرّف المعلن مطلوب للمطالبة بالمكافأة");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!safeCampaignId) {
+    const err = new Error("معرّف الحملة مطلوب للمطالبة بالمكافأة");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await ensureUserDoc(safeAdvertiserId, {
+    telegram_user_id: safeAdvertiserId,
+    telegramId: safeAdvertiserId
+  });
+
+  const campaignRef = collections.campaigns.doc(safeCampaignId);
+  const userRef = collections.users.doc(safeAdvertiserId);
+  const claimsCollection =
+    collections.budgetRewardClaims || db.collection("budget_reward_claims");
+
+  return db.runTransaction(async (tx) => {
+    const [campSnap, userSnap] = await Promise.all([
+      tx.get(campaignRef),
+      tx.get(userRef)
+    ]);
+
+    if (!campSnap.exists) {
+      const err = new Error("الحملة الإعلانية غير موجودة");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    if (!userSnap.exists) {
+      const err = new Error("حساب المعلن غير موجود");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const campData = campSnap.data() || {};
+    const ownerId = String(
+      campData.advertiserId ?? campData.advertiserTelegramId ?? ""
+    ).trim();
+
+    if (!ownerId || ownerId !== safeAdvertiserId) {
+      const err = new Error("غير مصرح لك بالمطالبة بمكافأة هذه الحملة");
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const totalBudgetUsd = roundMoney(
+      campData.budgetUsd ?? campData.totalBudget ?? campData.budget ?? 0
+    );
+    const spentBudgetUsd = roundMoney(
+      campData.spentUsd ?? campData.spentBudget ?? campData.spentAmount ?? 0
+    );
+    const remainingBudgetUsd = roundMoney(
+      campData.remainingBudgetUsd ??
+        campData.remainingBudget ??
+        Math.max(0, totalBudgetUsd - spentBudgetUsd)
+    );
+
+    const isBudgetExhausted =
+      totalBudgetUsd > 0 &&
+      (remainingBudgetUsd <= 0 || spentBudgetUsd >= totalBudgetUsd);
+
+    const rewardCalc = calculateBudgetReward(
+      totalBudgetUsd,
+      spentBudgetUsd,
+      isBudgetExhausted
+    );
+
+    const rewardRate = roundExact(
+      campData.budgetRewardRate ?? rewardCalc.rewardRate,
+      4
+    );
+    const rewardPercentage = Number(
+      campData.budgetRewardPercentage ?? rewardCalc.rewardPercentage
+    );
+    const rewardAmountUsd = roundMoney(
+      campData.budgetRewardAmountUsd ?? roundMoney(totalBudgetUsd * rewardRate)
+    );
+
+    const currentStatus = Object.values(BUDGET_REWARD_STATUS).includes(
+      campData.budgetRewardStatus
+    )
+      ? campData.budgetRewardStatus
+      : campData.budgetRewardClaimed === true || campData.budgetRewardClaimedAt
+        ? BUDGET_REWARD_STATUS.CLAIMED
+        : isBudgetExhausted
+          ? BUDGET_REWARD_STATUS.CLAIMABLE
+          : BUDGET_REWARD_STATUS.PENDING;
+
+    if (
+      currentStatus === BUDGET_REWARD_STATUS.CLAIMED ||
+      campData.budgetRewardClaimed === true ||
+      Boolean(campData.budgetRewardClaimedAt) ||
+      Boolean(campData.budgetRewardClaimId)
+    ) {
+      const err = new Error("تمت المطالبة بمكافأة هذه الحملة وإضافتها إلى رصيدك مسبقاً");
+      err.statusCode = 409;
+      throw err;
+    }
+
+    if (currentStatus !== BUDGET_REWARD_STATUS.CLAIMABLE || !isBudgetExhausted) {
+      const err = new Error(
+        "المكافأة غير متاحة للمطالبة بعد؛ يجب استهلاك ميزانية الحملة بالكامل أولاً"
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (rewardAmountUsd <= 0) {
+      const err = new Error("قيمة المكافأة المحسوبة غير صالحة للصرف");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const nowIso = new Date().toISOString();
+    const claimId = generateId("rwclaim");
+    const txId = generateId("tx");
+
+    const userData = userSnap.data() || {};
+    const currentBalance = roundMoney(
+      userData.balanceUsd ?? userData.advertiserBalance ?? 0
+    );
+    const nextBalance = roundMoney(currentBalance + rewardAmountUsd);
+
+    const currentClaimable = roundMoney(userData.claimableBudgetRewardsUsd ?? 0);
+    const nextClaimable = roundMoney(Math.max(0, currentClaimable - rewardAmountUsd));
+
+    const currentClaimedTotal = roundMoney(
+      userData.claimedBudgetRewardsUsd ?? userData.totalBudgetRewardsClaimedUsd ?? 0
+    );
+    const nextClaimedTotal = roundMoney(currentClaimedTotal + rewardAmountUsd);
+
+    const claimRecord = createBudgetRewardClaimRecord({
+      id: claimId,
+      userId: safeAdvertiserId,
+      advertiserId: safeAdvertiserId,
+      campaignId: safeCampaignId,
+      campaignTitle: String(campData.title || "").trim(),
+      campaignBudgetUsd: totalBudgetUsd,
+      spentBudgetUsd,
+      tierId: String(campData.budgetRewardTierId || rewardCalc.tierId),
+      rewardRate,
+      rewardPercentage,
+      rewardAmountUsd,
+      amountUsd: rewardAmountUsd,
+      status: BUDGET_REWARD_STATUS.CLAIMED,
+      creditedToWallet: "advertiser",
+      transactionId: txId,
+      notes: `مطالبة بمكافأة استهلاك ميزانية الحملة (${rewardPercentage}%)`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      claimedAt: nowIso
+    });
+
+    const transactionRecord = createTransactionRecord({
+      id: txId,
+      userId: safeAdvertiserId,
+      userTelegramId: safeAdvertiserId,
+      walletType: "advertiser",
+      type: TRANSACTION_TYPES.BUDGET_REWARD,
+      status: TRANSACTION_STATUS.COMPLETED,
+      amountUsd: rewardAmountUsd,
+      feeUsd: 0,
+      netAmountUsd: rewardAmountUsd,
+      campaignId: safeCampaignId,
+      rewardClaimId: claimId,
+      notes: `مكافأة استهلاك الميزانية (${rewardPercentage}%) للحملة "${String(campData.title || safeCampaignId).trim()}"`,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    tx.set(claimsCollection.doc(claimId), claimRecord);
+    tx.set(collections.transactions.doc(txId), transactionRecord);
+
+    tx.update(campaignRef, {
+      budgetRewardTierId: String(campData.budgetRewardTierId || rewardCalc.tierId),
+      budgetRewardRate: rewardRate,
+      budgetRewardPercentage: rewardPercentage,
+      budgetRewardAmountUsd: rewardAmountUsd,
+      budgetRewardStatus: BUDGET_REWARD_STATUS.CLAIMED,
+      budgetRewardClaimed: true,
+      budgetRewardClaimedAt: nowIso,
+      budgetRewardClaimId: claimId,
+      updatedAt: Date.now()
+    });
+
+    tx.update(userRef, {
+      balanceUsd: nextBalance,
+      advertiserBalance: nextBalance,
+      claimableBudgetRewardsUsd: nextClaimable,
+      claimedBudgetRewardsUsd: nextClaimedTotal,
+      totalBudgetRewardsClaimedUsd: nextClaimedTotal,
+      updatedAt: nowIso
+    });
+
+    return {
+      ok: true,
+      claimId,
+      transactionId: txId,
+      campaignId: safeCampaignId,
+      campaignTitle: String(campData.title || "").trim(),
+      rewardPercentage,
+      rewardAmountUsd,
+      previousBalanceUsd: currentBalance,
+      newBalanceUsd: nextBalance,
+      status: BUDGET_REWARD_STATUS.CLAIMED,
+      claimedAt: nowIso
+    };
+  });
+}
+
 export { roundMoney, createEarningHoldRecord, createTransactionRecord, config };
 
 // روابط الملف:
 // يستورد من: crypto و../models.js و../config/envConfig.js و../config/firebaseConfig.js.
-// يصدّر: generateId, toTimeMs, sortByCreatedAtDesc, ensureUserDoc, releaseMatureEarningsForUser, roundMoney, createEarningHoldRecord, createTransactionRecord, config.
+// يصدّر: generateId, toTimeMs, sortByCreatedAtDesc, ensureUserDoc, releaseMatureEarningsForUser, claimBudgetReward, roundMoney, createEarningHoldRecord, createTransactionRecord, config.
 // يرتبط بـ: services/campaignService.js وbot/botCommands.js وjobs/releaseEarningsJob.js وroutes/appRoutes.js وroutes/walletRoutes.js وroutes/campaignRoutes.js وroutes/referralRoutes.js.
