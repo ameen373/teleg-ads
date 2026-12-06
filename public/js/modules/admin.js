@@ -125,54 +125,6 @@ function buildAdminAuthHeaders(actorId = "", adminKey = "") {
   return headers;
 }
 
-function isAdminSectionCurrentlyActive() {
-  const adminSection = document.getElementById("section-admin");
-  if (!adminSection) return false;
-  if (adminSection.classList.contains("hidden")) return false;
-  if (adminSection.classList.contains("active")) return true;
-
-  // إذا كان هناك نظام أقسام مفعّل عبر .page-section أو .section، تحقق أن section-admin هو النشط
-  const activeSections = Array.from(
-    document.querySelectorAll(".page-section.active, .app-section.active, [data-section].active")
-  );
-  if (activeSections.length > 0) {
-    return activeSections.some((el) => el.id === "section-admin");
-  }
-  return true;
-}
-
-function hideAdminSectionOnly() {
-  closeAdminPanels();
-  const adminSection = document.getElementById("section-admin");
-  if (adminSection) {
-    adminSection.classList.remove("active");
-    adminSection.classList.add("hidden");
-  }
-}
-
-function showAdminSectionOnly() {
-  if (!serverVerifiedAdmin) {
-    lockAdminSurface();
-    return false;
-  }
-
-  // إخفاء باقي الأقسام إن وُجدت فئة active
-  document
-    .querySelectorAll(".page-section, .app-section, [data-section]")
-    .forEach((sec) => {
-      if (sec.id && sec.id !== "section-admin") {
-        sec.classList.remove("active");
-      }
-    });
-
-  const adminSection = document.getElementById("section-admin");
-  if (adminSection) {
-    adminSection.classList.remove("hidden");
-    adminSection.classList.add("active", "owner-unlocked");
-  }
-  return true;
-}
-
 function lockAdminSurface() {
   serverVerifiedAdmin = false;
   activeAdminPanel = null;
@@ -199,7 +151,7 @@ function lockAdminSurface() {
     financePanel.classList.add("hidden");
   }
   if (adminSection) {
-    adminSection.classList.remove("owner-unlocked", "active");
+    adminSection.classList.remove("owner-unlocked");
     adminSection.classList.add("hidden");
   }
   if (adminNavBtn) {
@@ -210,23 +162,17 @@ function lockAdminSurface() {
 
 function unlockAdminSurface() {
   serverVerifiedAdmin = true;
+  const adminSection = document.getElementById("section-admin");
   const adminNavBtn = document.getElementById("nav-admin-btn");
+
+  if (adminSection) {
+    adminSection.classList.remove("hidden");
+    adminSection.classList.add("owner-unlocked");
+  }
   if (adminNavBtn) {
     adminNavBtn.classList.remove("hidden");
     adminNavBtn.classList.add("owner-unlocked");
   }
-}
-
-function isAdminResponseAuthorized(data) {
-  if (!data || typeof data !== "object") return false;
-  return Boolean(
-    data.serverOnline === true ||
-      data.ok === true ||
-      data.authorized === true ||
-      data.isAdmin === true ||
-      data.admin === true ||
-      data.role === "admin"
-  );
 }
 
 async function verifyAdminAccessWithServer(actorId, adminKey = "") {
@@ -243,18 +189,13 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
       headers: buildAdminAuthHeaders(actorId, adminKey)
     });
 
-    return isAdminResponseAuthorized(data);
+    return Boolean(data?.serverOnline === true || data?.ok === true);
   } catch {
     return false;
   }
 }
 
-async function ensureVerifiedAdmin({ notifyUnauthorized = false, requireActiveSection = false } = {}) {
-  if (requireActiveSection && !isAdminSectionCurrentlyActive()) {
-    hideAdminSectionOnly();
-    return false;
-  }
-
+async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
   const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
@@ -300,8 +241,6 @@ function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
     return false;
   }
 
-  showAdminSectionOnly();
-
   const workspace = document.getElementById("admin-dynamic-workspace");
   const pendingContainer = document.getElementById("admin-container");
   const financePanel = document.getElementById("admin-finance-panel");
@@ -340,10 +279,8 @@ function bindNavigationIsolationGuard() {
     if (!targetSectionId) return;
 
     if (targetSectionId !== "section-admin") {
-      hideAdminSectionOnly();
-    } else if (serverVerifiedAdmin) {
-      showAdminSectionOnly();
-    } else {
+      closeAdminPanels();
+    } else if (!serverVerifiedAdmin) {
       lockAdminSurface();
     }
   });
@@ -622,13 +559,10 @@ export async function renderAdminPanel() {
     openAdminPanel("pending-channels");
 
     const svc = resolveService();
-    if (
-      typeof svc?.getPendingAdminChannels !== "function" &&
-      typeof fetchPendingAdminChannels !== "function"
-    ) {
+    if (typeof svc?.getPendingAdminChannels !== "function" && typeof fetchPendingAdminChannels !== "function") {
       container.innerHTML = `
         <div class="item-card">
-          ${renderWorkspaceHeader("القنوات بانتظار الموافقة - TG Ads")}
+          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
           <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً في TG Ads.</p>
         </div>
       `;
@@ -637,7 +571,7 @@ export async function renderAdminPanel() {
 
     container.innerHTML = `
       <div class="item-card">
-        ${renderWorkspaceHeader("القنوات بانتظار الموافقة - TG Ads")}
+        ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
         <p class="hint-text">جاري تحميل القنوات المعلقة...</p>
       </div>
     `;
@@ -665,7 +599,7 @@ export async function renderAdminPanel() {
 
     container.innerHTML = `
       <div class="item-card">
-        ${renderWorkspaceHeader("قنوات أقل من 1000 مشترك في TG Ads (بانتظار القرار)")}
+        ${renderWorkspaceHeader("قنوات أقل من 1000 مشترك (بانتظار القرار)")}
         <div class="cards-stack mt-8">${pendingHtml}</div>
       </div>
     `;
@@ -704,7 +638,7 @@ export async function renderAdminPanel() {
     if (container && serverVerifiedAdmin) {
       container.innerHTML = `
         <div class="item-card">
-          ${renderWorkspaceHeader("القنوات بانتظار الموافقة - TG Ads")}
+          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
           <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات إدارة TG Ads")}</p>
         </div>
       `;
@@ -902,15 +836,12 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
   btn.addEventListener("click", async () => {
     try {
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-      if (!ok) return;
-
-      const targetWorkspace = workspace || document.getElementById("admin-dynamic-workspace");
-      if (!targetWorkspace) return;
+      if (!ok || !workspace) return;
 
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
-      await handler(targetWorkspace);
+      await handler(workspace);
     } catch (err) {
       notify(err?.message || errorFallback, "error");
     }
@@ -1049,12 +980,10 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     !("fetchAdminOverview" in apiServiceOrCtx);
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
-  if (isContextObj && apiServiceOrCtx.userId) {
-    currentUserId = String(apiServiceOrCtx.userId).trim();
-  } else {
-    const resolved = resolveActorId();
-    if (resolved) currentUserId = resolved;
-  }
+  currentUserId =
+    isContextObj && apiServiceOrCtx.userId
+      ? String(apiServiceOrCtx.userId).trim()
+      : resolveActorId();
 
   currentApiService = apiService || null;
   if (typeof options.onWalletRefresh === "function") {
@@ -1082,7 +1011,6 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
       if (!ok) return;
       closeAdminPanels();
-      showAdminSectionOnly();
     });
   }
 
