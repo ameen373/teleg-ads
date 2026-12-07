@@ -216,9 +216,10 @@ export function setBudgetRewardClaimButtonState(campaignId, options = {}) {
 export function showBudgetRewardClaimedAlert(claimedAmountUsd, newBalanceUsd = null, campaignTitle = "") {
   const amountText = formatUsd(claimedAmountUsd);
   const titlePart = campaignTitle ? ` لحملة "${String(campaignTitle).trim()}"` : "";
-  const hasBalance =
-    newBalanceUsd !== null && newBalanceUsd !== undefined && Number.isFinite(Number(newBalanceUsd));
-  const balancePart = hasBalance ? ` • رصيدك الحالي: ${formatUsd(newBalanceUsd)}` : "";
+  const balancePart =
+    newBalanceUsd !== null && newBalanceUsd !== undefined && Number.isFinite(Number(newBalanceUsd))
+      ? ` • رصيدك الحالي: ${formatUsd(newBalanceUsd)}`
+      : "";
 
   const message = `تمت إضافة مكافأة استهلاك الميزانية (${amountText})${titlePart} إلى رصيدك في TG Ads${balancePart}.`;
   showAlert(message, "success");
