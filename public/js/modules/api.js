@@ -46,6 +46,12 @@ function normalizeUserId(value, fallback = "") {
   return String(value || fallback || "").trim();
 }
 
+function normalizeMoneyAmount(amount) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return 0;
+  return Number(num.toFixed(2));
+}
+
 function buildUserIdHeader(userId) {
   const normalized = normalizeUserId(userId);
   return normalized ? { "x-user-id": normalized } : {};
@@ -54,22 +60,6 @@ function buildUserIdHeader(userId) {
 function buildAdminKeyHeader(adminKey) {
   const normalized = String(adminKey || "").trim();
   return normalized ? { "x-admin-key": normalized } : {};
-}
-
-function createIdempotencyKey() {
-  try {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return `tgads_${crypto.randomUUID()}`;
-    }
-  } catch {
-    // fallback below
-  }
-  return `tgads_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function isMutatingMethod(method = "GET") {
-  const upper = String(method || "GET").toUpperCase();
-  return upper === "POST" || upper === "PUT" || upper === "PATCH" || upper === "DELETE";
 }
 
 function buildQueryString(paramsObj = {}) {
@@ -133,9 +123,6 @@ async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Re
 
   const headers = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(isMutatingMethod(method) && !options.headers?.["Idempotency-Key"] && !options.headers?.["idempotency-key"]
-      ? { "Idempotency-Key": createIdempotencyKey() }
-      : {}),
     ...(options.headers || {})
   };
 
@@ -156,16 +143,7 @@ async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Re
       signal
     });
 
-    const rawText = await response.text().catch(() => "");
-    let data = {};
-    if (rawText) {
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        data = {};
-      }
-    }
-
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
     }
@@ -212,7 +190,8 @@ export async function requestApi(path, options = {}) {
 
   const url = `/api${normalizedPath}`;
   if (method === "GET" && options.dedupe !== false && !options.signal) {
-    const authMarker = mergedOptions.headers["x-user-id"] || mergedOptions.headers["x-admin-key"] || "";
+    const authMarker =
+      mergedOptions.headers["x-user-id"] || mergedOptions.headers["x-admin-key"] || "";
     return executeDedupedGet(`${method}:${url}:${authMarker}`, () =>
       executeHttpRequest(url, mergedOptions, "TG Ads Request failed")
     );
@@ -310,7 +289,9 @@ export class ApiService {
   }
 
   syncUser(userPayload = {}, options = {}) {
-    const uid = this.resolveUserId(userPayload?.userId || userPayload?.telegramId || userPayload?.id);
+    const uid = this.resolveUserId(
+      userPayload?.userId || userPayload?.telegramId || userPayload?.id
+    );
     return this.request("/auth/sync", {
       ...options,
       method: "POST",
@@ -475,7 +456,9 @@ export class ApiService {
   }
 
   configureChannel(payload = {}) {
-    const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.ownerTelegramId || payload?.userId);
+    const resolvedUserId = this.resolveUserId(
+      payload?.ownerId || payload?.ownerTelegramId || payload?.userId
+    );
     return this.request("/channels/configure", {
       method: "POST",
       headers: buildUserIdHeader(resolvedUserId),
@@ -495,7 +478,9 @@ export class ApiService {
   }
 
   updateChannel(channelId, payload = {}) {
-    const ownerId = this.resolveUserId(payload?.ownerTelegramId || payload?.ownerId || payload?.userId);
+    const ownerId = this.resolveUserId(
+      payload?.ownerTelegramId || payload?.ownerId || payload?.userId
+    );
     return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}`, {
       method: "PATCH",
       headers: buildUserIdHeader(ownerId),
@@ -528,7 +513,9 @@ export class ApiService {
   }
 
   createCampaign(payload = {}) {
-    const uid = this.resolveUserId(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId);
+    const uid = this.resolveUserId(
+      payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+    );
     return this.request("/campaigns", {
       method: "POST",
       headers: buildUserIdHeader(uid),
@@ -537,7 +524,9 @@ export class ApiService {
   }
 
   updateCampaign(campaignId, payload = {}) {
-    const uid = this.resolveUserId(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId);
+    const uid = this.resolveUserId(
+      payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+    );
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}`, {
       method: "PATCH",
       headers: buildUserIdHeader(uid),
@@ -570,16 +559,20 @@ export class ApiService {
 
   resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
     const resolvedId = this.resolveUserId(advertiserId);
+    const cleanBudget = normalizeMoneyAmount(addBudget);
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/resume`, {
       method: "POST",
       headers: buildUserIdHeader(resolvedId),
-      body: JSON.stringify({ advertiserId: resolvedId || advertiserId, addBudget })
+      body: JSON.stringify({
+        advertiserId: resolvedId || advertiserId,
+        addBudget: cleanBudget
+      })
     });
   }
 
   settleCampaign(campaignId, spentUsd, advertiserId = "") {
     const resolvedId = this.resolveUserId(advertiserId);
-    const body = spentUsd !== undefined ? { spentUsd } : {};
+    const body = spentUsd !== undefined ? { spentUsd: normalizeMoneyAmount(spentUsd) } : {};
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/settle`, {
       method: "POST",
       headers: buildUserIdHeader(resolvedId),
@@ -658,7 +651,7 @@ export class ApiService {
       headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...(resolvedUserId ? { userId: resolvedUserId } : {}),
-        trc20WalletAddress
+        trc20WalletAddress: String(trc20WalletAddress || "").trim()
       })
     });
   }
@@ -670,8 +663,8 @@ export class ApiService {
       headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...(resolvedUserId ? { userId: resolvedUserId } : {}),
-        amountUsd,
-        txid
+        amountUsd: normalizeMoneyAmount(amountUsd),
+        txid: String(txid || "").trim()
       })
     });
   }
@@ -683,8 +676,8 @@ export class ApiService {
       headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify({
         ...(resolvedUserId ? { userId: resolvedUserId } : {}),
-        amountUsd,
-        trc20WalletAddress
+        amountUsd: normalizeMoneyAmount(amountUsd),
+        trc20WalletAddress: String(trc20WalletAddress || "").trim()
       })
     });
   }
@@ -841,7 +834,9 @@ export const api = {
   createCampaign: (payload) =>
     getSharedApiClient(payload?.userId || payload?.advertiserId).createCampaign(payload),
   updateCampaign: (campaignId, payload) =>
-    getSharedApiClient(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId).updateCampaign(campaignId, payload),
+    getSharedApiClient(
+      payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+    ).updateCampaign(campaignId, payload),
   deleteCampaign: (campaignId, advertiserId = "") =>
     getSharedApiClient(advertiserId).deleteCampaign(campaignId, advertiserId),
   getMyCampaigns: (advertiserId, options = { forceSync: false }) =>
