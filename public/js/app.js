@@ -377,7 +377,7 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
       const list = Array.isArray(data.referredUsers) ? data.referredUsers : [];
       if (!list.length) {
         const noDataText = typeof t === "function" ? t("noData") : "No data";
-        tbody.innerHTML = `<tr><td colspan="3">${noDataText}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="3">${escapeSelectHtml(noDataText)}</td></tr>`;
       } else {
         tbody.innerHTML = list
           .map((u) => {
@@ -393,7 +393,7 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
             return `
               <tr>
                 <td><code>${escapeSelectHtml(u.uid ?? "")}</code></td>
-                <td>${earnedFormatted}</td>
+                <td>${escapeSelectHtml(earnedFormatted)}</td>
                 <td>${escapeSelectHtml(dateFormatted)}</td>
               </tr>
             `;
