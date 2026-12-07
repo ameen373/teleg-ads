@@ -257,7 +257,8 @@ function closeAdminPanels() {
 
 function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
   if (!serverVerifiedAdmin) {
-    unlockAdminSurface();
+    closeAdminPanels();
+    return false;
   }
 
   const adminSection = document.getElementById("section-admin");
@@ -304,7 +305,7 @@ function bindNavigationIsolationGuard() {
 
     if (targetSectionId !== "section-admin") {
       closeAdminPanels();
-    } else {
+    } else if (serverVerifiedAdmin) {
       const adminSection = document.getElementById("section-admin");
       if (adminSection) {
         adminSection.classList.remove("hidden");
@@ -586,7 +587,10 @@ export async function renderAdminPanel() {
     openAdminPanel("pending-channels");
 
     const svc = resolveService();
-    if (typeof svc?.getPendingAdminChannels !== "function" && typeof fetchPendingAdminChannels !== "function") {
+    if (
+      typeof svc?.getPendingAdminChannels !== "function" &&
+      typeof fetchPendingAdminChannels !== "function"
+    ) {
       container.innerHTML = `
         <div class="item-card">
           ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
@@ -613,7 +617,9 @@ export async function renderAdminPanel() {
             (ch) => `
             <div class="item-card">
               <strong>${escapeHtml(ch.title)}</strong>
-              <p class="hint-text">المشتركون: ${Math.max(0, Math.floor(toFiniteNum(ch.subscribers, 0))).toLocaleString()} | السعر: $${escapeHtml(roundUsd(ch.cpmPrice ?? 0).toFixed(2))}</p>
+              <p class="hint-text">المشتركون: ${Math.max(0, Math.floor(toFiniteNum(ch.subscribers, 0))).toLocaleString()} | السعر: ${escapeHtml(
+                formatMoney(ch.cpmPrice ?? 0)
+              )}</p>
               <div class="row-gap mt-8">
                 <button class="primary-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="approve" type="button">موافقة</button>
                 <button class="ghost-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="reject" type="button">رفض</button>
@@ -1074,7 +1080,9 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>${escapeHtml(
+            err?.message || "تعذر تحميل الإحصائيات"
+          )}</p>`;
         }
         throw err;
       }
@@ -1171,12 +1179,16 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           ${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}
           <div style="font-size:0.88rem;">
             Server: <strong>${health?.serverOnline ? "Online" : "Offline"}</strong><br/>
-            Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${health?.botOnline ? "Online" : "Offline"}</strong>
+            Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${
+          health?.botOnline ? "Online" : "Offline"
+        }</strong>
           </div>
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>${escapeHtml(
+            err?.message || "تعذر فحص الحالة"
+          )}</p>`;
         }
         throw err;
       }
