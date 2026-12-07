@@ -15,6 +15,7 @@ const LEGACY_USER_ID_STORAGE_KEY = "telega_ads_uid";
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
 let inFlightChannelSyncPromise = null;
+let globalStatsListenersInitialized = false;
 const expandedChannelIds = new Set();
 
 let latestChannelsState = {
@@ -219,7 +220,7 @@ function getAuthHeaders(userId = "") {
       headers["x-telegram-init-data"] = initData;
     }
     if (userId) {
-      headers["x-user-id"] = String(userId).trim();
+      headers["x-user-id"] = String(userId);
     }
   } catch {
     // تجاهل أخطاء الوصول إلى Telegram WebApp
@@ -249,9 +250,11 @@ export function selectChannelForCampaign(channelId) {
       step: 2,
       timestamp: Date.now()
     };
-    const eventDetail = { channelId: cleanId, channelIds: [cleanId], step: 2 };
-    window.dispatchEvent(new CustomEvent("tgads:select-campaign-channel", { detail: eventDetail }));
-    window.dispatchEvent(new CustomEvent("telega:select-campaign-channel", { detail: eventDetail }));
+    window.dispatchEvent(
+      new CustomEvent("telega:select-campaign-channel", {
+        detail: { channelId: cleanId, channelIds: [cleanId], step: 2 }
+      })
+    );
   } catch {
     // تجاهل أخطاء dispatchEvent في البيئات غير القياسية
   }
@@ -382,13 +385,9 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
 
     return {
       ...ch,
-      ...(nextViews !== undefined
-        ? { totalViewsDelivered: Math.max(0, Math.floor(toFiniteNum(nextViews, 0))) }
-        : {}),
-      ...(nextEarned !== undefined ? { totalEarned: Math.max(0, roundUsd(nextEarned)) } : {}),
-      ...(matched.subscribers !== undefined
-        ? { subscribers: Math.max(0, Math.floor(toFiniteNum(matched.subscribers, 0))) }
-        : {}),
+      ...(nextViews !== undefined ? { totalViewsDelivered: Number(nextViews) } : {}),
+      ...(nextEarned !== undefined ? { totalEarned: roundUsd(nextEarned) } : {}),
+      ...(matched.subscribers !== undefined ? { subscribers: Number(matched.subscribers) } : {}),
       ...(matched.status !== undefined ? { status: matched.status } : {})
     };
   });
@@ -397,6 +396,7 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
 function renderMyChannelsListElement(container, channels) {
   if (!container) return;
 
+  // الحفاظ على قيم القوائم المنسدلة المفتوحة حالياً أثناء إعادة الرسم حتى لا تُغلق التفاصيل
   const openPriceSelections = new Map();
   container.querySelectorAll(".ch-edit-price").forEach((sel) => {
     const id = sel.getAttribute("data-id");
@@ -405,8 +405,10 @@ function renderMyChannelsListElement(container, channels) {
     }
   });
 
+  // تفريغ الحاوية بالكامل قبل إعادة الرسم لمنع تكرار العناصر
   container.innerHTML = "";
 
+  // عرض القنوات المسجلة فقط واستبعاد القنوات التي لا تزال في حالة awaiting_setup أو discovered
   const uniqueRegisteredChannels = [];
   const seenChannelIds = new Set();
   for (const ch of Array.isArray(channels) ? channels : []) {
@@ -438,14 +440,14 @@ function renderMyChannelsListElement(container, channels) {
         ch?.cpmPrice !== null &&
         ch?.cpmPrice !== "" &&
         Number.isFinite(Number(ch?.cpmPrice));
-      const cpmPrice = hasCpm ? roundUsd(ch.cpmPrice) : null;
+      const cpmPrice = hasCpm ? Number(ch.cpmPrice) : null;
       const cpmBadgeText =
         cpmPrice !== null
-          ? `$${escapeHtml(cpmPrice.toFixed(2))} / 1K`
+          ? `$${escapeHtml(String(cpmPrice))} / 1K`
           : escapeHtml(safeTranslate("cpmNotSet", "غير محدد"));
       const cpmText =
         cpmPrice !== null
-          ? `$${escapeHtml(cpmPrice.toFixed(2))}`
+          ? `$${escapeHtml(String(cpmPrice))}`
           : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
       const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "غير محدد"));
       const category = escapeHtml(getCategoryLabel(ch?.category));
@@ -459,7 +461,7 @@ function renderMyChannelsListElement(container, channels) {
         "btn btn-primary btn-sm btn-publish-here"
       );
       const selectedEditPrice = openPriceSelections.has(chId)
-        ? roundUsd(openPriceSelections.get(chId))
+        ? Number(openPriceSelections.get(chId))
         : cpmPrice;
 
       return `
@@ -481,9 +483,9 @@ function renderMyChannelsListElement(container, channels) {
             </div>
           </div>
 
-          <p class="hint-text">المشتركون: ${subscribers.toLocaleString()} | السعر لكل 1000 مشاهدة: ${cpmText}</p>
+          <p class="hint-text">المشتركون: ${subscribers} | السعر لكل 1000 مشاهدة: ${cpmText}</p>
           <p class="hint-text">اللغة: ${lang} | التصنيف: ${category}</p>
-          <p class="hint-text">المشاهدات المحققة: ${views.toLocaleString()} | الأرباح: $${earned}</p>
+          <p class="hint-text">المشاهدات المحققة: ${views} | الأرباح: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
             <div>صلاحية بوت TG Ads كمشرف: <strong>${botAdminOk ? "نعم ✓" : "لا ✕"}</strong></div>
@@ -495,7 +497,7 @@ function renderMyChannelsListElement(container, channels) {
                   ${[1, 1.5, 2, 2.5, 3]
                     .map(
                       (p) =>
-                        `<option value="${p}" ${selectedEditPrice === p ? "selected" : ""}>$${p.toFixed(2)}</option>`
+                        `<option value="${p}" ${selectedEditPrice === p ? "selected" : ""}>$${p}</option>`
                     )
                     .join("")}
                 </select>
@@ -557,7 +559,7 @@ export async function syncLiveChannelStats(userId = "") {
 
 export async function loadAndRenderMyChannels(userId) {
   try {
-    if (userId) activeUserId = String(userId).trim();
+    if (userId) activeUserId = String(userId);
     const data = await fetchMyChannels(activeUserId || userId, FORCE_SYNC_OPTIONS);
     const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
     latestChannelsState.channels = rawChannels.filter(isRegisteredChannel);
@@ -579,7 +581,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
   if (isContextObj && apiServiceOrCtx.userId) {
-    activeUserId = String(apiServiceOrCtx.userId).trim();
+    activeUserId = String(apiServiceOrCtx.userId);
   }
   if (isContextObj && apiServiceOrCtx.botUsername) {
     activeBotUsername = String(apiServiceOrCtx.botUsername).replace(/^@/, "");
@@ -615,20 +617,19 @@ export function initChannelsModule(apiServiceOrCtx) {
   let pollingListenersActive = false;
   let isCheckingDetected = false;
   let isSavingChannel = false;
+  let isSavingChannelPrice = false;
   let detectedChannelsList = [];
   let selectedDetectedChannel = null;
   let liveStatsTimerId = null;
-  let liveStatsVisibilityBound = false;
-  let liveStatsEventBound = false;
 
   resetChannelSetupInputsWithoutDefaults();
 
   function resolveUserId() {
     if (isContextObj && apiServiceOrCtx.userId) {
-      return String(apiServiceOrCtx.userId).trim();
+      return String(apiServiceOrCtx.userId);
     }
     if (activeUserId) {
-      return String(activeUserId).trim();
+      return String(activeUserId);
     }
     try {
       const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
@@ -682,35 +683,41 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
-  function bindLiveStatsEventListener() {
-    if (liveStatsEventBound || typeof window === "undefined") return;
-    liveStatsEventBound = true;
-
-    window.addEventListener("tgads:live-stats-updated", (event) => {
-      const detail = event?.detail;
-      if (detail && typeof detail === "object") {
-        applyLiveStatsPayload(detail);
-      }
-      const uid = resolveUserId();
-      if (uid) {
-        syncLiveChannelStats(uid).catch(() => {});
-      }
-    });
-  }
-
   function startLiveChannelStatsPolling() {
-    bindLiveStatsEventListener();
+    if (!globalStatsListenersInitialized && typeof window !== "undefined") {
+      globalStatsListenersInitialized = true;
 
-    if (!liveStatsVisibilityBound && typeof document !== "undefined") {
-      liveStatsVisibilityBound = true;
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") {
-          const uid = resolveUserId();
-          if (uid) {
-            syncLiveChannelStats(uid).catch(() => {});
+      window.addEventListener("tgads:live-stats-updated", (event) => {
+        const detail = event?.detail;
+        if (detail && typeof detail === "object") {
+          const prevChannels = [...latestChannelsState.channels];
+          const nextChannels = mergeChannelsWithLiveStats(prevChannels, detail).filter(
+            isRegisteredChannel
+          );
+          if (hasChannelStatsChanged(prevChannels, nextChannels)) {
+            latestChannelsState.channels = nextChannels;
+            renderMyChannelsListElement(
+              document.getElementById("my-channels-list"),
+              latestChannelsState.channels
+            );
           }
         }
+        const uid = resolveUserId();
+        if (uid) {
+          syncLiveChannelStats(uid).catch(() => {});
+        }
       });
+
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") {
+            const uid = resolveUserId();
+            if (uid) {
+              syncLiveChannelStats(uid).catch(() => {});
+            }
+          }
+        });
+      }
     }
 
     if (liveStatsTimerId) {
@@ -886,7 +893,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         </div>
         <span class="pill" style="flex-shrink:0;">${isAdmin ? "بوت TG Ads مسؤول ✓" : "بانتظار الإشراف"}</span>
       </div>
-      <p class="hint-text" style="margin-top:6px;">المشتركون: ${subs.toLocaleString()}</p>
+      <p class="hint-text" style="margin-top:6px;">المشتركون: ${subs}</p>
     `;
   }
 
@@ -906,7 +913,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       <div class="item-card">
         <p><strong>القناة:</strong> ${escapeHtml(chTitle)}</p>
         <p class="hint-text">السعر لكل 1000 مشاهدة: ${
-          rawCpm !== "" ? `$${escapeHtml(roundUsd(rawCpm).toFixed(2))}` : "غير محدد"
+          rawCpm !== "" ? `$${escapeHtml(String(roundUsd(rawCpm)))}` : "غير محدد"
         }</p>
         <p class="hint-text">اللغة: ${
           language ? escapeHtml(language) : "غير محدد"
@@ -936,7 +943,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       const opt = document.createElement("option");
       const val = getChannelId(ch);
       opt.value = val;
-      opt.textContent = `${getChannelDisplayTitle(ch)} (${getChannelSubscribersCount(ch).toLocaleString()} مشترك)`;
+      opt.textContent = `${getChannelDisplayTitle(ch)} (${getChannelSubscribersCount(ch)} مشترك)`;
       if (selectedDetectedChannel && getChannelId(selectedDetectedChannel) === val) {
         opt.selected = true;
       }
@@ -1149,16 +1156,52 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
-  function handlePublishHereClick(e) {
-    const btn = e.target.closest(".btn-publish-here");
-    if (!btn) return;
-    const channelId = btn.dataset.channelId;
-    if (!channelId) return;
-    selectChannelForCampaign(channelId);
-  }
+  // ==================== تفويض أحداث قائمة قنواتي ====================
+  bindOnceListener(myChannelsListEl, "channelsListBound", "click", async (e) => {
+    const pubBtn = e.target.closest(".btn-publish-here");
+    if (pubBtn) {
+      const channelId = pubBtn.dataset.channelId;
+      if (!channelId) return;
+      selectChannelForCampaign(channelId);
+      return;
+    }
 
-  bindOnceListener(myChannelsListEl, "publishHereBound", "click", handlePublishHereClick);
+    const expBtn = e.target.closest(".btn-toggle-channel-details");
+    if (expBtn) {
+      const id = expBtn.dataset.id;
+      if (expandedChannelIds.has(id)) expandedChannelIds.delete(id);
+      else expandedChannelIds.add(id);
+      renderMyChannelsList();
+      return;
+    }
 
+    const saveBtn = e.target.closest(".btn-save-channel-price");
+    if (saveBtn) {
+      if (isSavingChannelPrice) return;
+      const id = saveBtn.dataset.id;
+      const selectEl = myChannelsListEl.querySelector(`.ch-edit-price[data-id="${id}"]`);
+      const cpmPrice = selectEl ? roundUsd(selectEl.value) : NaN;
+      if (!Number.isFinite(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
+        showToast("يرجى اختيار سعر صالح بين 1$ و 3$");
+        return;
+      }
+      const uid = resolveUserId();
+      isSavingChannelPrice = true;
+      saveBtn.disabled = true;
+      try {
+        await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
+        await loadAndRenderMyChannels(uid);
+        showToast("تم تحديث سعر القناة في TG Ads");
+      } catch (err) {
+        showToast(getErrorMessage(err));
+      } finally {
+        isSavingChannelPrice = false;
+        saveBtn.disabled = false;
+      }
+    }
+  });
+
+  // ==================== معالج الخطوات الثلاث ====================
   stepTabs.forEach((btn) => {
     bindOnceListener(btn, "stepBound", "click", () => {
       const targetStep = Number(btn.dataset.channelStep || 1);
@@ -1214,6 +1257,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   bindOnceListener(backToStep2Btn, "bound", "click", () => goToStep(2));
   bindOnceListener(confirmAddChannelBtn, "bound", "click", finalizeChannelRegistration);
 
+  // ==================== إغلاق نافذة الإضافة ====================
   const closeAddChannelBtn = document.getElementById("btn-close-add-channel");
   bindOnceListener(closeAddChannelBtn, "bound", "click", () => {
     stopPolling();
@@ -1221,39 +1265,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     setPanelState("add-channel-panel", false);
   });
 
-  bindOnceListener(myChannelsListEl, "detailsBound", "click", async (e) => {
-    const expBtn = e.target.closest(".btn-toggle-channel-details");
-    if (expBtn) {
-      const id = expBtn.dataset.id;
-      if (expandedChannelIds.has(id)) expandedChannelIds.delete(id);
-      else expandedChannelIds.add(id);
-      renderMyChannelsList();
-      return;
-    }
-
-    const saveBtn = e.target.closest(".btn-save-channel-price");
-    if (saveBtn) {
-      const id = saveBtn.dataset.id;
-      const selectEl = myChannelsListEl.querySelector(`.ch-edit-price[data-id="${id}"]`);
-      const cpmPrice = roundUsd(selectEl ? selectEl.value : NaN);
-      if (!Number.isFinite(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
-        showToast("يرجى اختيار سعر صالح بين 1$ و 3$");
-        return;
-      }
-      const uid = resolveUserId();
-      saveBtn.disabled = true;
-      try {
-        await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
-        await loadAndRenderMyChannels(uid);
-        showToast("تم تحديث سعر القناة في TG Ads");
-      } catch (err) {
-        showToast(getErrorMessage(err));
-      } finally {
-        saveBtn.disabled = false;
-      }
-    }
-  });
-
+  // ==================== أزرار قسم قنواتي ====================
   bindOnceListener(toggleBtn, "channelToggleBound", "click", async () => {
     clearDetectedUIState();
     resetChannelSetupInputsWithoutDefaults();
