@@ -211,11 +211,11 @@ function getCampaignChannelsPublished(c) {
 }
 
 function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget) {
-  const safeBudget = Math.max(0, roundUsd(totalBudget));
-  const safeSpent = Math.max(0, roundUsd(spentBudget));
+  const safeBudget = Math.max(0, roundPrecise(totalBudget));
+  const safeSpent = Math.max(0, roundPrecise(spentBudget));
   const safeRemaining = Math.max(
     0,
-    roundUsd(
+    roundPrecise(
       remainingBudget !== undefined && remainingBudget !== null
         ? remainingBudget
         : safeBudget - safeSpent
@@ -430,11 +430,11 @@ export async function createCampaign(advertiserIdOrPayload, title, budgetUsd, ex
 }
 
 export async function settleCampaignBudget(campaignId, spentUsd) {
-  const actionKey = `settle:${String(campaignId ?? "").trim()}`;
-  if (inFlightCampaignActions.has(actionKey)) {
-    throw new Error("جاري تسوية ميزانية الحملة بالفعل");
+  const key = `settle:${String(campaignId ?? "").trim()}`;
+  if (inFlightCampaignActions.has(key)) {
+    throw new Error("جاري تسوية ميزانية الحملة بالفعل في TG Ads");
   }
-  inFlightCampaignActions.add(actionKey);
+  inFlightCampaignActions.add(key);
   try {
     const safeId = encodeURIComponent(String(campaignId ?? ""));
     const body = spentUsd !== undefined ? { spentUsd: roundUsd(spentUsd) } : {};
@@ -445,16 +445,16 @@ export async function settleCampaignBudget(campaignId, spentUsd) {
   } catch (err) {
     throw err instanceof Error ? err : new Error(String(err || "تعذر تسوية ميزانية الحملة"));
   } finally {
-    inFlightCampaignActions.delete(actionKey);
+    inFlightCampaignActions.delete(key);
   }
 }
 
 export async function deleteCampaign(campaignId) {
-  const actionKey = `delete:${String(campaignId ?? "").trim()}`;
-  if (inFlightCampaignActions.has(actionKey)) {
-    throw new Error("جاري حذف الحملة بالفعل");
+  const key = `delete:${String(campaignId ?? "").trim()}`;
+  if (inFlightCampaignActions.has(key)) {
+    throw new Error("جاري حذف الحملة بالفعل في TG Ads");
   }
-  inFlightCampaignActions.add(actionKey);
+  inFlightCampaignActions.add(key);
   try {
     const safeId = encodeURIComponent(String(campaignId ?? ""));
     return await requestApi(`/campaigns/${safeId}`, {
@@ -463,7 +463,7 @@ export async function deleteCampaign(campaignId) {
   } catch (err) {
     throw err instanceof Error ? err : new Error(String(err || "تعذر حذف الحملة"));
   } finally {
-    inFlightCampaignActions.delete(actionKey);
+    inFlightCampaignActions.delete(key);
   }
 }
 
@@ -1167,7 +1167,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     } else {
       renderWizardSelectableChannels();
     }
-    showToast(`جاري تعديل الحملة: ${campaign.title || ""}`);
+    showToast(`جاري تعديل الحملة في TG Ads: ${campaign.title || ""}`);
   }
 
   function formatDispatchToastMessage(baseMessage, responseData, isDraft = false) {
@@ -1795,7 +1795,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderVerifiedChannelsList();
       renderWizardSelectableChannels();
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
+      showToast(err?.message || "تعذر تحميل القنوات المعتمدة في TG Ads");
     }
   }
 
@@ -1836,6 +1836,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
       showToast(err?.message || "تعذر تحميل سجل النشر");
     }
   }
+
+  // ==================== ربط أحداث التبويبات والـ 3 خطوات ====================
 
   if (toggleCreateBtn && !toggleCreateBtn.dataset.bound) {
     toggleCreateBtn.dataset.bound = "true";
@@ -2178,7 +2180,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         goToCampaignStep(1);
         renderStep3SummaryAndPreview();
         await refreshAdvertiserBalance();
-        showToast("تم اختيار القناة — أكمل بيانات إعلانك في 3 خطوات");
+        showToast("تم اختيار القناة — أكمل بيانات إعلانك في TG Ads");
       }
     });
   }
