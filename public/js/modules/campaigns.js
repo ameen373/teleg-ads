@@ -33,6 +33,26 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+function safeTranslate(key, fallback = "", params = null) {
+  try {
+    if (typeof t === "function") {
+      const result = params ? t(key, params) : t(key);
+      if (typeof result === "string" && result.trim() !== "" && result !== key) {
+        return result;
+      }
+    }
+  } catch {
+    // تجاهل أخطاء الترجمة واستخدام القيمة الاحتياطية
+  }
+  if (typeof fallback === "string" && params && typeof params === "object") {
+    return Object.entries(params).reduce(
+      (acc, [k, v]) => acc.replace(new RegExp(`\\{${k}\\}`, "g"), String(v ?? "")),
+      fallback
+    );
+  }
+  return fallback;
+}
+
 function isSafeMediaUrl(rawUrl) {
   const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
   if (!trimmed) return "";
@@ -56,9 +76,9 @@ function inferMediaTypeFromCampaign(c) {
   return "photo";
 }
 
-function renderCampaignMediaHtml(mediaType, mediaSrc, titleText = "Ad Media") {
+function renderCampaignMediaHtml(mediaType, mediaSrc, titleText = "") {
   const safeSrc = isSafeMediaUrl(mediaSrc);
-  const safeAlt = escapeHtml(titleText || "Ad Media");
+  const safeAlt = escapeHtml(titleText || safeTranslate("adMediaAlt", "Ad Media"));
   if (!safeSrc || mediaType === "none") return "";
 
   if (mediaType === "video") {
@@ -85,20 +105,6 @@ function renderCampaignMediaHtml(mediaType, mediaSrc, titleText = "Ad Media") {
       />
     </div>
   `;
-}
-
-function safeTranslate(key, fallback = "") {
-  try {
-    if (typeof t === "function") {
-      const result = t(key);
-      if (typeof result === "string" && result.trim() !== "" && result !== key) {
-        return result;
-      }
-    }
-  } catch {
-    // تجاهل أخطاء الترجمة واستخدام القيمة الاحتياطية
-  }
-  return fallback;
 }
 
 function getValidChannelPhotoUrl(ch) {
@@ -128,7 +134,7 @@ function getChannelAvatarInitial(ch) {
 }
 
 function renderChannelAvatarHtml(ch, titleText) {
-  const safeTitle = escapeHtml(titleText || safeTranslate("channelLabel", "قناة"));
+  const safeTitle = escapeHtml(titleText || safeTranslate("channelLabel", "Channel"));
   const initial = escapeHtml(getChannelAvatarInitial(ch));
   const photoUrl = getValidChannelPhotoUrl(ch);
 
@@ -236,17 +242,17 @@ function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget
   const statusMetaMap = {
     pending: {
       key: "pending",
-      label: safeTranslate("rewardStatusPending", "معلقة"),
+      label: safeTranslate("rewardStatusPending", "Pending"),
       badgeClass: "status-scheduled"
     },
     claimable: {
       key: "claimable",
-      label: safeTranslate("rewardStatusClaimable", "جاهزة للمطالبة"),
+      label: safeTranslate("rewardStatusClaimable", "Ready to Claim"),
       badgeClass: "status-active"
     },
     claimed: {
       key: "claimed",
-      label: safeTranslate("rewardStatusClaimed", "مضافة سابقاً"),
+      label: safeTranslate("rewardStatusClaimed", "Already Claimed"),
       badgeClass: "status-completed"
     }
   };
@@ -267,15 +273,25 @@ function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget
 function renderCampaignBudgetRewardBadgeHtml(c, totalBudget, spentBudget, remainingBudget) {
   const info = resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget);
   const completionLabel = info.budgetCompleted
-    ? "اكتمل استهلاك الميزانية (100%)"
-    : `استهلاك الميزانية: ${info.completionPct}%`;
+    ? safeTranslate("budgetConsumptionCompleted", "Budget consumption completed (100%)")
+    : safeTranslate("budgetConsumptionProgress", `Budget consumption: ${info.completionPct}%`, {
+        pct: info.completionPct
+      });
+  const expectedRewardLabel = safeTranslate(
+    "expectedBudgetRewardLabel",
+    "Expected reward"
+  );
+  const atCompletionLabel = safeTranslate(
+    "atBudgetCompletionLabel",
+    "upon full consumption"
+  );
 
   return `
     <div class="hint-text" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:4px;font-size:0.82rem;">
       <span>
         ${info.budgetCompleted ? "✅" : "⏳"} ${escapeHtml(completionLabel)} •
-        🎁 مكافأة متوقعة: <strong>${escapeHtml(String(info.rewardPercentage))}%</strong>
-        (<strong>$${info.rewardAmountUsd.toFixed(2)}</strong>)
+        🎁 ${escapeHtml(expectedRewardLabel)}: <strong>${escapeHtml(String(info.rewardPercentage))}%</strong>
+        (<strong>$${info.rewardAmountUsd.toFixed(2)}</strong> ${escapeHtml(atCompletionLabel)})
       </span>
       <span class="status-pill ${escapeHtml(info.rewardBadgeClass)}" style="font-size:0.75rem;">
         ${escapeHtml(info.rewardStatusLabel)}
@@ -400,7 +416,9 @@ export async function createCampaign(advertiserIdOrPayload, title, budgetUsd, ex
     };
     return await apiCreateCampaign(payload);
   } catch (err) {
-    throw err instanceof Error ? err : new Error(String(err || "تعذر إنشاء الحملة"));
+    throw err instanceof Error
+      ? err
+      : new Error(String(err || safeTranslate("campaignCreateFailed", "Failed to create campaign")));
   }
 }
 
@@ -413,7 +431,9 @@ export async function settleCampaignBudget(campaignId, spentUsd) {
       body: JSON.stringify(body)
     });
   } catch (err) {
-    throw err instanceof Error ? err : new Error(String(err || "تعذر تسوية ميزانية الحملة"));
+    throw err instanceof Error
+      ? err
+      : new Error(String(err || safeTranslate("campaignSettleFailed", "Failed to settle campaign budget")));
   }
 }
 
@@ -424,7 +444,9 @@ export async function deleteCampaign(campaignId) {
       method: "DELETE"
     });
   } catch (err) {
-    throw err instanceof Error ? err : new Error(String(err || "تعذر حذف الحملة"));
+    throw err instanceof Error
+      ? err
+      : new Error(String(err || safeTranslate("campaignDeleteFailed", "Failed to delete campaign")));
   }
 }
 
@@ -474,9 +496,8 @@ function buildFilterSelectOptions(items, defaultLabel, preferCodeField) {
 }
 
 export function populateCampaignTargetSelects(languages = [], categories = []) {
-  const lang = typeof getLang === "function" ? getLang() : "ar";
-  const allLangLabel = lang === "ar" ? "جميع اللغات" : "All Languages";
-  const allCatLabel = lang === "ar" ? "جميع التصنيفات" : "All Categories";
+  const allLangLabel = safeTranslate("allLanguages", "All Languages");
+  const allCatLabel = safeTranslate("allCategories", "All Categories");
 
   ["target-language", "campaign-target-language"].forEach((id) => {
     const el = document.getElementById(id);
@@ -499,7 +520,7 @@ export async function loadAndRenderCampaigns(userId) {
     const data = await apiFetchCampaigns(activeUserId || userId, FORCE_SYNC_OPTIONS);
     campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
   } catch (err) {
-    showToast(err?.message || "تعذر تحميل الحملات");
+    showToast(err?.message || safeTranslate("campaignsLoadFailed", "Failed to load campaigns"));
   }
 }
 
@@ -508,7 +529,9 @@ export async function loadAndRenderMarketplace() {
     const data = await apiFetchVerifiedChannels();
     verifiedChannelsCache = Array.isArray(data?.channels) ? data.channels : [];
   } catch (err) {
-    showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
+    showToast(
+      err?.message || safeTranslate("verifiedChannelsLoadFailed", "Failed to load verified channels")
+    );
   }
 }
 
@@ -680,13 +703,20 @@ export function initCampaignsModule(apiServiceOrCtx) {
   function updateSelectedChannelsBadge(visibleCount = null) {
     const count = selectedChannelIdsForCampaign.size;
     if (selectedCountBadgeEl) {
-      selectedCountBadgeEl.textContent = count > 0 ? `${count} قناة محددة` : "الكل حسب الفلتر";
+      selectedCountBadgeEl.textContent =
+        count > 0
+          ? safeTranslate("selectedChannelsCount", `${count} channels selected`, { count })
+          : safeTranslate("allChannelsByFilter", "All by filter");
     }
     const statsEl = document.getElementById("wizard-channels-filter-stats");
     if (statsEl) {
       const totalVisible =
         typeof visibleCount === "number" ? visibleCount : getFilteredWizardChannels().length;
-      statsEl.textContent = `الظاهرة: ${totalVisible} • المحددة: ${count}`;
+      statsEl.textContent = safeTranslate(
+        "wizardChannelsStats",
+        `Visible: ${totalVisible} • Selected: ${count}`,
+        { visible: totalVisible, selected: count }
+      );
     }
   }
 
@@ -722,31 +752,49 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const filteredChannels = getFilteredWizardChannels();
     updateSelectedChannelsBadge(filteredChannels.length);
 
+    const statsText = safeTranslate(
+      "wizardChannelsStats",
+      `Visible: ${filteredChannels.length} • Selected: ${selectedChannelIdsForCampaign.size}`,
+      { visible: filteredChannels.length, selected: selectedChannelIdsForCampaign.size }
+    );
+    const selectAllLabel = safeTranslate("selectAllChannels", "Select All");
+    const clearSelectionLabel = safeTranslate("clearChannelSelection", "Clear Selection");
+
     const toolbarHtml = `
       <div class="row-gap" style="justify-content:space-between;align-items:center;flex-wrap:wrap;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);">
         <span id="wizard-channels-filter-stats" class="hint-text" style="font-size:0.8rem;">
-          الظاهرة: ${filteredChannels.length} • المحددة: ${selectedChannelIdsForCampaign.size}
+          ${escapeHtml(statsText)}
         </span>
         <div class="row-gap" style="gap:6px;">
-          <button type="button" class="secondary-btn btn-sm" data-action="select-all">تحديد الكل</button>
-          <button type="button" class="ghost-btn btn-sm" data-action="clear-selection">إلغاء التحديد</button>
+          <button type="button" class="secondary-btn btn-sm" data-action="select-all">${escapeHtml(selectAllLabel)}</button>
+          <button type="button" class="ghost-btn btn-sm" data-action="clear-selection">${escapeHtml(clearSelectionLabel)}</button>
         </div>
       </div>
     `;
 
     if (!verifiedChannelsCache.length) {
+      const noVerifiedMsg = safeTranslate(
+        "noVerifiedChannelsAutoPublish",
+        "No verified channels available right now; auto-publishing will apply targeting rules."
+      );
       selectableChannelsEl.innerHTML =
-        toolbarHtml +
-        '<div class="hint-text" style="padding:8px;">لا توجد قنوات معتمدة متاحة حالياً، سيتم النشر تلقائياً حسب معايير الاستهداف.</div>';
+        toolbarHtml + `<div class="hint-text" style="padding:8px;">${escapeHtml(noVerifiedMsg)}</div>`;
       return;
     }
 
     if (!filteredChannels.length) {
+      const noMatchMsg = safeTranslate(
+        "noMatchingChannelsForFilter",
+        "No channels match the selected filter right now."
+      );
       selectableChannelsEl.innerHTML =
-        toolbarHtml +
-        '<div class="hint-text" style="padding:8px;">لا توجد قنوات مطابقة للفلتر المحدد حالياً.</div>';
+        toolbarHtml + `<div class="hint-text" style="padding:8px;">${escapeHtml(noMatchMsg)}</div>`;
       return;
     }
+
+    const subscribersWord = safeTranslate("subscribersLabel", "subscribers");
+    const selectedBtnText = safeTranslate("channelSelectedBtn", "✓ Selected");
+    const chooseBtnText = safeTranslate("channelChooseBtn", "+ Select");
 
     const listHtml = filteredChannels
       .map((ch) => {
@@ -761,12 +809,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
               <div style="min-width:0;">
                 <strong style="font-size:0.9rem;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayTitle)}</strong>
                 <div class="hint-text" style="font-size:0.78rem;">
-                  ${Number(ch.subscribers || 0).toLocaleString()} مشترك • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
+                  ${Number(ch.subscribers || 0).toLocaleString()} ${escapeHtml(subscribersWord)} • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
                 </div>
               </div>
             </div>
             <button type="button" class="${isSelected ? "primary-btn" : "secondary-btn"} btn-sm btn-wizard-toggle-ch" style="flex-shrink:0;" data-id="${escapeHtml(chId)}">
-              ${isSelected ? "✓ محددة" : "+ اختيار"}
+              ${escapeHtml(isSelected ? selectedBtnText : chooseBtnText)}
             </button>
           </div>
         `;
@@ -782,41 +830,70 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const budget = Number(budgetInput?.value || 0);
     const rewardInfo = resolveBudgetRewardSummary({}, budget, 0, budget);
     const btnLabel = getSelectedButtonLabel();
-    const btnLink = btnUrl?.value?.trim() || "رابط إحالة الناشر التلقائي";
+    const btnLink =
+      btnUrl?.value?.trim() ||
+      safeTranslate("autoPublisherReferralLink", "Automatic publisher referral link");
     const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
     const minCpm = Number(minPriceInput?.value || 1).toFixed(2);
     const maxCpm = Number(maxPriceInput?.value || 3).toFixed(2);
     const langText =
-      targetLangSelect?.options[targetLangSelect.selectedIndex]?.text || "جميع اللغات";
+      targetLangSelect?.options[targetLangSelect.selectedIndex]?.text ||
+      safeTranslate("allLanguages", "All Languages");
     const catText =
-      targetCatSelect?.options[targetCatSelect.selectedIndex]?.text || "جميع التصنيفات";
+      targetCatSelect?.options[targetCatSelect.selectedIndex]?.text ||
+      safeTranslate("allCategories", "All Categories");
     const selectedCount = selectedChannelIdsForCampaign.size;
 
     const scheduleMap = {
-      immediate: "نشر فوري بعد الإطلاق",
-      peak_hours: "مجدول في أوقات الذروة",
+      immediate: safeTranslate("scheduleImmediate", "Publish immediately after launch"),
+      peak_hours: safeTranslate("schedulePeakHours", "Scheduled during peak hours"),
       custom_date: scheduleAtInput?.value
-        ? `مجدول في: ${scheduleAtInput.value.replace("T", " ")}`
-        : "تاريخ ووقت مخصص"
+        ? safeTranslate(
+            "scheduleCustomDateAt",
+            `Scheduled for: ${scheduleAtInput.value.replace("T", " ")}`,
+            { date: scheduleAtInput.value.replace("T", " ") }
+          )
+        : safeTranslate("scheduleCustomDate", "Custom date & time")
     };
-    const scheduleLabel = scheduleMap[scheduleSelect?.value || "immediate"] || "نشر فوري";
+    const scheduleLabel =
+      scheduleMap[scheduleSelect?.value || "immediate"] ||
+      safeTranslate("scheduleImmediateDefault", "Immediate publish");
 
     if (step3SummaryEl) {
       const targetingDesc = isOpenTarget
-        ? "🌍 استهداف مفتوح لجميع القنوات"
+        ? safeTranslate("targetingOpenAllChannels", "🌍 Open targeting across all channels")
         : selectedCount > 0
-          ? `🎯 ${selectedCount} قناة محددة يدوياً`
+          ? safeTranslate(
+              "targetingSpecificChannelsCount",
+              `🎯 ${selectedCount} channels selected manually`,
+              { count: selectedCount }
+            )
           : `CPM ($${minCpm} - $${maxCpm}) • ${escapeHtml(langText)} • ${escapeHtml(catText)}`;
 
+      const summaryTitle = escapeHtml(
+        safeTranslate("campaignSummaryTitle", "📋 Campaign Summary Before Launch")
+      );
+      const nameLabel = escapeHtml(safeTranslate("campaignNameLabel", "Campaign Name"));
+      const budgetLabel = escapeHtml(safeTranslate("totalBudgetLabel", "Total Budget"));
+      const rewardSummaryLabel = escapeHtml(
+        safeTranslate("expectedBudgetRewardSummary", "Expected Budget Reward")
+      );
+      const uponCompletionLabel = escapeHtml(
+        safeTranslate("uponBudgetCompletion", "upon full consumption")
+      );
+      const targetingLabel = escapeHtml(safeTranslate("targetingLabel", "Targeting"));
+      const timingLabel = escapeHtml(safeTranslate("timingLabel", "Schedule"));
+      const buttonUrlLabel = escapeHtml(safeTranslate("buttonUrlLabel", "Button Link"));
+
       step3SummaryEl.innerHTML = `
-        <h4 style="margin:0 0 8px 0;">📋 ملخص الحملة قبل الإطلاق</h4>
+        <h4 style="margin:0 0 8px 0;">${summaryTitle}</h4>
         <div class="hint-text" style="line-height:1.7;">
-          <div><strong>اسم الحملة:</strong> ${escapeHtml(title)}</div>
-          <div><strong>الميزانية الإجمالية:</strong> <span class="highlight-success">$${budget.toFixed(2)} USDT</span></div>
-          <div><strong>مكافأة استهلاك الميزانية المتوقعة:</strong> <strong>${escapeHtml(String(rewardInfo.rewardPercentage))}%</strong> ($${rewardInfo.rewardAmountUsd.toFixed(2)} عند اكتمال الاستهلاك)</div>
-          <div><strong>الاستهداف:</strong> ${targetingDesc}</div>
-          <div><strong>التوقيت:</strong> ${escapeHtml(scheduleLabel)}</div>
-          <div><strong>رابط الزر:</strong> ${escapeHtml(btnLink)}</div>
+          <div><strong>${nameLabel}:</strong> ${escapeHtml(title)}</div>
+          <div><strong>${budgetLabel}:</strong> <span class="highlight-success">$${budget.toFixed(2)} USDT</span></div>
+          <div><strong>${rewardSummaryLabel}:</strong> <strong>${escapeHtml(String(rewardInfo.rewardPercentage))}%</strong> ($${rewardInfo.rewardAmountUsd.toFixed(2)} ${uponCompletionLabel})</div>
+          <div><strong>${targetingLabel}:</strong> ${targetingDesc}</div>
+          <div><strong>${timingLabel}:</strong> ${escapeHtml(scheduleLabel)}</div>
+          <div><strong>${buttonUrlLabel}:</strong> ${escapeHtml(btnLink)}</div>
         </div>
       `;
     }
@@ -846,7 +923,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
   function validateStep(stepNumber) {
     if (isUploadingMedia) {
-      showToast("يرجى الانتظار حتى اكتمال رفع ملف الوسائط أولاً");
+      showToast(
+        safeTranslate("waitMediaUploadComplete", "Please wait until media upload finishes first")
+      );
       return false;
     }
 
@@ -854,12 +933,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
       const title = titleInput?.value?.trim() || "";
       const content = contentInput?.value?.trim() || "";
       if (!title) {
-        showToast("يرجى إدخال عنوان الحملة الإعلانية");
+        showToast(safeTranslate("enterCampaignTitle", "Please enter the ad campaign title"));
         titleInput?.focus();
         return false;
       }
       if (!content) {
-        showToast("يرجى كتابة نص الرسالة الإعلانية");
+        showToast(safeTranslate("enterCampaignText", "Please write the ad message text"));
         contentInput?.focus();
         return false;
       }
@@ -869,14 +948,18 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (stepNumber === 2) {
       const budget = Number(budgetInput?.value || 0);
       if (Number.isNaN(budget) || budget < 1) {
-        showToast("يرجى إدخال ميزانية صحيحة لا تقل عن $1.00 USDT");
+        showToast(
+          safeTranslate("enterValidBudgetMin1", "Please enter a valid budget of at least $1.00 USDT")
+        );
         budgetInput?.focus();
         return false;
       }
       const minP = Number(minPriceInput?.value || 1);
       const maxP = Number(maxPriceInput?.value || 3);
       if (!openTargetCheckbox?.checked && minP > maxP) {
-        showToast("الحد الأدنى لسعر CPM يجب أن يكون أقل أو يساوي الحد الأقصى");
+        showToast(
+          safeTranslate("minCpmLessThanMaxCpm", "Minimum CPM price must be less than or equal to maximum")
+        );
         return false;
       }
       return true;
@@ -1093,7 +1176,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
         localPreviewUrl: ""
       };
       if (mediaStatusEl) {
-        mediaStatusEl.textContent = "✅ وسائط مرفقة مسبقاً بالحملة";
+        mediaStatusEl.textContent = safeTranslate(
+          "mediaAlreadyAttached",
+          "✅ Media already attached to campaign"
+        );
       }
     }
 
@@ -1124,7 +1210,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
     } else {
       renderWizardSelectableChannels();
     }
-    showToast(`جاري تعديل الحملة: ${campaign.title || ""}`);
+    showToast(
+      safeTranslate("editingCampaignToast", `Editing campaign: ${campaign.title || ""}`, {
+        title: campaign.title || ""
+      })
+    );
   }
 
   function formatDispatchToastMessage(baseMessage, responseData, isDraft = false) {
@@ -1146,19 +1236,33 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const eligibleCount = Number(summary.eligibleChannelsCount ?? 0);
 
     if (isDraft) {
-      return `${baseMessage} (القنوات المطابقة المتاحة حالياً: ${eligibleCount})`;
+      return safeTranslate(
+        "draftEligibleChannelsInfo",
+        `${baseMessage} (Available matching channels: ${eligibleCount})`,
+        { message: baseMessage, eligible: eligibleCount }
+      );
     }
 
     if (publishedCount > 0) {
-      return `${baseMessage} — تم النشر في ${publishedCount} قناة من أصل ${eligibleCount} قناة مؤهلة`;
+      return safeTranslate(
+        "publishedChannelsSummary",
+        `${baseMessage} — Published to ${publishedCount} of ${eligibleCount} eligible channels`,
+        { message: baseMessage, published: publishedCount, eligible: eligibleCount }
+      );
     }
 
-    return `${baseMessage} — الحملة بانتظار توفر قناة مطابقة حالياً (المؤهلة: ${eligibleCount})`;
+    return safeTranslate(
+      "waitingMatchingChannelSummary",
+      `${baseMessage} — Waiting for a matching channel (Eligible: ${eligibleCount})`,
+      { message: baseMessage, eligible: eligibleCount }
+    );
   }
 
   async function submitCampaignPayload(payload, successToast, refreshBalanceAfter = false) {
     if (isUploadingMedia) {
-      showToast("يرجى الانتظار حتى اكتمال رفع ملف الوسائط أولاً");
+      showToast(
+        safeTranslate("waitMediaUploadComplete", "Please wait until media upload finishes first")
+      );
       return;
     }
 
@@ -1209,25 +1313,47 @@ export function initCampaignsModule(apiServiceOrCtx) {
           );
 
     if (!filtered.length) {
-      myCampaignsListEl.innerHTML =
-        '<div class="item-card"><p class="hint-text">لا توجد حملات مطابقة في هذا القسم حالياً.</p></div>';
+      const emptyCampaignsText = safeTranslate(
+        "noCampaignsInFilter",
+        "No matching campaigns in this section right now."
+      );
+      myCampaignsListEl.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(emptyCampaignsText)}</p></div>`;
       return;
     }
 
     const statusLabels = {
-      active: safeTranslate("statusActive", "نشطة"),
-      paused: safeTranslate("statusPaused", "متوقفة"),
-      scheduled: safeTranslate("statusScheduled", "مجدولة"),
-      draft: safeTranslate("statusDraft", "مسودة"),
-      ended: safeTranslate("statusEnded", "منتهية"),
-      completed: safeTranslate("statusCompleted", "مكتملة")
+      active: safeTranslate("statusActive", "Active"),
+      paused: safeTranslate("statusPaused", "Paused"),
+      scheduled: safeTranslate("statusScheduled", "Scheduled"),
+      draft: safeTranslate("statusDraft", "Draft"),
+      ended: safeTranslate("statusEnded", "Ended"),
+      completed: safeTranslate("statusCompleted", "Completed")
     };
+
+    const viewsLabel = escapeHtml(safeTranslate("viewsLabel", "Views"));
+    const channelsLabel = escapeHtml(safeTranslate("channelsLabel", "Channels"));
+    const remainingLabel = escapeHtml(safeTranslate("remainingBudgetLabel", "Remaining"));
+    const spentLabel = escapeHtml(safeTranslate("spentBudgetLabel", "Spent"));
+    const openTargetBadgeText = escapeHtml(
+      safeTranslate("openTargetingBadge", "Open Targeting")
+    );
+    const pauseBtnText = escapeHtml(safeTranslate("pauseCampaignBtn", "⏸️ Pause"));
+    const topupPlaceholder = escapeHtml(
+      safeTranslate("topupBudgetPlaceholder", "Add budget ($)")
+    );
+    const resumeBtnText = escapeHtml(safeTranslate("resumeCampaignBtn", "▶️ Resume"));
+    const settleBtnText = escapeHtml(
+      safeTranslate("settleCampaignBtn", "🏁 End & Refund Remaining")
+    );
+    const editBtnText = escapeHtml(safeTranslate("editCampaignBtn", "✏️ Edit"));
+    const deleteBtnText = escapeHtml(safeTranslate("deleteCampaignBtn", "🗑️ Delete"));
+    const defaultCampaignTitle = safeTranslate("defaultCampaignTitle", "Ad Campaign");
 
     myCampaignsListEl.innerHTML = filtered
       .map((c) => {
         const statusKey = String(c?.status || "active").toLowerCase();
         const statusLabel = escapeHtml(statusLabels[statusKey] || statusKey);
-        const rawTitle = c?.title || "حملة إعلانية";
+        const rawTitle = c?.title || defaultCampaignTitle;
         const safeTitle = escapeHtml(rawTitle);
         const safeId = escapeHtml(c?.id || "");
         const totalBudget = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
@@ -1262,43 +1388,43 @@ export function initCampaignsModule(apiServiceOrCtx) {
             </div>
             ${campaignMediaHtml}
             <p class="hint-text">
-              👁️ المشاهدات: <strong>${totalViews.toLocaleString()}</strong> |
-              📢 القنوات: <strong>${channelsPublished}</strong>
+              👁️ ${viewsLabel}: <strong>${totalViews.toLocaleString()}</strong> |
+              📢 ${channelsLabel}: <strong>${channelsPublished}</strong>
             </p>
             <p class="hint-text">
-              💰 المتبقي: <strong>$${remainingBudget.toFixed(2)}</strong> / $${totalBudget.toFixed(2)} |
-              💸 المنصرف: <strong>$${spentBudget.toFixed(2)}</strong>
-              ${c?.openTargeting ? " | 🌍 استهداف مفتوح" : ""}
+              💰 ${remainingLabel}: <strong>$${remainingBudget.toFixed(2)}</strong> / $${totalBudget.toFixed(2)} |
+              💸 ${spentLabel}: <strong>$${spentBudget.toFixed(2)}</strong>
+              ${c?.openTargeting ? ` | 🌍 ${openTargetBadgeText}` : ""}
             </p>
             ${budgetRewardHtml}
 
             <div class="row-gap mt-8" style="flex-wrap:wrap;">
               ${
                 canPause
-                  ? `<button class="secondary-btn btn-sm btn-pause-campaign" data-id="${safeId}" type="button">⏸️ إيقاف مؤقت</button>`
+                  ? `<button class="secondary-btn btn-sm btn-pause-campaign" data-id="${safeId}" type="button">${pauseBtnText}</button>`
                   : ""
               }
               ${
                 canResume
                   ? `
-                    <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="شحن إضافي ($)" class="modern-input input-sm" style="max-width:130px;" />
-                    <button class="primary-btn btn-sm btn-resume-campaign" data-id="${safeId}" type="button">▶️ استئناف</button>
+                    <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="${topupPlaceholder}" class="modern-input input-sm" style="max-width:130px;" />
+                    <button class="primary-btn btn-sm btn-resume-campaign" data-id="${safeId}" type="button">${resumeBtnText}</button>
                   `
                   : ""
               }
               ${
                 canSettle
-                  ? `<button class="ghost-btn btn-sm btn-settle-campaign" data-id="${safeId}" type="button">🏁 إنهاء واسترداد المتبقي</button>`
+                  ? `<button class="ghost-btn btn-sm btn-settle-campaign" data-id="${safeId}" type="button">${settleBtnText}</button>`
                   : ""
               }
               ${
                 canEdit
-                  ? `<button class="secondary-btn btn-sm btn-edit-campaign" data-id="${safeId}" type="button">✏️ تعديل</button>`
+                  ? `<button class="secondary-btn btn-sm btn-edit-campaign" data-id="${safeId}" type="button">${editBtnText}</button>`
                   : ""
               }
               ${
                 canDelete
-                  ? `<button class="ghost-btn btn-sm btn-delete-campaign" data-id="${safeId}" type="button">🗑️ حذف</button>`
+                  ? `<button class="ghost-btn btn-sm btn-delete-campaign" data-id="${safeId}" type="button">${deleteBtnText}</button>`
                   : ""
               }
             </div>
@@ -1318,10 +1444,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
           } else {
             await apiUpdateCampaign(id, { status: "paused" });
           }
-          showToast("تم إيقاف الحملة مؤقتاً");
+          showToast(safeTranslate("campaignPausedToast", "Campaign paused"));
           await renderMyCampaigns();
         } catch (err) {
-          showToast(err?.message || "تعذر إيقاف الحملة");
+          showToast(err?.message || safeTranslate("campaignPauseFailed", "Failed to pause campaign"));
         }
       });
     });
@@ -1342,11 +1468,17 @@ export function initCampaignsModule(apiServiceOrCtx) {
               body: JSON.stringify({ advertiserId: userId, addBudget })
             });
           }
-          showToast(formatDispatchToastMessage("تم استئناف الحملة وإعادة النشر", res, false));
+          showToast(
+            formatDispatchToastMessage(
+              safeTranslate("campaignResumedToast", "Campaign resumed and queued for publishing"),
+              res,
+              false
+            )
+          );
           await renderMyCampaigns();
           await refreshAdvertiserBalance();
         } catch (err) {
-          showToast(err?.message || "تعذر استئناف الحملة");
+          showToast(err?.message || safeTranslate("campaignResumeFailed", "Failed to resume campaign"));
         }
       });
     });
@@ -1361,13 +1493,17 @@ export function initCampaignsModule(apiServiceOrCtx) {
           const refunded = Number(res?.refundAmountUsd || 0);
           showToast(
             refunded > 0
-              ? `تم إنهاء الحملة وإعادة $${refunded.toFixed(2)} إلى رصيدك`
-              : "تم إنهاء الحملة بنجاح"
+              ? safeTranslate(
+                  "campaignSettledRefundToast",
+                  `Campaign ended and $${refunded.toFixed(2)} refunded to your balance`,
+                  { amount: refunded.toFixed(2) }
+                )
+              : safeTranslate("campaignSettledToast", "Campaign ended successfully")
           );
           await renderMyCampaigns();
           await refreshAdvertiserBalance();
         } catch (err) {
-          showToast(err?.message || "تعذر إنهاء الحملة");
+          showToast(err?.message || safeTranslate("campaignSettleFailed", "Failed to end campaign"));
         }
       });
     });
@@ -1390,10 +1526,16 @@ export function initCampaignsModule(apiServiceOrCtx) {
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id") || "";
         const targetCampaign = campaignsCache.find((item) => String(item?.id) === String(id));
-        const label = targetCampaign?.title ? `"${targetCampaign.title}"` : "هذه الحملة";
+        const label = targetCampaign?.title
+          ? `"${targetCampaign.title}"`
+          : safeTranslate("thisCampaignLabel", "this campaign");
         const confirmed =
           typeof window.confirm === "function"
-            ? window.confirm(`هل أنت متأكد من حذف ${label}؟`)
+            ? window.confirm(
+                safeTranslate("confirmDeleteCampaign", `Are you sure you want to delete ${label}?`, {
+                  label
+                })
+              )
             : true;
         if (!confirmed) return;
 
@@ -1406,13 +1548,17 @@ export function initCampaignsModule(apiServiceOrCtx) {
           }
           showToast(
             refunded > 0
-              ? `تم حذف الحملة وإعادة $${refunded.toFixed(2)} إلى رصيدك`
-              : "تم حذف الحملة بنجاح"
+              ? safeTranslate(
+                  "campaignDeletedRefundToast",
+                  `Campaign deleted and $${refunded.toFixed(2)} refunded to your balance`,
+                  { amount: refunded.toFixed(2) }
+                )
+              : safeTranslate("campaignDeletedToast", "Campaign deleted successfully")
           );
           await renderMyCampaigns();
           await refreshAdvertiserBalance();
         } catch (err) {
-          showToast(err?.message || "تعذر حذف الحملة");
+          showToast(err?.message || safeTranslate("campaignDeleteFailed", "Failed to delete campaign"));
         } finally {
           btn.disabled = false;
         }
@@ -1440,7 +1586,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       campaignsCache = campaigns;
       paintCampaignsFromCache(userId);
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل الحملات");
+      showToast(err?.message || safeTranslate("campaignsLoadFailed", "Failed to load campaigns"));
     }
   }
 
@@ -1536,7 +1682,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderStep3SummaryAndPreview();
     }
     await refreshAdvertiserBalance();
-    showToast("تم تحديد القناة للحملة — أكمل بيانات إعلانك");
+    showToast(
+      safeTranslate("channelSelectedForCampaign", "Channel selected for campaign — complete your ad details")
+    );
   }
 
   function bindSelectChannelEventListener() {
@@ -1611,10 +1759,20 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
 
     if (!filtered.length) {
-      verifiedListEl.innerHTML =
-        '<div class="item-card"><p class="hint-text">لا توجد قنوات معتمدة مطابقة لبحثك.</p></div>';
+      const noSearchMatchMsg = safeTranslate(
+        "noVerifiedChannelsMatchSearch",
+        "No verified channels match your search."
+      );
+      verifiedListEl.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(noSearchMatchMsg)}</p></div>`;
       return;
     }
+
+    const subscribersWord = escapeHtml(safeTranslate("subscribersLabel", "subscribers"));
+    const langFieldLabel = escapeHtml(safeTranslate("languageLabel", "Language"));
+    const catFieldLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
+    const inFavoritesText = escapeHtml(safeTranslate("inFavoritesBtn", "⭐ In Favorites"));
+    const addToFavoritesText = escapeHtml(safeTranslate("addToFavoritesBtn", "☆ Favorite"));
+    const publishHereText = escapeHtml(safeTranslate("publishHereBtn", "📢 Publish Ad Here"));
 
     verifiedListEl.innerHTML = filtered
       .map((ch) => {
@@ -1642,18 +1800,18 @@ export function initCampaignsModule(apiServiceOrCtx) {
                 ${avatarHtml}
                 <div style="min-width:0;">
                   <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeTitle}</strong>
-                  <div class="hint-text" style="font-size:0.8rem;">${safeUser ? `${safeUser} • ` : ""}${subscribers.toLocaleString()} مشترك</div>
+                  <div class="hint-text" style="font-size:0.8rem;">${safeUser ? `${safeUser} • ` : ""}${subscribers.toLocaleString()} ${subscribersWord}</div>
                 </div>
               </div>
               <span class="pill" style="flex-shrink:0;">$${cpmPrice.toFixed(2)} CPM</span>
             </div>
-            <p class="hint-text mt-8">اللغة: ${safeLang} | التصنيف: ${catText}</p>
+            <p class="hint-text mt-8">${langFieldLabel}: ${safeLang} | ${catFieldLabel}: ${catText}</p>
             <div class="row-gap mt-8">
               <button class="secondary-btn btn-fav-channel" data-id="${safeId}" type="button">
-                ${isFav ? "⭐ في المفضلة" : "☆ للمفضلة"}
+                ${isFav ? inFavoritesText : addToFavoritesText}
               </button>
               <button class="primary-btn full-width btn-publish-here" data-id="${safeId}" type="button">
-                📢 نشر إعلان هنا
+                ${publishHereText}
               </button>
             </div>
           </div>
@@ -1676,7 +1834,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       favoriteChannelIds = new Set(list);
       renderVerifiedChannelsList();
     } catch (err) {
-      showToast(err?.message || "تعذر تحديث المفضلة");
+      showToast(err?.message || safeTranslate("favoriteToggleFailed", "Failed to update favorites"));
     }
   }
 
@@ -1693,7 +1851,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderVerifiedChannelsList();
       renderWizardSelectableChannels();
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل القنوات المعتمدة");
+      showToast(
+        err?.message || safeTranslate("verifiedChannelsLoadFailed", "Failed to load verified channels")
+      );
     }
   }
 
@@ -1703,15 +1863,24 @@ export function initCampaignsModule(apiServiceOrCtx) {
     try {
       const { logs } = await apiService.getPublishLogs(userId);
       if (!logs || !logs.length) {
-        publishLogsListEl.innerHTML =
-          '<div class="item-card"><p class="hint-text">لا توجد عمليات نشر مسجلة حتى الآن.</p></div>';
+        const noLogsMsg = safeTranslate(
+          "noPublishLogsYet",
+          "No publish logs recorded yet."
+        );
+        publishLogsListEl.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(noLogsMsg)}</p></div>`;
         return;
       }
+
+      const activeLang = typeof getLang === "function" ? getLang() : "ar";
+      const locale = String(activeLang).toLowerCase().startsWith("en") ? "en-US" : "ar-EG";
+      const campaignPrefix = escapeHtml(safeTranslate("campaignLogPrefix", "Campaign #"));
+      const countedViewsLabel = escapeHtml(safeTranslate("countedViewsLabel", "Counted Views"));
+      const settlementLabel = escapeHtml(safeTranslate("settlementAmountLabel", "Settlement"));
 
       publishLogsListEl.innerHTML = logs
         .map((l) => {
           const dateStr = l?.publishedAt
-            ? new Date(l.publishedAt).toLocaleString("ar-EG", {
+            ? new Date(l.publishedAt).toLocaleString(locale, {
                 dateStyle: "short",
                 timeStyle: "short"
               })
@@ -1719,19 +1888,19 @@ export function initCampaignsModule(apiServiceOrCtx) {
           return `
             <div class="item-card">
               <div class="item-header">
-                <strong>حملة #${escapeHtml(String(l?.campaignId || "").slice(-6))}</strong>
+                <strong>${campaignPrefix}${escapeHtml(String(l?.campaignId || "").slice(-6))}</strong>
                 <span class="pill">${escapeHtml(dateStr)}</span>
               </div>
               <p class="hint-text">
-                👁️ المشاهدات المحتسبة: <strong>${Number(l?.countedViews || 0).toLocaleString()}</strong> |
-                💵 التسوية: <strong>$${Number(l?.settledAmount || 0).toFixed(2)}</strong>
+                👁️ ${countedViewsLabel}: <strong>${Number(l?.countedViews || 0).toLocaleString()}</strong> |
+                💵 ${settlementLabel}: <strong>$${Number(l?.settledAmount || 0).toFixed(2)}</strong>
               </p>
             </div>
           `;
         })
         .join("");
     } catch (err) {
-      showToast(err?.message || "تعذر تحميل سجل النشر");
+      showToast(err?.message || safeTranslate("publishLogsLoadFailed", "Failed to load publish logs"));
     }
   }
 
@@ -1916,7 +2085,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
       if (file.size > MAX_MEDIA_SIZE_BYTES) {
         clearUploadedMediaState();
-        const errMsg = "حجم ملف الوسائط يتجاوز الحد الأقصى المسموح به (20MB)";
+        const errMsg = safeTranslate(
+          "mediaSizeLimitExceeded",
+          "Media file size exceeds the maximum allowed limit (20MB)"
+        );
         if (mediaStatusEl) mediaStatusEl.textContent = `❌ ${errMsg}`;
         showToast(errMsg);
         if (currentCampaignStep === 3) renderStep3SummaryAndPreview();
@@ -1925,10 +2097,17 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
       const localUrl = URL.createObjectURL(file);
       const inferredType = file.type.startsWith("video/") ? "video" : "photo";
+      const mediaKindLabel =
+        inferredType === "video"
+          ? safeTranslate("mediaTypeVideo", "video")
+          : safeTranslate("mediaTypePhoto", "photo");
 
       if (typeof apiService?.uploadMedia !== "function") {
         clearUploadedMediaState();
-        const errMsg = "خدمة رفع الوسائط غير متاحة حالياً";
+        const errMsg = safeTranslate(
+          "mediaUploadServiceUnavailable",
+          "Media upload service is currently unavailable"
+        );
         if (mediaStatusEl) mediaStatusEl.textContent = `❌ ${errMsg}`;
         showToast(errMsg);
         return;
@@ -1940,18 +2119,28 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
       try {
         if (mediaStatusEl) {
-          mediaStatusEl.textContent = `⏳ جاري رفع ${inferredType === "video" ? "الفيديو" : "الصورة"}...`;
+          mediaStatusEl.textContent = safeTranslate(
+            "uploadingMediaProgress",
+            `⏳ Uploading ${mediaKindLabel}...`,
+            { type: mediaKindLabel }
+          );
         }
         const res = await apiService.uploadMedia(file);
         const remoteUrl = String(res?.mediaUrl || "").trim();
         if (!remoteUrl) {
-          throw new Error("لم يتم إرجاع رابط الوسائط من الخادم");
+          throw new Error(
+            safeTranslate("mediaUrlMissingFromServer", "Server did not return a media URL")
+          );
         }
 
         const resolvedType =
           res?.mediaType === "video" || res?.mediaType === "photo"
             ? res.mediaType
             : inferredType;
+        const resolvedKindLabel =
+          resolvedType === "video"
+            ? safeTranslate("mediaTypeVideo", "video")
+            : safeTranslate("mediaTypePhoto", "photo");
 
         uploadedMedia = {
           mediaUrl: remoteUrl,
@@ -1960,14 +2149,19 @@ export function initCampaignsModule(apiServiceOrCtx) {
         };
 
         if (mediaStatusEl) {
-          mediaStatusEl.textContent = `✅ تم رفع ${resolvedType === "video" ? "الفيديو" : "الصورة"} بنجاح`;
+          mediaStatusEl.textContent = safeTranslate(
+            "mediaUploadSuccess",
+            `✅ ${resolvedKindLabel} uploaded successfully`,
+            { type: resolvedKindLabel }
+          );
         }
         if (currentCampaignStep === 3) {
           renderStep3SummaryAndPreview();
         }
       } catch (err) {
         clearUploadedMediaState();
-        const errMsg = err?.message || "تعذر رفع ملف الوسائط";
+        const errMsg =
+          err?.message || safeTranslate("mediaUploadFailed", "Failed to upload media file");
         if (mediaStatusEl) mediaStatusEl.textContent = `❌ ${errMsg}`;
         showToast(errMsg);
         if (currentCampaignStep === 3) {
@@ -1992,12 +2186,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
         await submitCampaignPayload(
           collectCampaignForm(false),
           isEditing
-            ? "🚀 تم تحديث وإطلاق الحملة الإعلانية بنجاح"
-            : "🚀 تم إطلاق الحملة الإعلانية بنجاح",
+            ? safeTranslate("campaignUpdatedLaunchedToast", "🚀 Ad campaign updated and launched")
+            : safeTranslate("campaignLaunchedToast", "🚀 Ad campaign launched successfully"),
           true
         );
       } catch (err) {
-        showToast(err?.message || "تعذر إطلاق الحملة");
+        showToast(err?.message || safeTranslate("campaignLaunchFailed", "Failed to launch campaign"));
       } finally {
         submitBtn.disabled = false;
       }
@@ -2014,11 +2208,13 @@ export function initCampaignsModule(apiServiceOrCtx) {
       try {
         await submitCampaignPayload(
           collectCampaignForm(true),
-          isEditing ? "💾 تم تحديث المسودة بنجاح" : "💾 تم حفظ الحملة كمسودة",
+          isEditing
+            ? safeTranslate("draftUpdatedToast", "💾 Draft updated successfully")
+            : safeTranslate("draftSavedToast", "💾 Campaign saved as draft"),
           false
         );
       } catch (err) {
-        showToast(err?.message || "تعذر حفظ المسودة");
+        showToast(err?.message || safeTranslate("draftSaveFailed", "Failed to save draft"));
       } finally {
         saveDraftBtn.disabled = false;
       }
@@ -2078,7 +2274,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
         goToCampaignStep(1);
         renderStep3SummaryAndPreview();
         await refreshAdvertiserBalance();
-        showToast("تم اختيار القناة — أكمل بيانات إعلانك في 3 خطوات");
+        showToast(
+          safeTranslate(
+            "channelSelectedCompleteIn3Steps",
+            "Channel selected — complete your ad details in 3 steps"
+          )
+        );
       }
     });
   }
