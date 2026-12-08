@@ -245,7 +245,11 @@
 
             <div class="form-group">
               <label for="campaign-media-file" data-i18n="campaignMediaLabel">Upload Image or Video (Optional)</label>
-              <input id="campaign-media-file" type="file" accept="image/*,video/*" class="modern-input" />
+              <input id="campaign-media-file" type="file" accept="image/*,video/*" class="modern-input hidden" style="display:none;" aria-hidden="true" tabindex="-1" />
+              <div class="row-gap mt-8" style="align-items:center; gap:10px;">
+                <label id="campaign-media-choose-btn" for="campaign-media-file" class="secondary-btn btn-sm" style="cursor:pointer; margin:0; white-space:nowrap;">Choose File</label>
+                <span id="campaign-media-file-name" class="hint-text" style="margin:0;">No file chosen</span>
+              </div>
               <div id="campaign-media-status" class="hint-text mt-8"></div>
             </div>
 
