@@ -16,27 +16,13 @@ import {
   replySupportTicket
 } from "/js/modules/api.js";
 
-const USER_ID_STORAGE_KEY = "tg_ads_uid";
-const LEGACY_USER_ID_STORAGE_KEY = "telega_ads_uid";
-
 let isFinanceEventsBound = false;
 let isPendingListBound = false;
-let isNavigationGuardBound = false;
 let activeAdminPanel = null; // 'workspace' | 'pending-channels' | 'finance' | null
 let currentApiService = null;
 let currentUserId = "";
 let currentWalletRefresh = async () => {};
 let serverVerifiedAdmin = false;
-const inFlightAdminActions = new Set();
-
-function toFiniteNum(val, fallback = 0) {
-  const num = Number(val);
-  return Number.isFinite(num) ? num : fallback;
-}
-
-function roundUsd(val) {
-  return Number(toFiniteNum(val, 0).toFixed(2));
-}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -91,38 +77,16 @@ function resolveService() {
 }
 
 function resolveActorId() {
-  if (currentUserId) return String(currentUserId).trim();
+  if (currentUserId) return currentUserId;
   try {
     const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
     if (uidInput) return uidInput;
-
-    const saved =
-      localStorage.getItem(USER_ID_STORAGE_KEY)?.trim() ||
-      localStorage.getItem(LEGACY_USER_ID_STORAGE_KEY)?.trim();
+    const saved = localStorage.getItem("telega_ads_uid")?.trim();
     if (saved) return saved;
-
-    const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
-    if (tgUserId) return String(tgUserId).trim();
   } catch {
-    // تجاهل أخطاء الوصول إلى DOM أو localStorage أو Telegram WebApp
+    // تجاهل أخطاء الوصول إلى DOM أو localStorage
   }
   return "";
-}
-
-function buildAdminAuthHeaders(actorId = "", adminKey = "") {
-  const headers = {};
-  try {
-    const initData = window.Telegram?.WebApp?.initData;
-    if (initData) {
-      headers["X-Telegram-Init-Data"] = initData;
-      headers["x-telegram-init-data"] = initData;
-    }
-  } catch {
-    // تجاهل أخطاء Telegram WebApp
-  }
-  if (actorId) headers["x-user-id"] = String(actorId).trim();
-  if (adminKey) headers["x-admin-key"] = String(adminKey).trim();
-  return headers;
 }
 
 function lockAdminSurface() {
@@ -153,10 +117,12 @@ function lockAdminSurface() {
   if (adminSection) {
     adminSection.classList.remove("owner-unlocked");
     adminSection.classList.add("hidden");
+    adminSection.remove();
   }
   if (adminNavBtn) {
     adminNavBtn.classList.remove("owner-unlocked");
     adminNavBtn.classList.add("hidden");
+    adminNavBtn.remove();
   }
 }
 
@@ -175,22 +141,6 @@ function unlockAdminSurface() {
   }
 }
 
-function isHealthResponsePositive(data) {
-  if (!data || typeof data !== "object") return false;
-  if (
-    data.serverOnline === true ||
-    data.ok === true ||
-    data.online === true ||
-    data.healthy === true ||
-    data.admin === true ||
-    data.isAdmin === true
-  ) {
-    return true;
-  }
-  const statusStr = String(data.status || "").toLowerCase();
-  return statusStr === "ok" || statusStr === "online" || statusStr === "healthy";
-}
-
 async function verifyAdminAccessWithServer(actorId, adminKey = "") {
   try {
     const lang =
@@ -200,27 +150,27 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
     const params = new URLSearchParams({ lang });
     if (actorId) params.set("userId", String(actorId));
 
+    const headers = {};
+    if (actorId) headers["x-user-id"] = String(actorId);
+    if (adminKey) headers["x-admin-key"] = String(adminKey);
+
     const data = await requestApi(`/admin/health?${params.toString()}`, {
       method: "GET",
-      headers: buildAdminAuthHeaders(actorId, adminKey)
+      headers
     });
 
-    return isHealthResponsePositive(data);
+    return Boolean(data?.serverOnline === true || data?.ok === true);
   } catch {
     return false;
   }
 }
 
-async function ensureVerifiedAdmin({ notifyUnauthorized = false, allowCachedOnError = true } = {}) {
+async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
   const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
 
   if (!allowed) {
-    if (allowCachedOnError && serverVerifiedAdmin) {
-      unlockAdminSurface();
-      return true;
-    }
     lockAdminSurface();
     if (notifyUnauthorized) {
       notify("غير مصرح لك بالوصول إلى لوحة إدارة TG Ads", "error");
@@ -261,11 +211,6 @@ function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
     return false;
   }
 
-  const adminSection = document.getElementById("section-admin");
-  if (adminSection) {
-    adminSection.classList.remove("hidden");
-  }
-
   const workspace = document.getElementById("admin-dynamic-workspace");
   const pendingContainer = document.getElementById("admin-container");
   const financePanel = document.getElementById("admin-finance-panel");
@@ -287,31 +232,6 @@ function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
   }
 
   return true;
-}
-
-function bindNavigationIsolationGuard() {
-  if (isNavigationGuardBound) return;
-  isNavigationGuardBound = true;
-
-  document.addEventListener("click", (e) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-
-    const navTrigger = target.closest("[data-target]");
-    if (!navTrigger) return;
-
-    const targetSectionId = String(navTrigger.getAttribute("data-target") || "").trim();
-    if (!targetSectionId) return;
-
-    if (targetSectionId !== "section-admin") {
-      closeAdminPanels();
-    } else if (serverVerifiedAdmin) {
-      const adminSection = document.getElementById("section-admin");
-      if (adminSection) {
-        adminSection.classList.remove("hidden");
-      }
-    }
-  });
 }
 
 function renderWorkspaceHeader(titleText) {
@@ -388,11 +308,11 @@ function normalizeSupportTicketsList(payload) {
 }
 
 function formatMoney(amount) {
-  const rounded = roundUsd(amount);
   if (typeof formatUsd === "function") {
-    return formatUsd(rounded);
+    return formatUsd(amount);
   }
-  return `$${rounded.toFixed(2)}`;
+  const num = Number(amount || 0);
+  return `$${Number.isFinite(num) ? num.toFixed(2) : "0.00"}`;
 }
 
 function formatTimestamp(dateVal) {
@@ -424,7 +344,7 @@ function renderPendingChannelsListElement(listEl, channels) {
           <div>
             <strong>${escapeHtml(ch.title || ch.username || ch.chatId || "")}</strong>
             <div class="muted-label" style="font-size:0.8rem;">
-              Subscribers: <strong>${Math.max(0, Math.floor(toFiniteNum(ch.subscribers, 0))).toLocaleString()}</strong> |
+              Subscribers: <strong>${Number(ch.subscribers || 0)}</strong> |
               Owner: <strong>${escapeHtml(ch.ownerTelegramId || ch.ownerId || "")}</strong>
             </div>
           </div>
@@ -587,10 +507,7 @@ export async function renderAdminPanel() {
     openAdminPanel("pending-channels");
 
     const svc = resolveService();
-    if (
-      typeof svc?.getPendingAdminChannels !== "function" &&
-      typeof fetchPendingAdminChannels !== "function"
-    ) {
+    if (typeof svc?.getPendingAdminChannels !== "function" && typeof fetchPendingAdminChannels !== "function") {
       container.innerHTML = `
         <div class="item-card">
           ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
@@ -617,9 +534,7 @@ export async function renderAdminPanel() {
             (ch) => `
             <div class="item-card">
               <strong>${escapeHtml(ch.title)}</strong>
-              <p class="hint-text">المشتركون: ${Math.max(0, Math.floor(toFiniteNum(ch.subscribers, 0))).toLocaleString()} | السعر: ${escapeHtml(
-                formatMoney(ch.cpmPrice ?? 0)
-              )}</p>
+              <p class="hint-text">المشتركون: ${escapeHtml(ch.subscribers ?? 0)} | السعر: $${escapeHtml(ch.cpmPrice ?? 0)}</p>
               <div class="row-gap mt-8">
                 <button class="primary-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="approve" type="button">موافقة</button>
                 <button class="ghost-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="reject" type="button">رفض</button>
@@ -641,17 +556,12 @@ export async function renderAdminPanel() {
       if (btn.dataset.bound) return;
       btn.dataset.bound = "true";
       btn.addEventListener("click", async () => {
-        const id = String(btn.getAttribute("data-id") || "").trim();
-        const decision = String(btn.getAttribute("data-decision") || "").trim();
-        const lockKey = `decide:${id}:${decision}`;
-        if (!id || inFlightAdminActions.has(lockKey)) return;
-
-        inFlightAdminActions.add(lockKey);
-        btn.disabled = true;
         try {
           const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
           if (!ok) return;
 
+          const id = btn.getAttribute("data-id");
+          const decision = btn.getAttribute("data-decision");
           await callDecidePendingChannel(id, actorId, decision);
           notify(
             decision === "approve" ? "تمت الموافقة ونشر إعلان TG Ads المجاني" : "تم رفض القناة",
@@ -660,9 +570,6 @@ export async function renderAdminPanel() {
           await renderAdminPanel();
         } catch (err) {
           notify(err?.message || "تعذر تنفيذ القرار", "error");
-        } finally {
-          inFlightAdminActions.delete(lockKey);
-          btn.disabled = false;
         }
       });
     });
@@ -692,39 +599,26 @@ function bindPendingChannelsList() {
     const actorId = resolveActorId();
     if (!targetBtn || !actorId) return;
 
-    const id = String(targetBtn.dataset.id || "").trim();
     const decision = approveBtn ? "approve" : "reject";
-    const lockKey = `list-decide:${id}:${decision}`;
-    if (!id || inFlightAdminActions.has(lockKey)) return;
-
-    inFlightAdminActions.add(lockKey);
-    targetBtn.disabled = true;
     try {
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
       if (!ok) return;
 
-      await callDecidePendingChannel(id, actorId, decision);
+      await callDecidePendingChannel(targetBtn.dataset.id, actorId, decision);
       await loadAndRenderAdminPending(actorId);
       showToast(decision === "approve" ? "تمت الموافقة على القناة في TG Ads" : "تم رفض القناة");
     } catch (err) {
       showToast(err?.message || "تعذر تنفيذ القرار");
-    } finally {
-      inFlightAdminActions.delete(lockKey);
-      targetBtn.disabled = false;
     }
   });
 }
 
 async function runAdminFinanceAction({
-  lockKey,
   actionFn,
   successMessage,
   errorMessage,
   refreshWallet = false
 }) {
-  if (lockKey && inFlightAdminActions.has(lockKey)) return;
-  if (lockKey) inFlightAdminActions.add(lockKey);
-
   try {
     await actionFn();
     notify(successMessage, "success");
@@ -734,8 +628,6 @@ async function runAdminFinanceAction({
     }
   } catch (err) {
     notify(err?.message || errorMessage, "error");
-  } finally {
-    if (lockKey) inFlightAdminActions.delete(lockKey);
   }
 }
 
@@ -744,7 +636,6 @@ export function bindAdminEvents(onWalletRefresh) {
     currentWalletRefresh = onWalletRefresh;
   }
 
-  bindNavigationIsolationGuard();
   bindPendingChannelsList();
 
   const closeFinanceBtn = document.getElementById("btn-close-admin-finance");
@@ -757,9 +648,6 @@ export function bindAdminEvents(onWalletRefresh) {
   if (loadBtn && !loadBtn.dataset.bound) {
     loadBtn.dataset.bound = "true";
     loadBtn.addEventListener("click", async () => {
-      if (inFlightAdminActions.has("admin:load-overview")) return;
-      inFlightAdminActions.add("admin:load-overview");
-      loadBtn.disabled = true;
       try {
         const res = await loadAdminPanel({ silentMissingKey: false });
         if (res) {
@@ -767,9 +655,6 @@ export function bindAdminEvents(onWalletRefresh) {
         }
       } catch (err) {
         notify(err?.message || "حدث خطأ أثناء تحميل البيانات", "error");
-      } finally {
-        inFlightAdminActions.delete("admin:load-overview");
-        loadBtn.disabled = false;
       }
     });
   }
@@ -803,9 +688,8 @@ export function bindAdminEvents(onWalletRefresh) {
     }
 
     if (approveBtn) {
-      const id = String(approveBtn.getAttribute("data-id") || "").trim();
+      const id = approveBtn.getAttribute("data-id");
       await runAdminFinanceAction({
-        lockKey: `dep:approve:${id}`,
         actionFn: () => callReviewDeposit(adminKey, id, "approve", "تم التحقق من التحويل"),
         successMessage: "تمت الموافقة على الإيداع وإضافة الرصيد",
         errorMessage: "تعذر اعتماد الإيداع",
@@ -815,9 +699,8 @@ export function bindAdminEvents(onWalletRefresh) {
     }
 
     if (rejectDepBtn) {
-      const id = String(rejectDepBtn.getAttribute("data-id") || "").trim();
+      const id = rejectDepBtn.getAttribute("data-id");
       await runAdminFinanceAction({
-        lockKey: `dep:reject:${id}`,
         actionFn: () => callReviewDeposit(adminKey, id, "reject", "تعذر التحقق من المعاملة"),
         successMessage: "تم رفض طلب الإيداع",
         errorMessage: "تعذر رفض الإيداع",
@@ -827,12 +710,11 @@ export function bindAdminEvents(onWalletRefresh) {
     }
 
     if (updateWdBtn) {
-      const id = String(updateWdBtn.getAttribute("data-id") || "").trim();
+      const id = updateWdBtn.getAttribute("data-id") || "";
       const escapedId = escapeAttrSelector(id);
       const selectEl = document.querySelector(`.wd-step-select[data-id="${escapedId}"]`);
       const hashEl = document.querySelector(`.wd-txhash-input[data-id="${escapedId}"]`);
       await runAdminFinanceAction({
-        lockKey: `wd:update:${id}`,
         actionFn: () =>
           callUpdateWithdrawalStep(adminKey, id, {
             step: selectEl ? selectEl.value : "under_review",
@@ -846,9 +728,8 @@ export function bindAdminEvents(onWalletRefresh) {
     }
 
     if (rejectWdBtn) {
-      const id = String(rejectWdBtn.getAttribute("data-id") || "").trim();
+      const id = rejectWdBtn.getAttribute("data-id");
       await runAdminFinanceAction({
-        lockKey: `wd:reject:${id}`,
         actionFn: () =>
           callUpdateWithdrawalStep(adminKey, id, {
             reject: true,
@@ -970,16 +851,11 @@ async function renderAdminSupportInbox(targetWorkspace) {
 
   targetWorkspace.querySelectorAll(".admin-support-reply-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const ticketId = String(btn.getAttribute("data-ticket-id") || "").trim();
-      const lockKey = `support:reply:${ticketId}`;
-      if (!ticketId || inFlightAdminActions.has(lockKey)) return;
-
-      inFlightAdminActions.add(lockKey);
-      btn.disabled = true;
       try {
         const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
         if (!ok) return;
 
+        const ticketId = btn.getAttribute("data-ticket-id") || "";
         const escapedId = escapeAttrSelector(ticketId);
         const inputEl = targetWorkspace.querySelector(
           `.admin-support-reply-input[data-ticket-id="${escapedId}"]`
@@ -990,13 +866,13 @@ async function renderAdminSupportInbox(targetWorkspace) {
           return;
         }
 
+        btn.disabled = true;
         await callReplySupportTicket(ticketId, replyText);
         notify("تم إرسال الرد بنجاح", "success");
         await renderAdminSupportInbox(targetWorkspace);
       } catch (err) {
         notify(err?.message || "تعذر إرسال الرد", "error");
       } finally {
-        inFlightAdminActions.delete(lockKey);
         btn.disabled = false;
       }
     });
@@ -1004,8 +880,6 @@ async function renderAdminSupportInbox(targetWorkspace) {
 }
 
 export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, options = {}) {
-  bindNavigationIsolationGuard();
-
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -1014,9 +888,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
 
   const apiService = isContextObj ? apiServiceOrCtx.api : apiServiceOrCtx;
   currentUserId =
-    isContextObj && apiServiceOrCtx.userId
-      ? String(apiServiceOrCtx.userId).trim()
-      : resolveActorId();
+    isContextObj && apiServiceOrCtx.userId ? String(apiServiceOrCtx.userId) : resolveActorId();
 
   currentApiService = apiService || null;
   if (typeof options.onWalletRefresh === "function") {
@@ -1040,8 +912,10 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   const adminNavTrigger = document.querySelector('[data-target="section-admin"]');
   if (adminNavTrigger && !adminNavTrigger.dataset.bound) {
     adminNavTrigger.dataset.bound = "true";
-    adminNavTrigger.addEventListener("click", () => {
-      unlockAdminSurface();
+    adminNavTrigger.addEventListener("click", async () => {
+      const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
+      if (!ok) return;
+      closeAdminPanels();
     });
   }
 
@@ -1062,27 +936,25 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
               <small style="color:var(--text-muted)">Users</small>
-              <h3>${Math.max(0, Math.floor(toFiniteNum(data?.totalUsers, 0))).toLocaleString()}</h3>
+              <h3>${escapeHtml(data?.totalUsers ?? 0)}</h3>
             </div>
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
               <small style="color:var(--text-muted)">Channels</small>
-              <h3>${Math.max(0, Math.floor(toFiniteNum(data?.totalChannels, 0))).toLocaleString()}</h3>
+              <h3>${escapeHtml(data?.totalChannels ?? 0)}</h3>
             </div>
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
               <small style="color:var(--text-muted)">Active Ads</small>
-              <h3>${Math.max(0, Math.floor(toFiniteNum(data?.activeCampaigns, 0))).toLocaleString()}</h3>
+              <h3>${escapeHtml(data?.activeCampaigns ?? 0)}</h3>
             </div>
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
               <small style="color:var(--text-muted)">Volume</small>
-              <h3>${escapeHtml(formatMoney(data?.totalVolume ?? 0))}</h3>
+              <h3>$${escapeHtml(data?.totalVolume ?? 0)}</h3>
             </div>
           </div>
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>${escapeHtml(
-            err?.message || "تعذر تحميل الإحصائيات"
-          )}</p>`;
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
         }
         throw err;
       }
@@ -1100,11 +972,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
       `;
 
-      const sendBroadcastBtn = document.getElementById("send-broadcast-btn");
-      sendBroadcastBtn?.addEventListener("click", async () => {
-        if (inFlightAdminActions.has("admin:broadcast")) return;
-        inFlightAdminActions.add("admin:broadcast");
-        sendBroadcastBtn.disabled = true;
+      document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
         try {
           const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
           if (!allowed) return;
@@ -1121,9 +989,6 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           closeAdminPanels();
         } catch (err) {
           notify(err?.message || "Failed to send broadcast", "error");
-        } finally {
-          inFlightAdminActions.delete("admin:broadcast");
-          sendBroadcastBtn.disabled = false;
         }
       });
     }
@@ -1179,16 +1044,12 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           ${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}
           <div style="font-size:0.88rem;">
             Server: <strong>${health?.serverOnline ? "Online" : "Offline"}</strong><br/>
-            Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${
-          health?.botOnline ? "Online" : "Offline"
-        }</strong>
+            Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${health?.botOnline ? "Online" : "Offline"}</strong>
           </div>
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>${escapeHtml(
-            err?.message || "تعذر فحص الحالة"
-          )}</p>`;
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
         }
         throw err;
       }
@@ -1206,11 +1067,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
       `;
 
-      const backupBtn = document.getElementById("run-admin-backup-btn");
-      backupBtn?.addEventListener("click", async () => {
-        if (inFlightAdminActions.has("admin:backup")) return;
-        inFlightAdminActions.add("admin:backup");
-        backupBtn.disabled = true;
+      document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
         try {
           const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
           if (!allowed) return;
@@ -1223,9 +1080,6 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
         } catch (err) {
           notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
-        } finally {
-          inFlightAdminActions.delete("admin:backup");
-          backupBtn.disabled = false;
         }
       });
     }
