@@ -1,6 +1,7 @@
 import {
   detectSmartLanguage,
   setLanguage,
+  initI18n,
   ALL_19_LANGUAGES,
   getLang,
   applyTranslations,
@@ -45,6 +46,13 @@ import {
   renderAdminPanel,
   loadAndRenderAdminPending
 } from "/js/modules/admin.js";
+
+function tr(key, params = {}, fallback = "") {
+  if (typeof t === "function") {
+    return t(key, params, fallback);
+  }
+  return fallback || key;
+}
 
 function generateFallbackAvatar(name) {
   const initial = encodeURIComponent((name || "U").charAt(0).toUpperCase());
@@ -250,7 +258,7 @@ function normalizeCategoryOption(item, activeLang = "en") {
 function setSelectOptionsPreservingValue(
   selectEl,
   optionsList,
-  { includeAll = false, preferredValue = "" } = {}
+  { includeAll = false, allLabel = "", preferredValue = "" } = {}
 ) {
   if (!selectEl) return;
   const prevValue = preferredValue !== "" ? String(preferredValue) : String(selectEl.value ?? "");
@@ -259,7 +267,8 @@ function setSelectOptionsPreservingValue(
   const seen = new Set();
 
   if (includeAll) {
-    normalized.push(`<option value="all">الكل / All</option>`);
+    const resolvedAllLabel = allLabel || tr("allOption", {}, "All");
+    normalized.push(`<option value="all">${escapeSelectHtml(resolvedAllLabel)}</option>`);
     seen.add("all");
   }
 
@@ -315,7 +324,8 @@ function populateSelectOptions() {
 
   if (targetLang && effectiveLangOptions.length) {
     setSelectOptionsPreservingValue(targetLang, effectiveLangOptions, {
-      includeAll: true
+      includeAll: true,
+      allLabel: tr("allLanguages", {}, tr("allOption", {}, "All"))
     });
   }
 
@@ -335,7 +345,8 @@ function populateSelectOptions() {
 
     if (targetCat && catOptions.length) {
       setSelectOptionsPreservingValue(targetCat, catOptions, {
-        includeAll: true
+        includeAll: true,
+        allLabel: tr("allCategories", {}, tr("allOption", {}, "All"))
       });
     }
   }
@@ -387,8 +398,8 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
     if (tbody) {
       const list = Array.isArray(data.referredUsers) ? data.referredUsers : [];
       if (!list.length) {
-        const noDataText = typeof t === "function" ? t("noData") : "No data";
-        tbody.innerHTML = `<tr><td colspan="3">${noDataText}</td></tr>`;
+        const noDataText = tr("noData", {}, "No data");
+        tbody.innerHTML = `<tr><td colspan="3">${escapeSelectHtml(noDataText)}</td></tr>`;
       } else {
         tbody.innerHTML = list
           .map((u) => {
@@ -402,9 +413,9 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
                 : String(u.createdAt ?? "");
             return `
               <tr>
-                <td><code>${u.uid ?? ""}</code></td>
-                <td>${earnedFormatted}</td>
-                <td>${dateFormatted}</td>
+                <td><code>${escapeSelectHtml(u.uid ?? "")}</code></td>
+                <td>${escapeSelectHtml(earnedFormatted)}</td>
+                <td>${escapeSelectHtml(dateFormatted)}</td>
               </tr>
             `;
           })
@@ -477,8 +488,9 @@ export async function bootstrapApp() {
   }
 
   const tgUser = tg?.initDataUnsafe?.user || {};
+  const defaultTgUserName = tr("defaultTelegramUser", {}, "Telegram User");
   const fullName =
-    [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") || "Telegram User";
+    [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") || defaultTgUserName;
   const secretTelegramId = tgUser.id ? String(tgUser.id).trim() : "";
   const secretUsername = tgUser.username ? String(tgUser.username).trim() : "";
   const photoUrl = tgUser.photo_url || generateFallbackAvatar(fullName);
@@ -490,7 +502,13 @@ export async function bootstrapApp() {
 
   const detectedLang = detectSmartLanguage(tgUser.language_code);
   setLanguage(detectedLang);
-  if (typeof applyTranslations === "function") {
+  if (typeof initI18n === "function") {
+    try {
+      initI18n(detectedLang);
+    } catch {
+      // تجاهل أخطاء تهيئة الترجمة
+    }
+  } else if (typeof applyTranslations === "function") {
     try {
       applyTranslations();
     } catch {
@@ -663,6 +681,36 @@ export async function bootstrapApp() {
     });
   }
 
+  if (typeof window !== "undefined" && !window.__TGADS_APP_LANG_CHANGE_BOUND__) {
+    window.__TGADS_APP_LANG_CHANGE_BOUND__ = true;
+    window.addEventListener("languagechange", () => {
+      if (typeof applyTranslations === "function") {
+        applyTranslations();
+      }
+      populateSelectOptions();
+      if (isSectionCurrentlyActive("section-channels")) {
+        refreshChannelsSection().catch(() => {});
+      }
+      if (isSectionCurrentlyActive("section-campaigns")) {
+        campaignsCtrl?.loadCampaigns?.();
+      }
+      if (isSectionCurrentlyActive("section-wallet") && typeof refreshWallet === "function") {
+        refreshWallet(currentUserId, incomingRef).catch(() => {});
+      }
+      if (
+        isSectionCurrentlyActive("section-referral") ||
+        isSectionCurrentlyActive("section-referrals")
+      ) {
+        renderReferralSection(currentUserId, botUsername).catch(() => {});
+      }
+      requestAnimationFrame(() => {
+        if (typeof updateActiveNavPill === "function") {
+          updateActiveNavPill();
+        }
+      });
+    });
+  }
+
   if (typeof initWalletAndReferralModule === "function") {
     initWalletAndReferralModule(currentUserId, botUsername, incomingRef);
   }
@@ -793,7 +841,7 @@ export async function bootstrapApp() {
         await refreshWalletAndReferrals();
         await refreshNotificationsSafe(currentUserId);
         if (typeof showAlert === "function") {
-          showAlert(`تم التبديل إلى الحساب: ${currentUserId}`, "success");
+          showAlert(tr("switchedAccount", { uid: currentUserId }, `Switched to account: ${currentUserId}`), "success");
         }
       } catch (err) {
         if (typeof showAlert === "function") showAlert(err.message, "error");
@@ -807,7 +855,7 @@ export async function bootstrapApp() {
       try {
         await refreshWalletAndReferrals();
         if (typeof showAlert === "function") {
-          showAlert("تم تحديث البيانات لحظياً", "success");
+          showAlert(tr("dataRefreshedLive", {}, "Data refreshed live"), "success");
         }
       } catch (err) {
         if (typeof showAlert === "function") showAlert(err.message, "error");
@@ -823,8 +871,7 @@ export async function bootstrapApp() {
         getUnifiedReferralLink(currentUserId, botUsername);
       await copyToClipboard(val);
       if (typeof showAlert === "function") {
-        const copiedMsg = typeof t === "function" ? t("copied") : "Copied";
-        showAlert(copiedMsg, "success");
+        showAlert(tr("copied", {}, "Copied"), "success");
       }
     });
   }
@@ -887,7 +934,7 @@ export async function bootstrapApp() {
   });
 
   if (typeof showToast === "function") {
-    showToast("TG Ads جاهز");
+    showToast(tr("appReady", {}, "TG Ads is ready"));
   }
 }
 
