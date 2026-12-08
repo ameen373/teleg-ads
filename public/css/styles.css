@@ -1605,6 +1605,66 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   color: var(--text-secondary);
 }
 
+.custom-file-picker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-input);
+  border: 1px solid var(--glass-border-strong);
+  transition: border-color 0.14s var(--transition-smooth), box-shadow 0.14s var(--transition-smooth);
+}
+
+.custom-file-picker:focus-within {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+#campaign-media-choose-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 14px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+  font-size: 0.83rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, transform 0.14s var(--transition-smooth), color 0.14s;
+}
+
+#campaign-media-choose-btn:hover {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+  color: var(--text-main);
+}
+
+#campaign-media-choose-btn:active {
+  transform: scale(0.97);
+}
+
+#campaign-media-file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#campaign-media-file-name.has-file {
+  color: var(--text-main);
+}
+
 .checkbox-row {
   display: flex;
   align-items: center;
