@@ -41,16 +41,22 @@ function escapeAttrSelector(value) {
   return str.replace(/["\\]/g, "\\$&");
 }
 
-function translate(key, fallback = "لا توجد بيانات") {
+function translate(key, fallback = "", params = null) {
   try {
     if (typeof t === "function") {
-      const val = t(key);
+      const val = params ? t(key, params) : t(key);
       if (typeof val === "string" && val.trim() !== "" && val !== key) {
         return val;
       }
     }
   } catch {
     // تجاهل خطأ الترجمة واستخدام القيمة الاحتياطية
+  }
+  if (typeof fallback === "string" && params && typeof params === "object") {
+    return Object.entries(params).reduce(
+      (acc, [k, v]) => acc.replace(new RegExp(`\\{${k}\\}`, "g"), String(v ?? "")),
+      fallback
+    );
   }
   return fallback;
 }
@@ -173,7 +179,10 @@ async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   if (!allowed) {
     lockAdminSurface();
     if (notifyUnauthorized) {
-      notify("غير مصرح لك بالوصول إلى لوحة إدارة TG Ads", "error");
+      notify(
+        translate("adminUnauthorizedAccess", "You are not authorized to access TG Ads admin panel"),
+        "error"
+      );
     }
     return false;
   }
@@ -235,10 +244,11 @@ function openAdminPanel(panelName, { toggleIfSame = false } = {}) {
 }
 
 function renderWorkspaceHeader(titleText) {
+  const closeAriaLabel = escapeHtml(translate("closeLabel", "Close"));
   return `
     <div class="panel-header mb-12">
       <h3 class="card-title">${escapeHtml(titleText)}</h3>
-      <button type="button" class="close-btn admin-close-workspace-btn" aria-label="Close">✕</button>
+      <button type="button" class="close-btn admin-close-workspace-btn" aria-label="${closeAriaLabel}">✕</button>
     </div>
   `;
 }
@@ -336,6 +346,11 @@ function renderPendingChannelsListElement(listEl, channels) {
     return;
   }
 
+  const subscribersLabel = escapeHtml(translate("adminSubscribersLabel", "Subscribers"));
+  const ownerLabel = escapeHtml(translate("adminOwnerLabel", "Owner"));
+  const approveText = escapeHtml(translate("adminApproveBtn", "Approve"));
+  const rejectText = escapeHtml(translate("adminRejectBtn", "Reject"));
+
   listEl.innerHTML = pending
     .map(
       (ch) => `
@@ -344,13 +359,13 @@ function renderPendingChannelsListElement(listEl, channels) {
           <div>
             <strong>${escapeHtml(ch.title || ch.username || ch.chatId || "")}</strong>
             <div class="muted-label" style="font-size:0.8rem;">
-              Subscribers: <strong>${Number(ch.subscribers || 0)}</strong> |
-              Owner: <strong>${escapeHtml(ch.ownerTelegramId || ch.ownerId || "")}</strong>
+              ${subscribersLabel}: <strong>${Number(ch.subscribers || 0)}</strong> |
+              ${ownerLabel}: <strong>${escapeHtml(ch.ownerTelegramId || ch.ownerId || "")}</strong>
             </div>
           </div>
           <div style="display:flex;gap:6px;">
-            <button type="button" class="btn btn-success btn-sm btn-admin-approve" data-id="${escapeHtml(ch.id)}">Approve</button>
-            <button type="button" class="btn btn-danger btn-sm btn-admin-reject" data-id="${escapeHtml(ch.id)}">Reject</button>
+            <button type="button" class="btn btn-success btn-sm btn-admin-approve" data-id="${escapeHtml(ch.id)}">${approveText}</button>
+            <button type="button" class="btn btn-danger btn-sm btn-admin-reject" data-id="${escapeHtml(ch.id)}">${rejectText}</button>
           </div>
         </div>
       </div>
@@ -377,7 +392,8 @@ export async function loadAndRenderAdminPending(adminId) {
     renderPendingChannelsListElement(listEl, pending);
     return pending;
   } catch (err) {
-    listEl.innerHTML = `<div class="muted-label">${escapeHtml(err?.message || "Error")}</div>`;
+    const fallbackErr = translate("error_generic", "Error");
+    listEl.innerHTML = `<div class="muted-label">${escapeHtml(err?.message || fallbackErr)}</div>`;
     return [];
   }
 }
@@ -390,7 +406,10 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
     const adminKey = getAdminKey();
     if (!adminKey) {
       if (!silentMissingKey) {
-        notify("يرجى إدخال مفتاح إدارة TG Ads أولاً", "error");
+        notify(
+          translate("adminKeyRequired", "Please enter the TG Ads admin key first"),
+          "error"
+        );
       }
       return null;
     }
@@ -400,7 +419,10 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
     renderAdminWithdrawals(data?.withdrawals || []);
     return data;
   } catch (err) {
-    notify(err?.message || "تعذر تحميل بيانات إدارة TG Ads", "error");
+    notify(
+      err?.message || translate("adminOverviewLoadFailed", "Failed to load TG Ads admin data"),
+      "error"
+    );
     return null;
   }
 }
@@ -415,10 +437,15 @@ function renderAdminDeposits(deposits) {
 
   if (!pending.length) {
     container.innerHTML = `<p class="muted-note">${escapeHtml(
-      translate("noData", "لا توجد طلبات إيداع معلقة")
+      translate("noPendingDeposits", "No pending deposit requests")
     )}</p>`;
     return;
   }
+
+  const approveAndCreditText = escapeHtml(
+    translate("adminApproveDepositBtn", "Approve & Credit Balance")
+  );
+  const rejectText = escapeHtml(translate("adminRejectBtn", "Reject"));
 
   container.innerHTML = pending
     .map((d) => {
@@ -431,8 +458,8 @@ function renderAdminDeposits(deposits) {
           <div><strong>${escapeHtml(formatMoney(d.amountUsd))}</strong> — UID: <code>${safeUserId}</code></div>
           <div class="tx-sub">TXID: <code>${safeTxid}</code> • ${safeDate}</div>
           <div class="admin-actions">
-            <button type="button" class="btn btn-primary btn-sm dep-approve-btn" data-id="${safeId}">موافقة وإضافة الرصيد</button>
-            <button type="button" class="btn btn-outline btn-sm dep-reject-btn" data-id="${safeId}">رفض</button>
+            <button type="button" class="btn btn-primary btn-sm dep-approve-btn" data-id="${safeId}">${approveAndCreditText}</button>
+            <button type="button" class="btn btn-outline btn-sm dep-reject-btn" data-id="${safeId}">${rejectText}</button>
           </div>
         </div>
       `;
@@ -446,10 +473,21 @@ function renderAdminWithdrawals(withdrawals) {
 
   if (!Array.isArray(withdrawals) || !withdrawals.length) {
     container.innerHTML = `<p class="muted-note">${escapeHtml(
-      translate("noData", "لا توجد طلبات سحب")
+      translate("noWithdrawalsFound", "No withdrawal requests")
     )}</p>`;
     return;
   }
+
+  const netLabel = escapeHtml(translate("netReceiveLabel", "Net:"));
+  const txHashPlaceholder = escapeHtml(
+    translate("adminTxHashPlaceholder", "TX Hash (optional)")
+  );
+  const updateStepText = escapeHtml(
+    translate("adminUpdateStepBtn", "Update Stage")
+  );
+  const rejectAndRefundText = escapeHtml(
+    translate("adminRejectAndRefundBtn", "Reject & Refund")
+  );
 
   container.innerHTML = withdrawals
     .map((w) => {
@@ -470,7 +508,7 @@ function renderAdminWithdrawals(withdrawals) {
       return `
         <div class="admin-item" data-wd-id="${safeId}">
           <div class="card-header-row">
-            <strong>${escapeHtml(formatMoney(w.amountUsd))} (صافي: ${escapeHtml(
+            <strong>${escapeHtml(formatMoney(w.amountUsd))} (${netLabel} ${escapeHtml(
               formatMoney(w.netAmountUsd)
             )})</strong>
             <span class="badge ${safeStatus}">${safeStepLabel}</span>
@@ -480,9 +518,9 @@ function renderAdminWithdrawals(withdrawals) {
             <select class="wd-step-select" data-id="${safeId}">
               ${optionsHtml}
             </select>
-            <input type="text" class="input-sm wd-txhash-input" data-id="${safeId}" placeholder="TX Hash (اختياري)" value="${safeTxHash}" />
-            <button type="button" class="btn btn-primary btn-sm wd-update-btn" data-id="${safeId}">تحديث المرحلة</button>
-            <button type="button" class="btn btn-outline btn-sm wd-reject-btn" data-id="${safeId}">رفض وإرجاع</button>
+            <input type="text" class="input-sm wd-txhash-input" data-id="${safeId}" placeholder="${txHashPlaceholder}" value="${safeTxHash}" />
+            <button type="button" class="btn btn-primary btn-sm wd-update-btn" data-id="${safeId}">${updateStepText}</button>
+            <button type="button" class="btn btn-outline btn-sm wd-reject-btn" data-id="${safeId}">${rejectAndRefundText}</button>
           </div>
         </div>
       `;
@@ -506,12 +544,15 @@ export async function renderAdminPanel() {
 
     openAdminPanel("pending-channels");
 
+    const pendingTitle = translate("adminPendingChannelsTitle", "Channels Awaiting Approval");
     const svc = resolveService();
     if (typeof svc?.getPendingAdminChannels !== "function" && typeof fetchPendingAdminChannels !== "function") {
       container.innerHTML = `
         <div class="item-card">
-          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-          <p class="hint-text">خدمة جلب القنوات المعلقة غير متوفرة حالياً في TG Ads.</p>
+          ${renderWorkspaceHeader(pendingTitle)}
+          <p class="hint-text">${escapeHtml(
+            translate("adminPendingServiceUnavailable", "Pending channels service is currently unavailable in TG Ads.")
+          )}</p>
         </div>
       `;
       return;
@@ -519,8 +560,10 @@ export async function renderAdminPanel() {
 
     container.innerHTML = `
       <div class="item-card">
-        ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-        <p class="hint-text">جاري تحميل القنوات المعلقة...</p>
+        ${renderWorkspaceHeader(pendingTitle)}
+        <p class="hint-text">${escapeHtml(
+          translate("adminLoadingPendingChannels", "Loading pending channels...")
+        )}</p>
       </div>
     `;
 
@@ -528,26 +571,38 @@ export async function renderAdminPanel() {
     const pendingList = Array.isArray(res?.channels) ? res.channels : [];
     renderPendingChannelsListElement(document.getElementById("admin-pending-list"), pendingList);
 
+    const subscribersLabel = escapeHtml(translate("adminSubscribersLabel", "Subscribers"));
+    const priceLabel = escapeHtml(translate("adminPriceLabel", "Price"));
+    const approveText = escapeHtml(translate("adminApproveBtn", "Approve"));
+    const rejectText = escapeHtml(translate("adminRejectBtn", "Reject"));
+
     const pendingHtml = pendingList.length
       ? pendingList
           .map(
             (ch) => `
             <div class="item-card">
               <strong>${escapeHtml(ch.title)}</strong>
-              <p class="hint-text">المشتركون: ${escapeHtml(ch.subscribers ?? 0)} | السعر: $${escapeHtml(ch.cpmPrice ?? 0)}</p>
+              <p class="hint-text">${subscribersLabel}: ${escapeHtml(ch.subscribers ?? 0)} | ${priceLabel}: $${escapeHtml(ch.cpmPrice ?? 0)}</p>
               <div class="row-gap mt-8">
-                <button class="primary-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="approve" type="button">موافقة</button>
-                <button class="ghost-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="reject" type="button">رفض</button>
+                <button class="primary-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="approve" type="button">${approveText}</button>
+                <button class="ghost-btn btn-admin-decide" data-id="${escapeHtml(ch.id)}" data-decision="reject" type="button">${rejectText}</button>
               </div>
             </div>
           `
           )
           .join("")
-      : '<p class="hint-text">لا توجد قنوات بانتظار الموافقة حالياً في TG Ads.</p>';
+      : `<p class="hint-text">${escapeHtml(
+          translate("adminNoPendingChannels", "No channels awaiting approval in TG Ads right now.")
+        )}</p>`;
+
+    const under1kTitle = translate(
+      "adminUnder1kPendingTitle",
+      "Channels Under 1,000 Subscribers (Awaiting Decision)"
+    );
 
     container.innerHTML = `
       <div class="item-card">
-        ${renderWorkspaceHeader("قنوات أقل من 1000 مشترك (بانتظار القرار)")}
+        ${renderWorkspaceHeader(under1kTitle)}
         <div class="cards-stack mt-8">${pendingHtml}</div>
       </div>
     `;
@@ -564,26 +619,37 @@ export async function renderAdminPanel() {
           const decision = btn.getAttribute("data-decision");
           await callDecidePendingChannel(id, actorId, decision);
           notify(
-            decision === "approve" ? "تمت الموافقة ونشر إعلان TG Ads المجاني" : "تم رفض القناة",
+            decision === "approve"
+              ? translate("adminChannelApprovedFreeAd", "Channel approved and free TG Ads post published")
+              : translate("adminChannelRejectedToast", "Channel rejected"),
             "success"
           );
           await renderAdminPanel();
         } catch (err) {
-          notify(err?.message || "تعذر تنفيذ القرار", "error");
+          notify(
+            err?.message || translate("adminDecisionFailed", "Failed to execute decision"),
+            "error"
+          );
         }
       });
     });
   } catch (err) {
     const container = document.getElementById("admin-container");
     if (container && serverVerifiedAdmin) {
+      const errMsg = escapeHtml(
+        err?.message || translate("adminOverviewLoadFailed", "Failed to load TG Ads admin data")
+      );
       container.innerHTML = `
         <div class="item-card">
-          ${renderWorkspaceHeader("القنوات بانتظار الموافقة")}
-          <p class="hint-text">${escapeHtml(err?.message || "تعذر تحميل بيانات إدارة TG Ads")}</p>
+          ${renderWorkspaceHeader(translate("adminPendingChannelsTitle", "Channels Awaiting Approval"))}
+          <p class="hint-text">${errMsg}</p>
         </div>
       `;
     }
-    notify(err?.message || "تعذر تحميل بيانات إدارة TG Ads", "error");
+    notify(
+      err?.message || translate("adminOverviewLoadFailed", "Failed to load TG Ads admin data"),
+      "error"
+    );
   }
 }
 
@@ -606,9 +672,15 @@ function bindPendingChannelsList() {
 
       await callDecidePendingChannel(targetBtn.dataset.id, actorId, decision);
       await loadAndRenderAdminPending(actorId);
-      showToast(decision === "approve" ? "تمت الموافقة على القناة في TG Ads" : "تم رفض القناة");
+      showToast(
+        decision === "approve"
+          ? translate("adminChannelApprovedToast", "Channel approved in TG Ads")
+          : translate("adminChannelRejectedToast", "Channel rejected")
+      );
     } catch (err) {
-      showToast(err?.message || "تعذر تنفيذ القرار");
+      showToast(
+        err?.message || translate("adminDecisionFailed", "Failed to execute decision")
+      );
     }
   });
 }
@@ -651,10 +723,16 @@ export function bindAdminEvents(onWalletRefresh) {
       try {
         const res = await loadAdminPanel({ silentMissingKey: false });
         if (res) {
-          notify("تم تحميل طلبات المراجعة بنجاح", "success");
+          notify(
+            translate("adminReviewDataLoaded", "Review requests loaded successfully"),
+            "success"
+          );
         }
       } catch (err) {
-        notify(err?.message || "حدث خطأ أثناء تحميل البيانات", "error");
+        notify(
+          err?.message || translate("adminDataLoadError", "An error occurred while loading data"),
+          "error"
+        );
       }
     });
   }
@@ -683,16 +761,28 @@ export function bindAdminEvents(onWalletRefresh) {
 
     const adminKey = getAdminKey();
     if (!adminKey) {
-      notify("يرجى إدخال مفتاح إدارة TG Ads أولاً", "error");
+      notify(
+        translate("adminKeyRequired", "Please enter the TG Ads admin key first"),
+        "error"
+      );
       return;
     }
 
     if (approveBtn) {
       const id = approveBtn.getAttribute("data-id");
       await runAdminFinanceAction({
-        actionFn: () => callReviewDeposit(adminKey, id, "approve", "تم التحقق من التحويل"),
-        successMessage: "تمت الموافقة على الإيداع وإضافة الرصيد",
-        errorMessage: "تعذر اعتماد الإيداع",
+        actionFn: () =>
+          callReviewDeposit(
+            adminKey,
+            id,
+            "approve",
+            translate("adminDepositVerifiedNote", "Transfer verified")
+          ),
+        successMessage: translate(
+          "adminDepositApprovedSuccess",
+          "Deposit approved and balance credited"
+        ),
+        errorMessage: translate("adminDepositApproveFailed", "Failed to approve deposit"),
         refreshWallet: true
       });
       return;
@@ -701,9 +791,15 @@ export function bindAdminEvents(onWalletRefresh) {
     if (rejectDepBtn) {
       const id = rejectDepBtn.getAttribute("data-id");
       await runAdminFinanceAction({
-        actionFn: () => callReviewDeposit(adminKey, id, "reject", "تعذر التحقق من المعاملة"),
-        successMessage: "تم رفض طلب الإيداع",
-        errorMessage: "تعذر رفض الإيداع",
+        actionFn: () =>
+          callReviewDeposit(
+            adminKey,
+            id,
+            "reject",
+            translate("adminDepositRejectNote", "Could not verify transaction")
+          ),
+        successMessage: translate("adminDepositRejectedSuccess", "Deposit request rejected"),
+        errorMessage: translate("adminDepositRejectFailed", "Failed to reject deposit"),
         refreshWallet: false
       });
       return;
@@ -720,8 +816,14 @@ export function bindAdminEvents(onWalletRefresh) {
             step: selectEl ? selectEl.value : "under_review",
             txHash: hashEl ? hashEl.value.trim() : ""
           }),
-        successMessage: "تم تحديث مرحلة طلب السحب",
-        errorMessage: "تعذر تحديث مرحلة السحب",
+        successMessage: translate(
+          "adminWithdrawStepUpdated",
+          "Withdrawal stage updated successfully"
+        ),
+        errorMessage: translate(
+          "adminWithdrawStepUpdateFailed",
+          "Failed to update withdrawal stage"
+        ),
         refreshWallet: true
       });
       return;
@@ -733,10 +835,16 @@ export function bindAdminEvents(onWalletRefresh) {
         actionFn: () =>
           callUpdateWithdrawalStep(adminKey, id, {
             reject: true,
-            adminNote: "تم رفض طلب السحب وإرجاع الرصيد"
+            adminNote: translate(
+              "adminWithdrawRejectNote",
+              "Withdrawal rejected and balance refunded"
+            )
           }),
-        successMessage: "تم رفض السحب وإرجاع المبلغ للأرباح المتاحة",
-        errorMessage: "تعذر رفض طلب السحب",
+        successMessage: translate(
+          "adminWithdrawRejectedRefunded",
+          "Withdrawal rejected and amount returned to available earnings"
+        ),
+        errorMessage: translate("adminWithdrawRejectFailed", "Failed to reject withdrawal"),
         refreshWallet: true
       });
     }
@@ -763,9 +871,12 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
 }
 
 async function renderAdminSupportInbox(targetWorkspace) {
+  const supportTitle = translate("adminSupportInboxTitle", "Support Inbox - TG Ads");
   targetWorkspace.innerHTML = `
-    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
-    <p class="hint-text">جاري تحميل رسائل المستخدمين...</p>
+    ${renderWorkspaceHeader(supportTitle)}
+    <p class="hint-text">${escapeHtml(
+      translate("adminLoadingSupportMessages", "Loading user messages...")
+    )}</p>
   `;
 
   const ticketsPayload = await callFetchAdminSupportTickets();
@@ -773,29 +884,44 @@ async function renderAdminSupportInbox(targetWorkspace) {
 
   if (!tickets.length) {
     targetWorkspace.innerHTML = `
-      ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
-      <p class="hint-text">لا توجد رسائل دعم واردة من المستخدمين حالياً.</p>
+      ${renderWorkspaceHeader(supportTitle)}
+      <p class="hint-text">${escapeHtml(
+        translate("adminNoSupportMessages", "No incoming support messages from users right now.")
+      )}</p>
     `;
     return;
   }
+
+  const currentReplyHeading = escapeHtml(translate("adminCurrentReplyLabel", "Current Reply:"));
+  const replyPlaceholder = escapeHtml(
+    translate("adminReplyPlaceholder", "Write TG Ads admin reply here...")
+  );
+  const sendReplyBtnText = escapeHtml(translate("adminSendReplyBtn", "Send Reply"));
+  const defaultStatusText = escapeHtml(translate("statusPending", "Pending"));
+  const repliedStatusText = escapeHtml(translate("statusReplied", "Replied"));
 
   const ticketsHtml = tickets
     .map((ticket, index) => {
       const ticketId = String(ticket?.id ?? ticket?.ticketId ?? index);
       const safeIdAttr = escapeHtml(ticketId);
+      const defaultUserLabel = translate("adminDefaultUserLabel", `User #${index + 1}`, {
+        num: index + 1
+      });
       const userLabel = escapeHtml(
         ticket?.userName ||
           ticket?.username ||
           ticket?.userId ||
           ticket?.telegramId ||
-          `User #${index + 1}`
+          defaultUserLabel
       );
       const messageText = escapeHtml(ticket?.message || ticket?.text || ticket?.content || "");
       const dateText = escapeHtml(
         formatTimestamp(ticket?.createdAt || ticket?.date || ticket?.updatedAt)
       );
       const currentReply = ticket?.reply || ticket?.adminReply || ticket?.response || "";
-      const statusLabel = escapeHtml(ticket?.status || (currentReply ? "replied" : "pending"));
+      const statusLabel = escapeHtml(
+        ticket?.status || (currentReply ? repliedStatusText : defaultStatusText)
+      );
 
       return `
         <div class="item-card mb-12" data-ticket-id="${safeIdAttr}">
@@ -819,7 +945,7 @@ async function renderAdminSupportInbox(targetWorkspace) {
           ${
             currentReply
               ? `<div class="mt-8" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
-                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">الرد الحالي:</strong>
+                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">${currentReplyHeading}</strong>
                   <p class="hint-text mt-8" style="margin-bottom:0;white-space:pre-wrap;">${escapeHtml(
                     currentReply
                   )}</p>
@@ -831,13 +957,13 @@ async function renderAdminSupportInbox(targetWorkspace) {
               class="modern-input admin-support-reply-input"
               data-ticket-id="${safeIdAttr}"
               rows="2"
-              placeholder="اكتب رد إدارة TG Ads هنا..."
+              placeholder="${replyPlaceholder}"
             >${escapeHtml(currentReply)}</textarea>
             <button
               type="button"
               class="primary-btn btn-sm mt-8 admin-support-reply-btn"
               data-ticket-id="${safeIdAttr}"
-            >إرسال الرد</button>
+            >${sendReplyBtnText}</button>
           </div>
         </div>
       `;
@@ -845,7 +971,7 @@ async function renderAdminSupportInbox(targetWorkspace) {
     .join("");
 
   targetWorkspace.innerHTML = `
-    ${renderWorkspaceHeader("صندوق رسائل الدعم الفني - TG Ads")}
+    ${renderWorkspaceHeader(supportTitle)}
     <div class="cards-stack">${ticketsHtml}</div>
   `;
 
@@ -862,16 +988,19 @@ async function renderAdminSupportInbox(targetWorkspace) {
         );
         const replyText = inputEl ? inputEl.value.trim() : "";
         if (!replyText) {
-          notify("يرجى كتابة نص الرد أولاً", "warning");
+          notify(translate("adminEnterReplyFirst", "Please write a reply first"), "warning");
           return;
         }
 
         btn.disabled = true;
         await callReplySupportTicket(ticketId, replyText);
-        notify("تم إرسال الرد بنجاح", "success");
+        notify(translate("adminReplySentSuccess", "Reply sent successfully"), "success");
         await renderAdminSupportInbox(targetWorkspace);
       } catch (err) {
-        notify(err?.message || "تعذر إرسال الرد", "error");
+        notify(
+          err?.message || translate("adminReplySendFailed", "Failed to send reply"),
+          "error"
+        );
       } finally {
         btn.disabled = false;
       }
@@ -922,39 +1051,52 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   bindWorkspaceAction(
     workspace,
     '[data-action="admin-stats"]',
-    "تعذر تحميل الإحصائيات",
+    translate("adminStatsLoadFailed", "Failed to load statistics"),
     async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>Loading live telemetry...</p>`;
+      const statsTitle = translate("adminLiveStatsTitle", "TG Ads Live Statistics");
+      targetWorkspace.innerHTML = `${renderWorkspaceHeader(statsTitle)}<p>${escapeHtml(
+        translate("adminLoadingTelemetry", "Loading live telemetry...")
+      )}</p>`;
       try {
         const svc = resolveService();
         if (typeof svc?.getAdminStats !== "function") {
-          throw new Error("دالة الإحصائيات غير متوفرة");
+          throw new Error(
+            translate("adminStatsFnUnavailable", "Statistics function is unavailable")
+          );
         }
         const data = await svc.getAdminStats();
+        const usersLabel = escapeHtml(translate("adminStatUsers", "Users"));
+        const channelsLabel = escapeHtml(translate("adminStatChannels", "Channels"));
+        const activeAdsLabel = escapeHtml(translate("adminStatActiveAds", "Active Ads"));
+        const volumeLabel = escapeHtml(translate("adminStatVolume", "Volume"));
+
         targetWorkspace.innerHTML = `
-          ${renderWorkspaceHeader("إحصائيات TG Ads الحية")}
+          ${renderWorkspaceHeader(statsTitle)}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Users</small>
+              <small style="color:var(--text-muted)">${usersLabel}</small>
               <h3>${escapeHtml(data?.totalUsers ?? 0)}</h3>
             </div>
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Channels</small>
+              <small style="color:var(--text-muted)">${channelsLabel}</small>
               <h3>${escapeHtml(data?.totalChannels ?? 0)}</h3>
             </div>
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Active Ads</small>
+              <small style="color:var(--text-muted)">${activeAdsLabel}</small>
               <h3>${escapeHtml(data?.activeCampaigns ?? 0)}</h3>
             </div>
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
-              <small style="color:var(--text-muted)">Volume</small>
+              <small style="color:var(--text-muted)">${volumeLabel}</small>
               <h3>$${escapeHtml(data?.totalVolume ?? 0)}</h3>
             </div>
           </div>
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("إحصائيات TG Ads الحية")}<p>${escapeHtml(err?.message || "تعذر تحميل الإحصائيات")}</p>`;
+          const errText = escapeHtml(
+            err?.message || translate("adminStatsLoadFailed", "Failed to load statistics")
+          );
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader(statsTitle)}<p>${errText}</p>`;
         }
         throw err;
       }
@@ -964,12 +1106,20 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   bindWorkspaceAction(
     workspace,
     '[data-action="admin-broadcast"]',
-    "تعذر فتح نافذة الرسائل الجماعية",
+    translate("adminBroadcastOpenFailed", "Failed to open broadcast window"),
     async (targetWorkspace) => {
+      const broadcastTitle = translate("adminBroadcastTitle", "Send Broadcast - TG Ads");
+      const broadcastPlaceholder = escapeHtml(
+        translate("adminBroadcastPlaceholder", "Broadcast message to all TG Ads users...")
+      );
+      const sendBroadcastLabel = escapeHtml(
+        translate("adminSendBroadcastBtn", "Send Broadcast Now")
+      );
+
       targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("إرسال رسالة جماعية - TG Ads")}
-        <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="Broadcast message to all TG Ads users..."></textarea>
-        <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">Send Broadcast Now</button>
+        ${renderWorkspaceHeader(broadcastTitle)}
+        <textarea id="broadcast-msg-input" class="modern-input" rows="3" placeholder="${broadcastPlaceholder}"></textarea>
+        <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">${sendBroadcastLabel}</button>
       `;
 
       document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
@@ -982,13 +1132,18 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
 
           const svc = resolveService();
           if (typeof svc?.sendAdminBroadcast !== "function") {
-            throw new Error("دالة الإرسال الجماعي غير متوفرة");
+            throw new Error(
+              translate("adminBroadcastFnUnavailable", "Broadcast function is unavailable")
+            );
           }
           await svc.sendAdminBroadcast(msg);
-          notify("Broadcast dispatched!", "success");
+          notify(translate("adminBroadcastDispatched", "Broadcast dispatched!"), "success");
           closeAdminPanels();
         } catch (err) {
-          notify(err?.message || "Failed to send broadcast", "error");
+          notify(
+            err?.message || translate("adminBroadcastSendFailed", "Failed to send broadcast"),
+            "error"
+          );
         }
       });
     }
@@ -997,13 +1152,24 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   bindWorkspaceAction(
     workspace,
     '[data-action="admin-security"]',
-    "تعذر عرض سجل الأمان",
+    translate("adminSecurityLoadFailed", "Failed to load security log"),
     async (targetWorkspace) => {
+      const securityTitle = translate("adminSecurityTitle", "Security & Protection Log - TG Ads");
+      const antiBotLine = escapeHtml(
+        translate("adminAntiBotShieldActive", "🛡️ Anti-Bot Shield: ACTIVE")
+      );
+      const hmacLine = escapeHtml(
+        translate(
+          "adminHmacVerificationEnforced",
+          "🔒 Telegram HMAC Signature Verification: ENFORCED"
+        )
+      );
+
       targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("سجل الأمان والحماية - TG Ads")}
+        ${renderWorkspaceHeader(securityTitle)}
         <div style="font-size:0.88rem;color:var(--accent-secondary);">
-          🛡️ Anti-Bot Shield: ACTIVE<br/>
-          🔒 Telegram HMAC Signature Verification: ENFORCED
+          ${antiBotLine}<br/>
+          ${hmacLine}
         </div>
       `;
     }
@@ -1023,7 +1189,10 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         }
         await renderAdminPanel();
       } catch (err) {
-        notify(err?.message || "تعذر عرض القنوات المعلقة", "error");
+        notify(
+          err?.message || translate("adminPendingChannelsFailed", "Failed to display pending channels"),
+          "error"
+        );
       }
     });
   }
@@ -1031,25 +1200,40 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   bindWorkspaceAction(
     workspace,
     '[data-action="admin-health"]',
-    "تعذر فحص الحالة",
+    translate("adminHealthCheckFailed", "Failed to check status"),
     async (targetWorkspace) => {
-      targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>Checking status...</p>`;
+      const healthTitle = translate("adminHealthTitle", "TG Ads Server & Bot Health");
+      targetWorkspace.innerHTML = `${renderWorkspaceHeader(healthTitle)}<p>${escapeHtml(
+        translate("adminCheckingStatus", "Checking status...")
+      )}</p>`;
       try {
         const svc = resolveService();
         if (typeof svc?.getAdminHealth !== "function") {
-          throw new Error("دالة فحص الحالة غير متوفرة");
+          throw new Error(
+            translate("adminHealthFnUnavailable", "Health check function is unavailable")
+          );
         }
         const health = await svc.getAdminHealth(resolveActorId());
+        const serverLabel = escapeHtml(translate("adminServerLabel", "Server"));
+        const botLabel = escapeHtml(translate("adminBotLabel", "Bot"));
+        const onlineText = escapeHtml(translate("statusOnline", "Online"));
+        const offlineText = escapeHtml(translate("statusOffline", "Offline"));
+
         targetWorkspace.innerHTML = `
-          ${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}
+          ${renderWorkspaceHeader(healthTitle)}
           <div style="font-size:0.88rem;">
-            Server: <strong>${health?.serverOnline ? "Online" : "Offline"}</strong><br/>
-            Bot (@${escapeHtml(health?.botUsername || "")}): <strong>${health?.botOnline ? "Online" : "Offline"}</strong>
+            ${serverLabel}: <strong>${health?.serverOnline ? onlineText : offlineText}</strong><br/>
+            ${botLabel} (@${escapeHtml(health?.botUsername || "")}): <strong>${
+              health?.botOnline ? onlineText : offlineText
+            }</strong>
           </div>
         `;
       } catch (err) {
         if (serverVerifiedAdmin) {
-          targetWorkspace.innerHTML = `${renderWorkspaceHeader("صحة خادم وبوت TG Ads")}<p>${escapeHtml(err?.message || "تعذر فحص الحالة")}</p>`;
+          const errText = escapeHtml(
+            err?.message || translate("adminHealthCheckFailed", "Failed to check status")
+          );
+          targetWorkspace.innerHTML = `${renderWorkspaceHeader(healthTitle)}<p>${errText}</p>`;
         }
         throw err;
       }
@@ -1059,12 +1243,23 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   bindWorkspaceAction(
     workspace,
     '[data-action="admin-backup"]',
-    "تعذر فتح أداة النسخ الاحتياطي",
+    translate("adminBackupOpenFailed", "Failed to open backup tool"),
     async (targetWorkspace) => {
+      const backupTitle = translate("adminBackupTitle", "TG Ads Database Backup");
+      const backupHint = escapeHtml(
+        translate(
+          "adminBackupHint",
+          "Click to create an instant backup of the database."
+        )
+      );
+      const runBackupLabel = escapeHtml(
+        translate("adminRunBackupBtn", "💾 Create Backup Now")
+      );
+
       targetWorkspace.innerHTML = `
-        ${renderWorkspaceHeader("نسخ احتياطي لقاعدة بيانات TG Ads")}
-        <p class="hint-text">اضغط لإنشاء نسخة احتياطية فورية لقاعدة البيانات.</p>
-        <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">💾 إنشاء نسخة احتياطية الآن</button>
+        ${renderWorkspaceHeader(backupTitle)}
+        <p class="hint-text">${backupHint}</p>
+        <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">${runBackupLabel}</button>
       `;
 
       document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
@@ -1074,12 +1269,20 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
 
           const svc = resolveService();
           if (typeof svc?.createBackup !== "function") {
-            throw new Error("دالة النسخ الاحتياطي غير متوفرة");
+            throw new Error(
+              translate("adminBackupFnUnavailable", "Backup function is unavailable")
+            );
           }
           await svc.createBackup(resolveActorId());
-          notify("تم إنشاء سجل النسخة الاحتياطية بنجاح", "success");
+          notify(
+            translate("adminBackupCreatedSuccess", "Backup record created successfully"),
+            "success"
+          );
         } catch (err) {
-          notify(err?.message || "تعذر إنشاء النسخة الاحتياطية", "error");
+          notify(
+            err?.message || translate("adminBackupCreateFailed", "Failed to create backup"),
+            "error"
+          );
         }
       });
     }
@@ -1101,7 +1304,10 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
           await loadAdminPanel({ silentMissingKey: true });
         }
       } catch (err) {
-        notify(err?.message || "تعذر فتح لوحة مالية TG Ads", "error");
+        notify(
+          err?.message || translate("adminFinanceOpenFailed", "Failed to open TG Ads finance panel"),
+          "error"
+        );
       }
     });
   }
@@ -1109,7 +1315,7 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   bindWorkspaceAction(
     workspace,
     '[data-action="admin-support"]',
-    "تعذر تحميل رسائل الدعم",
+    translate("adminSupportLoadFailed", "Failed to load support messages"),
     async (targetWorkspace) => {
       await renderAdminSupportInbox(targetWorkspace);
     }
