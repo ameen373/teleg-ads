@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Telega.ads - Telegram Ad Network</title>
+  <title data-i18n="pageTitle">TG Ads - Telegram Ad Network</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
   <div id="app-loader" class="loader-overlay">
     <div class="pulse-ring"></div>
-    <span class="loader-text">Telega.ads</span>
+    <span class="loader-text" data-i18n="appName">TG Ads</span>
   </div>
 
   <div id="app-container" class="app-wrapper app-shell hidden">
@@ -18,17 +18,17 @@
     <header class="top-bar topbar glass-panel">
       <div class="brand brand-wrap">
         <span class="brand-dot"></span>
-        <h1 class="brand-title" data-i18n="appName">Telega.ads</h1>
+        <h1 class="brand-title" data-i18n="appName">TG Ads</h1>
         <span id="user-badge" class="user-badge hidden"></span>
       </div>
       <div class="header-actions topbar-actions">
-        <input type="text" id="activeUserIdInput" class="modern-input input-sm hidden" placeholder="UID" />
+        <input type="text" id="activeUserIdInput" class="modern-input input-sm hidden" data-i18n-placeholder="uidPlaceholder" placeholder="UID" />
         <button id="switchUserBtn" class="secondary-btn btn-sm hidden" type="button" data-i18n="switchUser">Switch</button>
-        <button id="btn-notifications" class="icon-btn" type="button" aria-label="Notifications">
+        <button id="btn-notifications" class="icon-btn" type="button" data-i18n-aria-label="notificationsAriaLabel" aria-label="Notifications">
           🔔 <span id="notif-badge" class="badge hidden">0</span>
         </button>
-        <select id="lang-switcher" class="lang-select hidden" aria-label="Language"></select>
-        <button id="btn-header-lang" class="icon-btn" type="button" aria-label="Language">
+        <select id="lang-switcher" class="lang-select hidden" data-i18n-aria-label="languageAriaLabel" aria-label="Language"></select>
+        <button id="btn-header-lang" class="icon-btn" type="button" data-i18n-aria-label="languageAriaLabel" aria-label="Language">
           <span id="current-flag">🇬🇧</span>
         </button>
       </div>
@@ -47,7 +47,7 @@
             <img id="user-avatar" src="" alt="Profile" class="avatar-img" />
             <span class="status-badge"></span>
           </div>
-          <h2 id="user-display-name" class="user-name">User</h2>
+          <h2 id="user-display-name" class="user-name" data-i18n="defaultUserName">User</h2>
           <p class="user-role-tag" data-i18n="account_verified">Verified Partner</p>
         </div>
 
@@ -81,7 +81,7 @@
       <!-- Section 2: My Channels (قنواتي) -->
       <section id="section-channels" class="view-section">
         <div class="section-header">
-          <h2 data-i18n="nav_channels">My Channels</h2>
+          <h2 data-i18n="nav_channels_heading">My Channels</h2>
           <div class="action-grid action-bar">
             <button id="btn-open-add-channel" class="primary-btn pulse-btn" type="button" data-action="toggle-add-channel" data-i18n="btn_add_channel">
               + Add Channel
@@ -96,37 +96,37 @@
         <div id="add-channel-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
             <h3 class="card-title" data-i18n="addChannelTitle">Add New Channel</h3>
-            <button id="btn-close-add-channel" class="close-btn" type="button" aria-label="Close">✕</button>
+            <button id="btn-close-add-channel" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
           </div>
 
           <div class="wizard-steps row-gap mb-12">
-            <button type="button" class="step-chip chip-btn channel-step-tab active" data-channel-step="1">
-              1. إضافة البوت كمسؤول
+            <button type="button" class="step-chip chip-btn channel-step-tab active" data-channel-step="1" data-i18n="channelStep1Tab">
+              1. Add Bot as Admin
             </button>
-            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="2">
-              2. بيانات وإعدادات القناة
+            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="2" data-i18n="channelStep2Tab">
+              2. Channel Info & Settings
             </button>
-            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="3">
-              3. تأكيد الإضافة
+            <button type="button" class="step-chip chip-btn channel-step-tab" data-channel-step="3" data-i18n="channelStep3Tab">
+              3. Confirm Addition
             </button>
           </div>
 
           <!-- الخطوة 1: إضافة البوت كمسؤول والانتظار التلقائي للتعرف عليه -->
           <div id="channel-step-1" class="channel-step-box">
             <div class="form-group">
-              <a id="channel-step1-bot-link" href="https://t.me/adTelega_bot?startchannel=admin" target="_blank" rel="noopener noreferrer" class="primary-btn full-width">
-                إضافة @adTelega_bot كمسؤول في القناة
+              <a id="channel-step1-bot-link" href="https://t.me/adTelega_bot?startchannel=admin" target="_blank" rel="noopener noreferrer" class="primary-btn full-width" data-i18n="addBotAsAdminBtn">
+                Add TG Ads Bot as Channel Admin
               </a>
-              <p id="bot-detection-status" class="hint-text mt-8">
-                بانتظار إضافتك للبوت كمسؤول في القناة العامة... سيتعرف البوت وينتقل تلقائياً للخطوة الثانية.
+              <p id="bot-detection-status" class="hint-text mt-8" data-i18n="botDetectionWaiting">
+                Waiting for you to add the bot as an admin in the public channel... The bot will detect it and automatically move to step two.
               </p>
               <p class="hint-text" data-i18n="publicChannelOnlyHint">
                 Public channels only. The bot automatically detects who added it as administrator.
               </p>
             </div>
 
-            <button id="btn-check-bot-added" class="secondary-btn full-width" type="button">
-              تحقق من إضافة البوت الآن
+            <button id="btn-check-bot-added" class="secondary-btn full-width" type="button" data-i18n="checkBotAddedBtn">
+              Check Bot Addition Now
             </button>
           </div>
 
@@ -149,7 +149,7 @@
 
             <div class="form-group">
               <label for="channel-cpm-price" data-i18n="channelPriceLabel">CPM Price per 1000 views ($1 - $3)</label>
-              <input type="number" id="channel-cpm-price" class="modern-input" min="1" max="3" step="0.5" placeholder="1 - 3" />
+              <input type="number" id="channel-cpm-price" class="modern-input" min="1" max="3" step="0.5" data-i18n-placeholder="channelPricePlaceholder" placeholder="1 - 3" />
             </div>
 
             <div class="form-group">
@@ -163,8 +163,8 @@
             </div>
 
             <div class="row-gap">
-              <button id="btn-step2-back" class="secondary-btn" type="button">السابق</button>
-              <button id="btn-step2-next" class="primary-btn full-width" type="button">التالي: تأكيد الإضافة</button>
+              <button id="btn-step2-back" class="secondary-btn" type="button" data-i18n="step2BackBtn">Back</button>
+              <button id="btn-step2-next" class="primary-btn full-width" type="button" data-i18n="step2NextBtn">Next: Confirm Addition</button>
             </div>
           </div>
 
@@ -174,10 +174,10 @@
 
             <div class="action-grid">
               <button id="btn-confirm-add-channel" class="primary-btn full-width" type="button" data-i18n="saveChannelBtn">
-                تأكيد وحفظ القناة
+                Confirm and Save Channel
               </button>
-              <button id="btn-step3-back" class="secondary-btn full-width" type="button">
-                العودة لتعديل البيانات
+              <button id="btn-step3-back" class="secondary-btn full-width" type="button" data-i18n="step3BackBtn">
+                Back to Edit Details
               </button>
             </div>
           </div>
@@ -192,7 +192,7 @@
       <!-- Section 3: Promotion (الترويج - قسم المعلن) -->
       <section id="section-campaigns" class="view-section">
         <div class="section-header">
-          <h2 data-i18n="nav_promotion">Promotion</h2>
+          <h2 data-i18n="nav_promotion_heading">Promotion</h2>
           <div class="action-grid action-bar">
             <button id="btn-open-create-campaign" class="primary-btn pulse-btn" type="button" data-action="toggle-create-campaign" data-i18n="btn_new_ad">
               + New Ad
@@ -213,21 +213,21 @@
         <div id="create-campaign-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
             <h3 class="card-title" data-i18n="createCampaignTitle">Create New Ad Campaign</h3>
-            <button id="btn-close-campaign-wizard" class="close-btn" type="button" aria-label="Close">✕</button>
+            <button id="btn-close-campaign-wizard" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
           </div>
 
           <input type="hidden" id="campaign-editing-id" value="" />
 
           <!-- شريط التنقل بين الخطوات الثلاث -->
           <div class="wizard-steps row-gap mb-12">
-            <button type="button" class="step-chip chip-btn campaign-step-tab active" data-campaign-step="1">
-              1. محتوى الإعلان
+            <button type="button" class="step-chip chip-btn campaign-step-tab active" data-campaign-step="1" data-i18n="campaignStep1Tab">
+              1. Ad Content
             </button>
-            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="2">
-              2. الميزانية والاستهداف
+            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="2" data-i18n="campaignStep2Tab">
+              2. Budget & Targeting
             </button>
-            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="3">
-              3. الجدولة والإطلاق
+            <button type="button" class="step-chip chip-btn campaign-step-tab" data-campaign-step="3" data-i18n="campaignStep3Tab">
+              3. Schedule & Launch
             </button>
           </div>
 
@@ -235,12 +235,12 @@
           <div id="campaign-step-1" class="campaign-step-box">
             <div class="form-group">
               <label for="ad-title-input" data-i18n="campaignTitleLabel">Campaign Title</label>
-              <input type="text" id="ad-title-input" class="modern-input" maxlength="100" data-i18n-placeholder="placeholder_ad_title" placeholder="مثال: عرض إطلاق المتجر الجديد" />
+              <input type="text" id="ad-title-input" class="modern-input" maxlength="100" data-i18n-placeholder="placeholder_ad_title" placeholder="Example: New Store Launch Offer" />
             </div>
 
             <div class="form-group">
               <label for="ad-content-input" data-i18n="campaignTextLabel">Ad Message Text</label>
-              <textarea id="ad-content-input" class="modern-input" rows="4" maxlength="1000" data-i18n-placeholder="placeholder_ad_text" placeholder="اكتب نص الرسالة الإعلانية التي ستظهر في القنوات..."></textarea>
+              <textarea id="ad-content-input" class="modern-input" rows="4" maxlength="1000" data-i18n-placeholder="placeholder_ad_text" placeholder="Write the ad message text that will appear in channels..."></textarea>
             </div>
 
             <div class="form-group">
@@ -252,46 +252,46 @@
             <div class="form-group">
               <label for="campaign-btn-preset" data-i18n="interactiveButtonLabel">Interactive Button</label>
               <select id="campaign-btn-preset" class="modern-input">
-                <option value="Open">Open</option>
-                <option value="View Offer">View Offer</option>
-                <option value="Join Channel">Join Channel</option>
+                <option value="Open" data-i18n="buttonPresetOpen">Open</option>
+                <option value="View Offer" data-i18n="buttonPresetViewOffer">View Offer</option>
+                <option value="Join Channel" data-i18n="buttonPresetJoinChannel">Join Channel</option>
                 <option value="custom" data-i18n="customButtonOption">Custom Button Text</option>
               </select>
-              <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" placeholder="نص الزر المخصص..." />
-              <input id="campaign-btn-url" type="url" class="modern-input mt-8" placeholder="رابط الزر https://t.me/... أو https://..." />
+              <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" data-i18n-placeholder="customButtonPlaceholder" placeholder="Custom button text..." />
+              <input id="campaign-btn-url" type="url" class="modern-input mt-8" data-i18n-placeholder="buttonUrlPlaceholder" placeholder="Button URL https://t.me/... or https://..." />
             </div>
 
-            <button id="btn-camp-step1-next" class="primary-btn full-width" type="button">
-              التالي: الميزانية والاستهداف ←
+            <button id="btn-camp-step1-next" class="primary-btn full-width" type="button" data-i18n="campStep1NextBtn">
+              Next: Budget & Targeting →
             </button>
           </div>
 
           <!-- الخطوة 2: الميزانية والاستهداف -->
           <div id="campaign-step-2" class="campaign-step-box hidden">
             <div class="item-card mb-12 item-top">
-              <span class="hint-text">رصيد المعلن المتاح في المحفظة:</span>
-              <strong id="campaign-wallet-balance-display" class="highlight-success">$0.00 USDT</strong>
+              <span class="hint-text" data-i18n="availableAdvertiserBalanceLabel">Available advertiser wallet balance:</span>
+              <strong id="campaign-wallet-balance-display" class="highlight-success" data-i18n="defaultZeroUsdt">$0.00 USDT</strong>
             </div>
 
             <div class="form-group">
               <label for="ad-budget-input" data-i18n="campaignBudgetLabel">Campaign Budget (USDT)</label>
               <input type="number" id="ad-budget-input" class="modern-input" min="1" step="0.01" data-i18n-placeholder="placeholder_budget" placeholder="10.00" />
-              <p id="campaign-budget-warning" class="hint-text hidden budget-warning-text">
-                ⚠️ الميزانية المدخلة أكبر من رصيدك المتاح حالياً. يمكنك الحفظ كمسودة أو شحن المحفظة.
+              <p id="campaign-budget-warning" class="hint-text hidden budget-warning-text" data-i18n="campaignBudgetWarning">
+                ⚠️ The entered budget exceeds your current available balance. You can save as a draft or top up your wallet.
               </p>
               <p class="hint-text mt-8" data-i18n="budgetRewardTiersHint">
-                🎁 مكافأة استهلاك الميزانية: 5% للميزانيات أقل من $100 • 10% من $100 إلى $999 • 20% للميزانيات $1000 فأكثر (تُضاف لرصيدك عند اكتمال استهلاك الميزانية).
+                🎁 Budget consumption reward: 5% for budgets under $100 • 10% from $100 to $999 • 20% for budgets $1,000 or more (added to your balance once budget consumption is complete).
               </p>
             </div>
 
             <div id="open-targeting-banner" class="info-banner hidden" data-i18n="openTargetingNotice">
-              🌍 الاستهداف المفتوح مفعّل تلقائياً لأن الميزانية أكبر من $1000.
+              🌍 Open targeting is enabled automatically because the budget is greater than $1,000.
             </div>
 
             <div class="form-group">
               <label class="checkbox-row">
                 <input id="campaign-open-targeting" type="checkbox" />
-                <span data-i18n="openTargetingLabel">🌍 استهداف مفتوح (النشر في جميع القنوات عند ميزانية أكبر من $1000)</span>
+                <span data-i18n="openTargetingLabel">🌍 Open Targeting (Publish across all channels for budgets greater than $1,000)</span>
               </label>
             </div>
 
@@ -321,17 +321,17 @@
               <!-- اختيار قنوات محددة اختيارياً -->
               <div class="form-group">
                 <div class="item-top mb-12">
-                  <label class="label-inline">تحديد قنوات معينة (اختياري)</label>
-                  <span id="selected-channels-count-badge" class="pill">الكل حسب الفلتر</span>
+                  <label class="label-inline" data-i18n="selectSpecificChannelsOptional">Select specific channels (optional)</label>
+                  <span id="selected-channels-count-badge" class="pill" data-i18n="allByFilterBadge">All matching filter</span>
                 </div>
                 <div id="wizard-selectable-channels" class="cards-stack selectable-channels-box"></div>
               </div>
             </div>
 
             <div class="row-gap">
-              <button id="btn-camp-step2-back" class="secondary-btn" type="button">→ السابق</button>
-              <button id="btn-camp-step2-next" class="primary-btn full-width" type="button">
-                التالي: الجدولة والمعاينة ←
+              <button id="btn-camp-step2-back" class="secondary-btn" type="button" data-i18n="campStep2BackBtn">← Back</button>
+              <button id="btn-camp-step2-next" class="primary-btn full-width" type="button" data-i18n="campStep2NextBtn">
+                Next: Schedule & Preview →
               </button>
             </div>
           </div>
@@ -341,9 +341,9 @@
             <div class="form-group">
               <label for="campaign-schedule" data-i18n="scheduleLabel">Schedule</label>
               <select id="campaign-schedule" class="modern-input">
-                <option value="immediate" data-i18n="publishImmediate">نشر فوري</option>
-                <option value="peak_hours" data-i18n="publishPeakHours">جدولة في أوقات الذروة</option>
-                <option value="custom_date" data-i18n="publishCustomDate">تحديد تاريخ ووقت مخصص</option>
+                <option value="immediate" data-i18n="publishImmediate">Publish Immediately</option>
+                <option value="peak_hours" data-i18n="publishPeakHours">Schedule During Peak Hours</option>
+                <option value="custom_date" data-i18n="publishCustomDate">Custom Date & Time</option>
               </select>
               <input id="campaign-schedule-at" type="datetime-local" class="modern-input mt-8 hidden" />
             </div>
@@ -359,15 +359,15 @@
 
             <div class="action-grid">
               <button id="submit-campaign-btn" class="primary-btn full-width" type="button" data-i18n="btn_launch_ad">
-                🚀 إطلاق الحملة الآن
+                🚀 Launch Campaign Now
               </button>
               <button id="btn-save-draft" class="secondary-btn full-width" type="button" data-i18n="saveDraftBtn">
-                حفظ كمسودة
+                Save as Draft
               </button>
             </div>
 
-            <button id="btn-camp-step3-back" class="secondary-btn full-width mt-8" type="button">
-              → العودة لتعديل الميزانية والاستهداف
+            <button id="btn-camp-step3-back" class="secondary-btn full-width mt-8" type="button" data-i18n="campStep3BackBtn">
+              ← Back to Edit Budget & Targeting
             </button>
           </div>
         </div>
@@ -375,12 +375,12 @@
         <!-- لوحة حملاتي الإعلانية -->
         <div id="my-campaigns-panel" class="collapsible-panel">
           <div class="row-gap mb-12 filter-scroll-row">
-            <button type="button" class="chip-btn campaign-status-filter active" data-camp-filter="all">الكل</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="active">نشطة</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="scheduled">مجدولة</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="paused">متوقفة</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="draft">مسودات</button>
-            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="ended">منتهية</button>
+            <button type="button" class="chip-btn campaign-status-filter active" data-camp-filter="all" data-i18n="filterAll">All</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="active" data-i18n="filterActive">Active</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="scheduled" data-i18n="filterScheduled">Scheduled</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="paused" data-i18n="filterPaused">Paused</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="draft" data-i18n="filterDraft">Drafts</button>
+            <button type="button" class="chip-btn campaign-status-filter" data-camp-filter="ended" data-i18n="filterEnded">Ended</button>
           </div>
           <div id="my-campaigns-list" class="cards-stack stack-list"></div>
           <div id="campaigns-list" class="cards-container hidden"></div>
@@ -389,11 +389,11 @@
         <!-- القنوات المعتمدة للمعلنين -->
         <div id="verified-channels-panel" class="collapsible-panel hidden glass-panel">
           <div class="form-group">
-            <input id="search-verified-channels" type="search" class="modern-input" data-i18n-placeholder="searchChannelPlaceholder" placeholder="ابحث عن قناة بالاسم أو المعرف..." />
+            <input id="search-verified-channels" type="search" class="modern-input" data-i18n-placeholder="searchChannelPlaceholder" placeholder="Search for a channel by name or username..." />
           </div>
           <div class="row-gap mb-12">
-            <button id="btn-filter-all-channels" class="chip-btn active" type="button">الكل</button>
-            <button id="btn-filter-fav-channels" class="chip-btn" type="button">⭐ المفضلة</button>
+            <button id="btn-filter-all-channels" class="chip-btn active" type="button" data-i18n="filterAll">All</button>
+            <button id="btn-filter-fav-channels" class="chip-btn" type="button" data-i18n="filterFavChannels">⭐ Favorites</button>
           </div>
           <div id="verified-channels-list" class="cards-stack stack-list"></div>
         </div>
@@ -482,7 +482,7 @@
         </div>
 
         <!-- 2. شريط الأزرار الرئيسي (شحن ➕ / سحب ➖) -->
-        <div class="wallet-primary-actions" role="group" aria-label="Wallet Actions">
+        <div class="wallet-primary-actions" role="group" data-i18n-aria-label="walletActionsAriaLabel" aria-label="Wallet Actions">
           <button
             id="btn-toggle-deposit-panel"
             class="wallet-action-btn wallet-deposit-btn ripple"
@@ -494,7 +494,7 @@
             <span class="wallet-action-icon">➕</span>
             <div class="wallet-action-text">
               <strong data-i18n="btnOpenDeposit">Deposit Funds</strong>
-              <small>USDT • BEP20</small>
+              <small data-i18n="depositNetworkSub">USDT • BEP20</small>
             </div>
           </button>
 
@@ -509,7 +509,7 @@
             <span class="wallet-action-icon">➖</span>
             <div class="wallet-action-text">
               <strong data-i18n="btnOpenWithdraw">Withdraw Earnings</strong>
-              <small>USDT • TRC20</small>
+              <small data-i18n="withdrawNetworkSub">USDT • TRC20</small>
             </div>
           </button>
         </div>
@@ -525,7 +525,7 @@
               <button id="openDepositInstructionsBtn" class="secondary-btn btn-sm" type="button" data-i18n="depositInstructionsBtn">
                 Guide
               </button>
-              <button id="btn-close-deposit-panel" class="close-btn" type="button" data-wallet-panel-close="deposit" aria-label="Close">✕</button>
+              <button id="btn-close-deposit-panel" class="close-btn" type="button" data-wallet-panel-close="deposit" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
             </div>
           </div>
 
@@ -553,11 +553,11 @@
             <div class="two-col-grid form-group-reset">
               <div class="form-group">
                 <label for="depositAmountInput" data-i18n="depositAmountLabel">Amount (USD) - Min $10.00</label>
-                <input type="number" id="depositAmountInput" class="modern-input" step="0.01" min="10" required placeholder="10.00" />
+                <input type="number" id="depositAmountInput" class="modern-input" step="0.01" min="10" required data-i18n-placeholder="placeholder_budget" placeholder="10.00" />
               </div>
               <div class="form-group">
                 <label for="depositTxidInput" data-i18n="txidLabel">Transaction ID (TXID)</label>
-                <input type="text" id="depositTxidInput" class="modern-input" required placeholder="0x..." />
+                <input type="text" id="depositTxidInput" class="modern-input" required data-i18n-placeholder="txidPlaceholder" placeholder="0x..." />
               </div>
             </div>
             <button type="submit" class="primary-btn full-width" data-i18n="submitDeposit">Submit Deposit for Review</button>
@@ -571,7 +571,7 @@
               <h3 data-i18n="withdrawTitle">Withdraw via USDT - TRC20</h3>
               <span class="status-pill status-paused">TRC20</span>
             </div>
-            <button id="btn-close-withdraw-panel" class="close-btn" type="button" data-wallet-panel-close="withdraw" aria-label="Close">✕</button>
+            <button id="btn-close-withdraw-panel" class="close-btn" type="button" data-wallet-panel-close="withdraw" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
           </div>
 
           <div class="wallet-steps-guide">
@@ -588,7 +588,7 @@
           <form id="saveTrc20Form" class="form-stack inline-form">
             <div class="form-group flex-1 form-group-reset">
               <label for="trc20AddressInput" data-i18n="trc20AddressLabel">USDT - TRC20 Wallet Address</label>
-              <input type="text" id="trc20AddressInput" class="modern-input" placeholder="T..." />
+              <input type="text" id="trc20AddressInput" class="modern-input" data-i18n-placeholder="trc20Placeholder" placeholder="T..." />
             </div>
             <button type="submit" class="secondary-btn btn-align-end" data-i18n="saveAddressBtn">Save / Update</button>
           </form>
@@ -603,11 +603,11 @@
             <div class="fee-preview">
               <span>
                 <span data-i18n="withdrawalFeeLabel">Fee:</span>
-                <strong>$3.00</strong>
+                <strong data-i18n="withdrawalFeeValue">$3.00</strong>
               </span>
               <span>
                 <span data-i18n="netReceiveLabel">Net Receive:</span>
-                <strong id="withdrawNetPreview" class="highlight-success">$0.00</strong>
+                <strong id="withdrawNetPreview" class="highlight-success" data-i18n="defaultZeroUsd">$0.00</strong>
               </span>
             </div>
             <button type="submit" class="primary-btn full-width" data-i18n="submitWithdraw">Confirm Withdrawal</button>
@@ -618,9 +618,9 @@
         <div id="wallet-budget-rewards-card" class="card glass-panel mb-12">
           <div class="panel-header">
             <div>
-              <h3 class="card-title" data-i18n="budgetRewardsTitle">🎁 مكافآت استهلاك الميزانية</h3>
+              <h3 class="card-title" data-i18n="budgetRewardsTitle">🎁 Budget Consumption Rewards</h3>
               <p class="muted-note" data-i18n="budgetRewardsSubtitle">
-                استرد مكافأة إضافية تُضاف إلى رصيدك بعد اكتمال استهلاك ميزانية حملاتك الإعلانية.
+                Claim an extra reward added to your balance after completing your ad campaign budget consumption.
               </p>
             </div>
             <button id="refreshBudgetRewardsBtn" class="secondary-btn btn-sm" type="button" data-i18n="refreshBtn">
@@ -631,29 +631,29 @@
           <div class="wallet-steps-guide mb-12">
             <div class="wallet-step-badge">
               <span class="step-num">5%</span>
-              <span data-i18n="budgetRewardTier1">ميزانية أقل من $100 → مكافأة 5%</span>
+              <span data-i18n="budgetRewardTier1">Budget under $100 → 5% reward</span>
             </div>
             <div class="wallet-step-badge">
               <span class="step-num">10%</span>
-              <span data-i18n="budgetRewardTier2">ميزانية من $100 إلى $999 → مكافأة 10%</span>
+              <span data-i18n="budgetRewardTier2">Budget from $100 to $999 → 10% reward</span>
             </div>
             <div class="wallet-step-badge">
               <span class="step-num">20%</span>
-              <span data-i18n="budgetRewardTier3">ميزانية $1000 فأكثر → مكافأة 20%</span>
+              <span data-i18n="budgetRewardTier3">Budget $1,000 or more → 20% reward</span>
             </div>
           </div>
 
           <div class="stats-grid compact-grid mb-12">
             <div class="stat-card glass-panel">
-              <span class="stat-label" data-i18n="budgetRewardsPendingLabel">مكافآت معلقة</span>
+              <span class="stat-label" data-i18n="budgetRewardsPendingLabel">Pending Rewards</span>
               <strong class="stat-value highlight-warning" id="budgetRewardsPendingAmount">$0.00</strong>
             </div>
             <div class="stat-card glass-panel">
-              <span class="stat-label" data-i18n="budgetRewardsClaimableLabel">متاحة للمطالبة</span>
+              <span class="stat-label" data-i18n="budgetRewardsClaimableLabel">Claimable Now</span>
               <strong class="stat-value highlight-success" id="budgetRewardsClaimableAmount">$0.00</strong>
             </div>
             <div class="stat-card glass-panel">
-              <span class="stat-label" data-i18n="budgetRewardsClaimedLabel">مضافة سابقاً</span>
+              <span class="stat-label" data-i18n="budgetRewardsClaimedLabel">Previously Claimed</span>
               <strong class="stat-value" id="budgetRewardsClaimedAmount">$0.00</strong>
             </div>
           </div>
@@ -662,7 +662,7 @@
         </div>
 
         <!-- 4. أزرار عرض سجلات الإيداعات والسحوبات عند الطلب فقط -->
-        <div class="wallet-history-actions row-gap" role="group" aria-label="Wallet History Controls">
+        <div class="wallet-history-actions row-gap" role="group" data-i18n-aria-label="walletHistoryAriaLabel" aria-label="Wallet History Controls">
           <button
             id="btn-show-deposits-history"
             class="secondary-btn full-width"
@@ -671,7 +671,7 @@
             aria-expanded="false"
             aria-controls="wallet-deposits-history-panel"
           >
-            <span data-i18n="btnShowDepositsHistory">📥 سجلات الإيداعات</span>
+            <span data-i18n="btnShowDepositsHistory">📥 Deposits History</span>
           </button>
 
           <button
@@ -682,7 +682,7 @@
             aria-expanded="false"
             aria-controls="wallet-withdrawals-history-panel"
           >
-            <span data-i18n="btnShowWithdrawalsHistory">📤 سجلات السحوبات</span>
+            <span data-i18n="btnShowWithdrawalsHistory">📤 Withdrawals History</span>
           </button>
         </div>
 
@@ -695,6 +695,7 @@
               class="close-btn"
               type="button"
               data-wallet-history-close="deposits"
+              data-i18n-aria-label="closeAriaLabel"
               aria-label="Close"
             >✕</button>
           </div>
@@ -705,7 +706,7 @@
                   <th data-i18n="colAmount">Amount</th>
                   <th data-i18n="colTxid">TXID</th>
                   <th data-i18n="colStatus">Status</th>
-                  <th data-i18n="colDate">Date</th>
+                  <th data-i18n="colDate">Joined Date</th>
                 </tr>
               </thead>
               <tbody id="depositsHistoryBody"></tbody>
@@ -722,6 +723,7 @@
               class="close-btn"
               type="button"
               data-wallet-history-close="withdrawals"
+              data-i18n-aria-label="closeAriaLabel"
               aria-label="Close"
             >✕</button>
           </div>
@@ -744,8 +746,8 @@
       <!-- Section 6: Admin Only (قسم الإدارة - مخفي تماماً ما لم يُتحقق منه عبر الخادم) -->
       <section id="section-admin" class="view-section hidden-admin hidden">
         <div class="section-header">
-          <h2 data-i18n="nav_admin">Admin Control</h2>
-          <span class="admin-badge">ADMIN</span>
+          <h2 data-i18n="nav_admin">Admin</h2>
+          <span class="admin-badge" data-i18n="adminBadge">ADMIN</span>
         </div>
 
         <div class="action-grid">
@@ -801,11 +803,11 @@
         <div id="admin-finance-panel" class="collapsible-panel hidden">
           <div class="card glass-panel mb-12">
             <div class="panel-header">
-              <h3 class="card-title" data-i18n="adminFinanceTitle">مراجعة الإيداعات والسحوبات</h3>
-              <button id="btn-close-admin-finance" class="close-btn" type="button" aria-label="Close">✕</button>
+              <h3 class="card-title" data-i18n="adminFinanceTitle">Review Deposits & Withdrawals</h3>
+              <button id="btn-close-admin-finance" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
             </div>
             <div class="inline-form">
-              <input type="password" id="adminKeyInput" class="modern-input" placeholder="Admin Key (ADMIN_API_KEY)" />
+              <input type="password" id="adminKeyInput" class="modern-input" data-i18n-placeholder="adminKeyPlaceholder" placeholder="Admin Key (ADMIN_API_KEY)" />
               <button id="loadAdminDataBtn" class="primary-btn" type="button" data-i18n="loadAdminBtn">Load Pending Requests</button>
             </div>
           </div>
@@ -828,7 +830,7 @@
 
     <!-- Floating Pill Bottom Navigation Bar -->
     <div class="bottom-nav-wrapper">
-      <nav id="bottom-nav" class="bottom-nav" aria-label="Primary Navigation">
+      <nav id="bottom-nav" class="bottom-nav" data-i18n-aria-label="primaryNavAriaLabel" aria-label="Primary Navigation">
         <div id="nav-active-pill" class="nav-active-pill"></div>
 
         <!-- 1. حسابي -->
@@ -908,8 +910,8 @@
   <div id="modal-backdrop" class="modal-backdrop hidden">
     <div class="modal-sheet glass-panel">
       <div class="modal-header">
-        <h3 id="modal-title">Title</h3>
-        <button id="modal-close-btn" class="close-btn" type="button" aria-label="Close">✕</button>
+        <h3 id="modal-title" data-i18n="defaultModalTitle">Title</h3>
+        <button id="modal-close-btn" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
       </div>
       <div id="modal-body" class="modal-body"></div>
     </div>
@@ -920,7 +922,7 @@
     <div class="modal-sheet glass-panel">
       <div class="modal-header">
         <h3 data-i18n="instructionsModalTitle">Deposit Instructions (USDT - BEP20)</h3>
-        <button id="closeDepositInstructionsBtn" class="close-btn" type="button" aria-label="Close">✕</button>
+        <button id="closeDepositInstructionsBtn" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <ol class="steps-list">
@@ -938,7 +940,7 @@
     <div class="modal-sheet glass-panel">
       <div class="modal-header">
         <h3 data-i18n="notificationsTitle">Notifications</h3>
-        <button id="btn-close-notifications" class="close-btn" type="button" aria-label="Close">✕</button>
+        <button id="btn-close-notifications" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
       </div>
       <div id="notifications-list" class="modal-body cards-stack"></div>
     </div>
