@@ -574,6 +574,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const titleInput = document.getElementById("ad-title-input");
   const contentInput = document.getElementById("ad-content-input");
   const mediaInput = document.getElementById("campaign-media-file");
+  const mediaChooseBtn = document.getElementById("campaign-media-choose-btn");
+  const mediaFileNameEl = document.getElementById("campaign-media-file-name");
   const mediaStatusEl = document.getElementById("campaign-media-status");
   const btnPreset = document.getElementById("campaign-btn-preset");
   const btnCustom = document.getElementById("campaign-btn-custom");
@@ -606,6 +608,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
   const panelsGroupSelector = "#section-campaigns .collapsible-panel";
 
+  function setMediaFileNameDisplay(fileNameText = "No file chosen") {
+    if (!mediaFileNameEl) return;
+    const clean = String(fileNameText || "").trim();
+    mediaFileNameEl.textContent = clean || "No file chosen";
+  }
+
   function isUserEditingInsideCampaignsList() {
     if (!myCampaignsListEl || typeof document === "undefined") return false;
     const activeEl = document.activeElement;
@@ -634,6 +642,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
     uploadedMedia = { mediaUrl: "", mediaType: "none", localPreviewUrl: "" };
     if (mediaInput) mediaInput.value = "";
+    setMediaFileNameDisplay("No file chosen");
     if (mediaStatusEl) mediaStatusEl.textContent = "";
   }
 
@@ -1175,6 +1184,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         mediaType: rawMediaType,
         localPreviewUrl: ""
       };
+      setMediaFileNameDisplay("No file chosen");
       if (mediaStatusEl) {
         mediaStatusEl.textContent = safeTranslate(
           "mediaAlreadyAttached",
@@ -2073,6 +2083,15 @@ export function initCampaignsModule(apiServiceOrCtx) {
     scheduleAtInput.addEventListener("change", renderStep3SummaryAndPreview);
   }
 
+  if (mediaChooseBtn && mediaInput && !mediaChooseBtn.dataset.bound) {
+    mediaChooseBtn.dataset.bound = "true";
+    mediaChooseBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (isUploadingMedia) return;
+      mediaInput.click();
+    });
+  }
+
   if (mediaInput && !mediaInput.dataset.bound) {
     mediaInput.dataset.bound = "true";
     mediaInput.addEventListener("change", async (e) => {
@@ -2082,6 +2101,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
         if (currentCampaignStep === 3) renderStep3SummaryAndPreview();
         return;
       }
+
+      setMediaFileNameDisplay(file.name);
 
       if (file.size > MAX_MEDIA_SIZE_BYTES) {
         clearUploadedMediaState();
@@ -2321,6 +2342,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
+  setMediaFileNameDisplay("No file chosen");
   syncBudgetAndBalanceState();
 
   return {
