@@ -149,19 +149,29 @@ export async function activateDueScheduledCampaigns() {
   }
 }
 
+function parseReleaseAtMs(releaseAt) {
+  if (!releaseAt) return NaN;
+  if (typeof releaseAt === "number") return releaseAt;
+  if (typeof releaseAt?.toMillis === "function") return releaseAt.toMillis();
+  if (releaseAt instanceof Date) return releaseAt.getTime();
+  return new Date(releaseAt).getTime();
+}
+
 export async function releaseAllDueMatureEarnings() {
-  const nowIso = new Date().toISOString();
-  const dueHoldsSnap = await collections.earningHolds
+  const nowMs = Date.now();
+  const unreleasedSnap = await collections.earningHolds
     .where("released", "==", false)
-    .where("releaseAt", "<=", nowIso)
-    .limit(200)
     .get();
 
-  if (dueHoldsSnap.empty) return { releasedUsersCount: 0 };
+  if (unreleasedSnap.empty) return { releasedUsersCount: 0 };
 
   const uniqueUserIds = new Set();
-  for (const docSnap of dueHoldsSnap.docs) {
-    const uid = String(docSnap.data()?.userId || "").trim();
+  for (const docSnap of unreleasedSnap.docs) {
+    const data = docSnap.data() || {};
+    const releaseAtMs = parseReleaseAtMs(data.releaseAt);
+    if (!Number.isFinite(releaseAtMs) || releaseAtMs > nowMs) continue;
+
+    const uid = String(data.userId || "").trim();
     if (uid) uniqueUserIds.add(uid);
   }
 
