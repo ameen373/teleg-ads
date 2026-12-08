@@ -12,11 +12,15 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-function safeT(key) {
+function safeT(key, params = {}, fallback = "") {
   try {
-    return typeof t === "function" ? t(key) : key;
+    if (typeof t === "function") {
+      const res = t(key, params, fallback);
+      return res;
+    }
+    return fallback || key;
   } catch {
-    return key;
+    return fallback || key;
   }
 }
 
@@ -133,20 +137,20 @@ function resolveBudgetRewardStatusUi(status) {
   if (normalized === "claimed") {
     return {
       key: "claimed",
-      label: "مضافة سابقاً",
+      label: safeT("budget_reward_status_claimed", {}, "Already Claimed"),
       badgeClass: "completed"
     };
   }
   if (normalized === "claimable") {
     return {
       key: "claimable",
-      label: "جاهزة للمطالبة",
+      label: safeT("budget_reward_status_claimable", {}, "Ready to Claim"),
       badgeClass: "approved"
     };
   }
   return {
     key: "pending",
-    label: "معلقة",
+    label: safeT("budget_reward_status_pending", {}, "Pending"),
     badgeClass: "pending"
   };
 }
@@ -171,32 +175,43 @@ export function setBudgetRewardClaimButtonState(campaignId, options = {}) {
       btn.disabled = true;
       btn.classList.remove("btn-primary");
       btn.classList.add("btn-secondary");
-      btn.textContent = label || "✓ تمت الإضافة";
+      btn.textContent = label || safeT("budget_reward_btn_claimed", {}, "✓ Claimed");
       return;
     }
 
     if (loading) {
       btn.disabled = true;
-      btn.textContent = label || "جاري الإضافة...";
+      btn.textContent = label || safeT("budget_reward_btn_claiming", {}, "Claiming...");
       return;
     }
 
     btn.disabled = !claimable;
-    btn.textContent = label || "إضافة المكافأة إلى الرصيد";
+    btn.textContent = label || safeT("budget_reward_btn_claim", {}, "Claim Reward to Balance");
   });
 }
 
 export function showBudgetRewardClaimedAlert(claimedAmountUsd, newBalanceUsd = null, campaignTitle = "") {
   const amountText = formatUsd(claimedAmountUsd);
-  const titlePart = campaignTitle ? ` لحملة "${String(campaignTitle).trim()}"` : "";
+  const cleanTitle = String(campaignTitle || "").trim();
+  const titlePart = cleanTitle ? ` "${cleanTitle}"` : "";
   const balancePart =
     newBalanceUsd !== null && newBalanceUsd !== undefined && Number.isFinite(Number(newBalanceUsd))
-      ? ` • رصيدك الحالي: ${formatUsd(newBalanceUsd)}`
+      ? ` (${formatUsd(newBalanceUsd)})`
       : "";
 
-  const message = `تمت إضافة مكافأة استهلاك الميزانية (${amountText})${titlePart} إلى رصيدك بنجاح${balancePart}.`;
+  const message = safeT(
+    "budget_reward_claimed_alert",
+    {
+      amount: amountText,
+      campaign: titlePart,
+      balance: balancePart
+    },
+    `Budget completion reward (${amountText})${titlePart} has been added to your balance${balancePart}.`
+  );
   showAlert(message, "success");
-  showToast(`🎁 تمت إضافة ${amountText} إلى رصيدك`);
+  showToast(
+    safeT("budget_reward_claimed_toast", { amount: amountText }, `🎁 Added ${amountText} to your balance`)
+  );
 }
 
 export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetRewardsContainer") {
@@ -216,6 +231,8 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
   let pendingCount = 0;
   let claimableCount = 0;
   let claimedCount = 0;
+
+  const defaultCampaignLabel = safeT("budget_reward_default_campaign", {}, "Ad Campaign");
 
   const normalized = rewards.map((item) => {
     const status = String(item?.status || "pending").toLowerCase();
@@ -238,7 +255,7 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
     return {
       ...item,
       campaignId: String(item?.campaignId || item?.id || ""),
-      campaignTitle: String(item?.campaignTitle || item?.title || item?.campaignId || "حملة إعلانية"),
+      campaignTitle: String(item?.campaignTitle || item?.title || item?.campaignId || defaultCampaignLabel),
       status,
       rewardAmountUsd,
       rewardPercentage,
@@ -269,10 +286,26 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
       : normalized.filter((item) => item.status === activeFilter);
 
   const filterChips = [
-    { key: "all", label: `الكل (${normalized.length})` },
-    { key: "pending", label: `معلقة (${pendingCount})` },
-    { key: "claimable", label: `جاهزة للمطالبة (${claimableCount})` },
-    { key: "claimed", label: `مضافة سابقاً (${claimedCount})` }
+    {
+      key: "all",
+      label: safeT("budget_reward_filter_all", { count: normalized.length }, `All (${normalized.length})`)
+    },
+    {
+      key: "pending",
+      label: safeT("budget_reward_filter_pending", { count: pendingCount }, `Pending (${pendingCount})`)
+    },
+    {
+      key: "claimable",
+      label: safeT(
+        "budget_reward_filter_claimable",
+        { count: claimableCount },
+        `Claimable (${claimableCount})`
+      )
+    },
+    {
+      key: "claimed",
+      label: safeT("budget_reward_filter_claimed", { count: claimedCount }, `Claimed (${claimedCount})`)
+    }
   ]
     .map(
       (chip) => `
@@ -287,9 +320,20 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
     )
     .join("");
 
+  const emptyRewardsText = safeT(
+    "budget_reward_empty",
+    {},
+    "No budget rewards in this tab right now."
+  );
+  const budgetLabel = safeT("budget_reward_budget_label", {}, "Budget");
+  const spentLabel = safeT("budget_reward_spent_label", {}, "Spent");
+  const rewardLabel = safeT("budget_reward_amount_label", {}, "Reward");
+  const claimingLabel = safeT("budget_reward_btn_claiming", {}, "Claiming...");
+  const claimBtnLabel = safeT("budget_reward_btn_claim", {}, "Claim Reward to Balance");
+
   const rowsHtml =
     filtered.length === 0
-      ? `<p class="muted-note">لا توجد مكافآت ميزانية في هذا القسم حالياً.</p>`
+      ? `<p class="muted-note">${escapeHtml(emptyRewardsText)}</p>`
       : filtered
           .map((item) => {
             const statusUi = resolveBudgetRewardStatusUi(item.status);
@@ -301,7 +345,7 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
                   <div>
                     <strong>${escapeHtml(item.campaignTitle)}</strong>
                     <div class="muted-label" style="font-size:0.8rem;margin-top:2px;">
-                      الميزانية: ${escapeHtml(formatUsd(item.budgetUsd))} • المستهلك: ${escapeHtml(
+                      ${escapeHtml(budgetLabel)}: ${escapeHtml(formatUsd(item.budgetUsd))} • ${escapeHtml(spentLabel)}: ${escapeHtml(
                         formatUsd(item.spentUsd)
                       )}
                     </div>
@@ -310,7 +354,7 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
                 </div>
                 <div class="card-header-row" style="margin-top:8px;align-items:center;">
                   <div>
-                    <span>المكافأة: <strong>${escapeHtml(formatUsd(item.rewardAmountUsd))}</strong></span>
+                    <span>${escapeHtml(rewardLabel)}: <strong>${escapeHtml(formatUsd(item.rewardAmountUsd))}</strong></span>
                     <span class="muted-label" style="font-size:0.8rem;"> (${escapeHtml(
                       String(item.rewardPercentage)
                     )}%)</span>
@@ -323,9 +367,7 @@ export function renderBudgetRewardsOverview(payload = {}, containerId = "budgetR
                           data-claim-budget-reward="${escapeHtml(item.campaignId)}"
                           ${isClaiming ? "disabled" : ""}
                         >
-                          ${escapeHtml(
-                            isClaiming ? "جاري الإضافة..." : "إضافة المكافأة إلى الرصيد"
-                          )}
+                          ${escapeHtml(isClaiming ? claimingLabel : claimBtnLabel)}
                         </button>`
                       : ""
                   }
@@ -452,7 +494,7 @@ export function renderNotificationsModal(notifications = []) {
   setCountBadgeElement(countEl, items.length);
   setCountBadgeElement(badgeEl, items.length);
 
-  const emptyHtml = `<div class="item-card"><p class="hint-text">${escapeHtml(safeT("noData"))}</p></div>`;
+  const emptyHtml = `<div class="item-card"><p class="hint-text">${escapeHtml(safeT("noData", {}, "No data available."))}</p></div>`;
   const renderedHtml = items.length ? items.map(formatNotificationItemHtml).join("") : emptyHtml;
 
   if (drawerListEl) {
@@ -514,7 +556,7 @@ export function openLanguageModal(onLanguageChanged) {
       ? isSelected
         ? "<span>✓</span>"
         : ""
-      : `<span class="badge-soon">${escapeHtml(safeT("soon") || "Soon")}</span>`;
+      : `<span class="badge-soon">${escapeHtml(safeT("soon", {}, "Soon"))}</span>`;
 
     btn.innerHTML = `<span>${safeFlag} &nbsp; ${safeLabel}</span>${rightBadge}`;
 
@@ -526,7 +568,7 @@ export function openLanguageModal(onLanguageChanged) {
       closeModal();
       requestAnimationFrame(() => updateActiveNavPill());
       if (!lang.active) {
-        showToast(safeT("lang_not_ready"));
+        showToast(safeT("lang_not_ready", {}, "This language is not ready yet."));
       }
       if (typeof onLanguageChanged === "function") {
         onLanguageChanged(targetLang);
@@ -536,16 +578,48 @@ export function openLanguageModal(onLanguageChanged) {
     wrapper.appendChild(btn);
   });
 
-  openModal(safeT("modal_select_lang"), wrapper);
+  openModal(safeT("modal_select_lang", {}, "Select Language"), wrapper);
 }
 
 export function openFaqModal() {
-  const emptyBox = document.createElement("div");
-  emptyBox.style.padding = "28px 12px";
-  emptyBox.style.textAlign = "center";
-  emptyBox.style.color = "var(--text-muted)";
-  emptyBox.textContent = safeT("modal_faq_empty");
-  openModal(safeT("modal_faq_title"), emptyBox);
+  const wrapper = document.createElement("div");
+  wrapper.style.display = "flex";
+  wrapper.style.flexDirection = "column";
+  wrapper.style.gap = "10px";
+
+  const faqItems = [
+    { qKey: "faq_1_q", aKey: "faq_1_a" },
+    { qKey: "faq_2_q", aKey: "faq_2_a" },
+    { qKey: "faq_3_q", aKey: "faq_3_a" },
+    { qKey: "faq_4_q", aKey: "faq_4_a" },
+    { qKey: "faq_5_q", aKey: "faq_5_a" }
+  ];
+
+  faqItems.forEach((item) => {
+    const qText = safeT(item.qKey, {}, "");
+    const aText = safeT(item.aKey, {}, "");
+    if (!qText && !aText) return;
+
+    const card = document.createElement("div");
+    card.className = "item-card";
+    card.innerHTML = `
+      <strong>${escapeHtml(qText)}</strong>
+      <p class="hint-text mt-8" style="margin-bottom:0;">${escapeHtml(aText)}</p>
+    `;
+    wrapper.appendChild(card);
+  });
+
+  if (!wrapper.children.length) {
+    const emptyBox = document.createElement("div");
+    emptyBox.style.padding = "28px 12px";
+    emptyBox.style.textAlign = "center";
+    emptyBox.style.color = "var(--text-muted)";
+    emptyBox.textContent = safeT("noData", {}, "No data available.");
+    openModal(safeT("modal_faq_title", {}, "Frequently Asked Questions"), emptyBox);
+    return;
+  }
+
+  openModal(safeT("modal_faq_title", {}, "Frequently Asked Questions"), wrapper);
 }
 
 function normalizeSupportTicketsList(payload) {
@@ -558,14 +632,24 @@ function normalizeSupportTicketsList(payload) {
 
 function renderSupportTicketsHtml(tickets) {
   if (!Array.isArray(tickets) || !tickets.length) {
-    return `<div class="item-card"><p class="hint-text">لا توجد رسائل دعم سابقة.</p></div>`;
+    return `<div class="item-card"><p class="hint-text">${escapeHtml(
+      safeT("support_empty", {}, "No previous support messages.")
+    )}</p></div>`;
   }
+
+  const adminReplyLabel = safeT("support_admin_reply_label", {}, "Admin Reply:");
+  const waitingReplyText = safeT("support_waiting_reply", {}, "Waiting for admin reply...");
 
   return tickets
     .map((ticket) => {
       const msgText = escapeHtml(ticket?.message || ticket?.text || ticket?.content || "");
+      const rawStatus = ticket?.status || (ticket?.reply || ticket?.adminReply ? "answered" : "open");
       const statusText = escapeHtml(
-        ticket?.status || (ticket?.reply || ticket?.adminReply ? "answered" : "open")
+        String(rawStatus).toLowerCase() === "answered"
+          ? safeT("support_status_answered", {}, "answered")
+          : String(rawStatus).toLowerCase() === "open"
+            ? safeT("support_status_open", {}, "open")
+            : rawStatus
       );
       const dateText = escapeHtml(formatDate(ticket?.createdAt || ticket?.date || ticket?.updatedAt));
       const replyText = ticket?.reply || ticket?.adminReply || ticket?.response || "";
@@ -580,10 +664,10 @@ function renderSupportTicketsHtml(tickets) {
           ${
             replyText
               ? `<div class="mt-8" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
-                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">رد الإدارة:</strong>
+                  <strong style="font-size:0.82rem;color:var(--accent-secondary);">${escapeHtml(adminReplyLabel)}</strong>
                   <p class="hint-text mt-8" style="margin-bottom:0;white-space:pre-wrap;">${escapeHtml(replyText)}</p>
                 </div>`
-              : `<p class="hint-text mt-8" style="margin-bottom:0;">بانتظار رد الإدارة...</p>`
+              : `<p class="hint-text mt-8" style="margin-bottom:0;">${escapeHtml(waitingReplyText)}</p>`
           }
         </div>
       `;
@@ -600,32 +684,40 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
   const desc = document.createElement("p");
   desc.style.fontSize = "0.9rem";
   desc.style.color = "var(--text-muted)";
-  desc.textContent = safeT("modal_support_desc");
+  desc.textContent = safeT(
+    "modal_support_desc",
+    {},
+    "Write your message to the support team and we will reply as soon as possible."
+  );
 
   const textarea = document.createElement("textarea");
   textarea.className = "modern-input";
   textarea.rows = 4;
-  textarea.placeholder = safeT("placeholder_support_msg");
+  textarea.placeholder = safeT("placeholder_support_msg", {}, "Write your message here...");
 
   const sendBtn = document.createElement("button");
   sendBtn.type = "button";
   sendBtn.className = "primary-btn full-width";
-  sendBtn.textContent = safeT("btn_send_support");
+  sendBtn.textContent = safeT("btn_send_support", {}, "Send Message");
 
   const historyHeading = document.createElement("h4");
   historyHeading.style.margin = "4px 0 0";
   historyHeading.style.fontSize = "0.92rem";
-  historyHeading.textContent = "سجل رسائل الدعم والردود";
+  historyHeading.textContent = safeT("support_history_title", {}, "Support Messages & Replies");
 
   const ticketsBox = document.createElement("div");
   ticketsBox.className = "cards-stack";
   ticketsBox.style.maxHeight = "260px";
   ticketsBox.style.overflowY = "auto";
-  ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">جاري تحميل رسائل الدعم...</p></div>`;
+  ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
+    safeT("support_loading", {}, "Loading support messages...")
+  )}</p></div>`;
 
   async function refreshTicketsHistory() {
     if (!apiService || typeof apiService.getSupportTickets !== "function") {
-      ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">لا توجد رسائل دعم سابقة.</p></div>`;
+      ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
+        safeT("support_empty", {}, "No previous support messages.")
+      )}</p></div>`;
       return;
     }
 
@@ -635,7 +727,7 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
       ticketsBox.innerHTML = renderSupportTicketsHtml(tickets);
     } catch (err) {
       ticketsBox.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
-        err?.message || "تعذر تحميل سجل رسائل الدعم."
+        err?.message || safeT("support_load_error", {}, "Failed to load support messages.")
       )}</p></div>`;
     }
   }
@@ -649,17 +741,17 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
         await apiService.sendSupportTicket(msg);
       }
       textarea.value = "";
-      showToast(safeT("support_sent"));
+      showToast(safeT("support_sent", {}, "Your message has been sent."));
       await refreshTicketsHistory();
     } catch (err) {
-      showToast(err?.message || safeT("support_sent"));
+      showToast(err?.message || safeT("support_sent", {}, "Your message has been sent."));
     } finally {
       sendBtn.disabled = false;
     }
   });
 
   container.append(desc, textarea, sendBtn, historyHeading, ticketsBox);
-  openModal(safeT("modal_support_title"), container);
+  openModal(safeT("modal_support_title", {}, "Support"), container);
   void refreshTicketsHistory();
 }
 
