@@ -46,18 +46,6 @@ import {
   loadAndRenderAdminPending
 } from "/js/modules/admin.js";
 
-const USER_ID_STORAGE_KEY = "tg_ads_uid";
-const LEGACY_USER_ID_STORAGE_KEY = "telega_ads_uid";
-
-function toFiniteNum(val, fallback = 0) {
-  const num = Number(val);
-  return Number.isFinite(num) ? num : fallback;
-}
-
-function roundUsd(val) {
-  return Number(toFiniteNum(val, 0).toFixed(2));
-}
-
 function generateFallbackAvatar(name) {
   const initial = encodeURIComponent((name || "U").charAt(0).toUpperCase());
   return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="%232aabee"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="white" font-size="52" font-family="sans-serif" font-weight="bold">${initial}</text></svg>`;
@@ -90,35 +78,16 @@ function getReferralCodeFromUrl(tg) {
   }
 }
 
-function persistUserId(uid) {
-  const clean = String(uid || "").trim();
-  if (!clean) return;
-  try {
-    localStorage.setItem(USER_ID_STORAGE_KEY, clean);
-    localStorage.setItem(LEGACY_USER_ID_STORAGE_KEY, clean);
-  } catch {
-    // تجاهل أخطاء التخزين المحلي
-  }
-}
-
-function readPersistedUserId() {
-  try {
-    return (
-      localStorage.getItem(USER_ID_STORAGE_KEY)?.trim() ||
-      localStorage.getItem(LEGACY_USER_ID_STORAGE_KEY)?.trim() ||
-      ""
-    );
-  } catch {
-    return "";
-  }
-}
-
 function resolveUserId(tgUser) {
   try {
     const params = new URLSearchParams(window.location.search);
     const fromQuery = params.get("uid")?.trim() || params.get("tg_id")?.trim();
     if (fromQuery) {
-      persistUserId(fromQuery);
+      try {
+        localStorage.setItem("telega_ads_uid", fromQuery);
+      } catch {
+        // تجاهل أخطاء التخزين المحلي
+      }
       return fromQuery;
     }
   } catch {
@@ -131,8 +100,12 @@ function resolveUserId(tgUser) {
     return tgId || tgUsername;
   }
 
-  const saved = readPersistedUserId();
-  if (saved) return saved;
+  try {
+    const saved = localStorage.getItem("telega_ads_uid")?.trim();
+    if (saved) return saved;
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
 
   return "";
 }
@@ -237,11 +210,7 @@ function normalizeCategoryOption(item, activeLang = "en") {
   return { id: id || label, label: label || id };
 }
 
-function setSelectOptionsPreservingValue(
-  selectEl,
-  optionsList,
-  { includeAll = false, preferredValue = "" } = {}
-) {
+function setSelectOptionsPreservingValue(selectEl, optionsList, { includeAll = false, preferredValue = "" } = {}) {
   if (!selectEl) return;
   const prevValue = preferredValue !== "" ? String(preferredValue) : String(selectEl.value ?? "");
 
@@ -344,8 +313,9 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
   if (!userId) return;
   try {
     const activeLang = typeof getLang === "function" ? getLang() : "ar";
-    const data =
-      typeof fetchReferrals === "function" ? await fetchReferrals(userId, activeLang) : null;
+    const data = typeof fetchReferrals === "function"
+      ? await fetchReferrals(userId, activeLang)
+      : null;
     if (!data) return;
 
     if (data.referralLink && typeof setInvitePayloadCache === "function") {
@@ -361,15 +331,14 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
     }
 
     const countEl = document.getElementById("statReferredCount");
-    if (countEl) {
-      countEl.textContent = String(Math.max(0, Math.floor(toFiniteNum(data.referredCount, 0))));
-    }
+    if (countEl) countEl.textContent = String(data.referredCount || 0);
 
     const earnedEl = document.getElementById("statReferralTotalEarned");
     if (earnedEl) {
-      const roundedEarned = roundUsd(data.referralEarningsUsd || 0);
       earnedEl.textContent =
-        typeof formatUsd === "function" ? formatUsd(roundedEarned) : `$${roundedEarned.toFixed(2)}`;
+        typeof formatUsd === "function"
+          ? formatUsd(data.referralEarningsUsd || 0)
+          : `$${Number(data.referralEarningsUsd || 0).toFixed(2)}`;
     }
 
     const tbody = document.getElementById("referredUsersBody");
@@ -377,24 +346,23 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
       const list = Array.isArray(data.referredUsers) ? data.referredUsers : [];
       if (!list.length) {
         const noDataText = typeof t === "function" ? t("noData") : "No data";
-        tbody.innerHTML = `<tr><td colspan="3">${escapeSelectHtml(noDataText)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="3">${noDataText}</td></tr>`;
       } else {
         tbody.innerHTML = list
           .map((u) => {
-            const roundedUserEarned = roundUsd(u.totalEarnedUsd ?? 0);
             const earnedFormatted =
               typeof formatUsd === "function"
-                ? formatUsd(roundedUserEarned)
-                : `$${roundedUserEarned.toFixed(2)}`;
+                ? formatUsd(u.totalEarnedUsd)
+                : String(u.totalEarnedUsd ?? 0);
             const dateFormatted =
               typeof formatDate === "function"
                 ? formatDate(u.createdAt)
                 : String(u.createdAt ?? "");
             return `
               <tr>
-                <td><code>${escapeSelectHtml(u.uid ?? "")}</code></td>
-                <td>${escapeSelectHtml(earnedFormatted)}</td>
-                <td>${escapeSelectHtml(dateFormatted)}</td>
+                <td><code>${u.uid ?? ""}</code></td>
+                <td>${earnedFormatted}</td>
+                <td>${dateFormatted}</td>
               </tr>
             `;
           })
@@ -440,18 +408,16 @@ function closeNotificationsSurfaces({ includeModal = false, includeDrawer = fals
 function isSectionCurrentlyActive(sectionId) {
   const sectionEl = document.getElementById(sectionId);
   if (!sectionEl) return false;
-  if (sectionEl.classList.contains("hidden")) {
+  if (sectionEl.classList.contains("hidden") || sectionEl.classList.contains("active") === false) {
+    const hasActiveClass = sectionEl.classList.contains("active");
+    if (hasActiveClass) return true;
+    const style = typeof window.getComputedStyle === "function" ? window.getComputedStyle(sectionEl) : null;
+    if (style && style.display !== "none" && !sectionEl.classList.contains("hidden")) {
+      return true;
+    }
     return false;
   }
-  if (sectionEl.classList.contains("active")) {
-    return true;
-  }
-  const style =
-    typeof window.getComputedStyle === "function" ? window.getComputedStyle(sectionEl) : null;
-  if (style && style.display !== "none") {
-    return true;
-  }
-  return false;
+  return true;
 }
 
 export async function bootstrapApp() {
@@ -514,7 +480,6 @@ export async function bootstrapApp() {
   let isOwner = false;
   let officialChannelUrl = "https://t.me/TelegaAdsOfficial";
   let botUsername = "adTelega_bot";
-  let inFlightRefreshPromise = null;
 
   if (typeof fetchMeta === "function") {
     try {
@@ -541,10 +506,9 @@ export async function bootstrapApp() {
       referredBy: incomingRef || undefined,
       lang: detectedLang
     });
-    isOwner =
-      syncResponse?.isOwner === true && syncResponse?.verified === true
-        ? true
-        : syncResponse?.isOwner === true && Boolean(initDataRaw);
+    isOwner = syncResponse?.isOwner === true && syncResponse?.verified === true
+      ? true
+      : syncResponse?.isOwner === true && Boolean(initDataRaw);
     if (syncResponse?.officialChannel) officialChannelUrl = syncResponse.officialChannel;
     if (syncResponse?.botUsername) {
       botUsername = String(syncResponse.botUsername).replace(/^@/, "");
@@ -577,20 +541,10 @@ export async function bootstrapApp() {
   enforceAdminVisibility(isOwner);
 
   const refreshWalletAndReferrals = async () => {
-    if (inFlightRefreshPromise) {
-      return inFlightRefreshPromise;
+    if (typeof refreshWallet === "function") {
+      await refreshWallet(currentUserId, incomingRef);
     }
-    inFlightRefreshPromise = (async () => {
-      try {
-        if (typeof refreshWallet === "function") {
-          await refreshWallet(currentUserId, incomingRef);
-        }
-        await renderReferralSection(currentUserId, botUsername);
-      } finally {
-        inFlightRefreshPromise = null;
-      }
-    })();
-    return inFlightRefreshPromise;
+    await renderReferralSection(currentUserId, botUsername);
   };
 
   const modCtx = {
@@ -736,7 +690,11 @@ export async function bootstrapApp() {
       if (typeof apiClient.setUserId === "function") {
         apiClient.setUserId(currentUserId);
       }
-      persistUserId(currentUserId);
+      try {
+        localStorage.setItem("telega_ads_uid", currentUserId);
+      } catch {
+        // تجاهل أخطاء التخزين المحلي
+      }
       try {
         if (typeof initUser === "function" && initDataRaw) {
           await initUser(currentUserId, { initData: initDataRaw, referredBy: incomingRef });
@@ -744,7 +702,7 @@ export async function bootstrapApp() {
         await refreshWalletAndReferrals();
         await refreshNotificationsSafe(currentUserId);
         if (typeof showAlert === "function") {
-          showAlert(`تم التبديل إلى الحساب في TG Ads: ${currentUserId}`, "success");
+          showAlert(`تم التبديل إلى الحساب: ${currentUserId}`, "success");
         }
       } catch (err) {
         if (typeof showAlert === "function") showAlert(err.message, "error");
@@ -758,7 +716,7 @@ export async function bootstrapApp() {
       try {
         await refreshWalletAndReferrals();
         if (typeof showAlert === "function") {
-          showAlert("تم تحديث بيانات TG Ads لحظياً", "success");
+          showAlert("تم تحديث البيانات لحظياً", "success");
         }
       } catch (err) {
         if (typeof showAlert === "function") showAlert(err.message, "error");
@@ -838,7 +796,7 @@ export async function bootstrapApp() {
   });
 
   if (typeof showToast === "function") {
-    showToast("TG Ads جاهز");
+    showToast("Telega.ads جاهز");
   }
 }
 
