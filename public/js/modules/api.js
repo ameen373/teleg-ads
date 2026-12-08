@@ -1,4 +1,3 @@
-
 function getDefaultInitData() {
   try {
     return window?.Telegram?.WebApp?.initData || "";
@@ -17,7 +16,7 @@ function getSavedUserId() {
 
 function saveUserId(userId) {
   try {
-    if (userId) {
+    if (userId !== undefined && userId !== null && String(userId).trim() !== "") {
       localStorage.setItem("telega_ads_uid", String(userId).trim());
     }
   } catch {
@@ -26,11 +25,23 @@ function saveUserId(userId) {
 }
 
 function normalizeUserId(value, fallback = "") {
-  return String(value || fallback || "").trim();
+  const primary = value !== undefined && value !== null ? String(value).trim() : "";
+  if (primary) return primary;
+
+  const sec = fallback !== undefined && fallback !== null ? String(fallback).trim() : "";
+  if (sec) return sec;
+
+  return getSavedUserId();
 }
 
 function buildUserIdHeader(userId) {
-  return userId ? { "x-user-id": String(userId) } : {};
+  const normalized = normalizeUserId(userId);
+  return normalized ? { "x-user-id": normalized } : {};
+}
+
+function buildAdminKeyHeader(adminKey) {
+  const normalized = adminKey !== undefined && adminKey !== null ? String(adminKey).trim() : "";
+  return normalized ? { "x-admin-key": normalized } : {};
 }
 
 function buildQueryString(paramsObj = {}) {
@@ -83,11 +94,13 @@ export async function requestApi(path, options = {}) {
   const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
   const liveInitData = getDefaultInitData();
   const initData = options.initData || liveInitData;
+  const effectiveUserId = normalizeUserId(options.userId || options.headers?.["x-user-id"]);
 
   const mergedOptions = {
     ...options,
     headers: {
       ...(initData ? { "X-Telegram-Init-Data": initData } : {}),
+      ...buildUserIdHeader(effectiveUserId),
       ...(options.headers || {})
     }
   };
@@ -99,8 +112,8 @@ export class ApiService {
   constructor(initData = "", options = {}) {
     this.initData = initData || getDefaultInitData() || "";
     this.baseUrl = String(options.baseUrl || "/api").replace(/\/+$/, "");
-    this.defaultUserId = options.userId ? String(options.userId) : "";
-    this.defaultAdminKey = options.adminKey ? String(options.adminKey) : "";
+    this.defaultUserId = options.userId ? String(options.userId).trim() : getSavedUserId();
+    this.defaultAdminKey = options.adminKey ? String(options.adminKey).trim() : "";
   }
 
   get userId() {
@@ -108,7 +121,7 @@ export class ApiService {
   }
 
   set userId(value) {
-    this.defaultUserId = value ? String(value) : "";
+    this.defaultUserId = value ? String(value).trim() : "";
     if (this.defaultUserId) {
       saveUserId(this.defaultUserId);
     }
@@ -119,7 +132,7 @@ export class ApiService {
   }
 
   set adminKey(value) {
-    this.defaultAdminKey = value ? String(value) : "";
+    this.defaultAdminKey = value ? String(value).trim() : "";
   }
 
   setUserId(userId) {
@@ -138,18 +151,23 @@ export class ApiService {
     return normalizeUserId(explicitUserId, this.defaultUserId);
   }
 
+  resolveAdminKey(explicitAdminKey = "") {
+    return String(explicitAdminKey || this.defaultAdminKey || "").trim();
+  }
+
   async request(endpoint, options = {}) {
     const rawEndpoint = String(endpoint || "");
     const normalizedEndpoint = rawEndpoint.startsWith("/") ? rawEndpoint : `/${rawEndpoint}`;
     const fullUrl = `${this.baseUrl}${normalizedEndpoint}`;
     const effectiveInitData = this.resolveInitData(options.initData);
+    const effectiveUserId = this.resolveUserId(options.userId || options.headers?.["x-user-id"]);
 
     try {
       const mergedOptions = {
         ...options,
         headers: {
           ...(effectiveInitData ? { "X-Telegram-Init-Data": effectiveInitData } : {}),
-          ...buildUserIdHeader(this.defaultUserId),
+          ...buildUserIdHeader(effectiveUserId),
           ...(options.headers || {})
         }
       };
@@ -185,11 +203,13 @@ export class ApiService {
 
     const payload = isTgObject
       ? {
+          ...(resolvedUserId ? { userId: resolvedUserId, telegramId: resolvedUserId } : {}),
           name:
             [userIdOrTelegramUser.first_name, userIdOrTelegramUser.last_name]
               .filter(Boolean)
               .join(" ")
               .trim() || userIdOrTelegramUser.username,
+          username: userIdOrTelegramUser.username,
           referredBy: typeof extra === "string" ? extra : extra?.referredBy,
           lang: typeof extra === "object" ? extra?.lang : undefined
         }
@@ -233,9 +253,12 @@ export class ApiService {
     });
   }
 
-  markNotificationsRead() {
+  markNotificationsRead(userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/notifications/read", {
-      method: "POST"
+      method: "POST",
+      headers: buildUserIdHeader(resolvedUserId),
+      body: JSON.stringify(resolvedUserId ? { userId: resolvedUserId } : {})
     });
   }
 
@@ -247,10 +270,15 @@ export class ApiService {
     });
   }
 
-  sendSupportTicket(message) {
+  sendSupportTicket(message, userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
     return this.request("/support", {
       method: "POST",
-      body: JSON.stringify({ message })
+      headers: buildUserIdHeader(resolvedUserId),
+      body: JSON.stringify({
+        message,
+        ...(resolvedUserId ? { userId: resolvedUserId } : {})
+      })
     });
   }
 
@@ -261,13 +289,26 @@ export class ApiService {
     return this.request(`/channels${qs}`);
   }
 
-  addChannel(usernameOrPayload) {
+  addChannel(usernameOrPayload, ownerId = "") {
+    const resolvedOwnerId = this.resolveUserId(
+      ownerId || (typeof usernameOrPayload === "object" ? usernameOrPayload?.ownerId || usernameOrPayload?.ownerTelegramId : "")
+    );
     const body =
       usernameOrPayload && typeof usernameOrPayload === "object"
-        ? usernameOrPayload
-        : { username: usernameOrPayload };
+        ? {
+            ...usernameOrPayload,
+            ...(resolvedOwnerId && !usernameOrPayload.ownerId && !usernameOrPayload.ownerTelegramId
+              ? { ownerId: resolvedOwnerId }
+              : {})
+          }
+        : {
+            username: usernameOrPayload,
+            ...(resolvedOwnerId ? { ownerId: resolvedOwnerId } : {})
+          };
+
     return this.request("/channels", {
       method: "POST",
+      headers: buildUserIdHeader(resolvedOwnerId),
       body: JSON.stringify(body)
     });
   }
@@ -301,7 +342,7 @@ export class ApiService {
   }
 
   configureChannel(payload = {}) {
-    const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.userId);
+    const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.userId || payload?.ownerTelegramId);
     return this.request("/channels/configure", {
       method: "POST",
       headers: buildUserIdHeader(resolvedUserId),
@@ -321,8 +362,10 @@ export class ApiService {
   }
 
   updateChannel(channelId, payload = {}) {
+    const resolvedUserId = this.resolveUserId(payload?.ownerId || payload?.userId || payload?.ownerTelegramId);
     return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}`, {
       method: "PATCH",
+      headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify(payload)
     });
   }
@@ -334,11 +377,16 @@ export class ApiService {
 
   // ==================== Campaigns & Media ====================
 
-  uploadMedia(file) {
+  uploadMedia(file, userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
     const fd = new FormData();
     fd.append("media", file);
+    if (resolvedUserId) {
+      fd.append("userId", resolvedUserId);
+    }
     return this.request("/media/upload", {
       method: "POST",
+      headers: buildUserIdHeader(resolvedUserId),
       body: fd
     });
   }
@@ -349,8 +397,10 @@ export class ApiService {
   }
 
   createCampaign(payload = {}) {
+    const uid = this.resolveUserId(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId);
     return this.request("/campaigns", {
       method: "POST",
+      headers: buildUserIdHeader(uid),
       body: JSON.stringify(payload)
     });
   }
@@ -387,14 +437,17 @@ export class ApiService {
     const resolvedId = this.resolveUserId(advertiserId);
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/resume`, {
       method: "POST",
+      headers: buildUserIdHeader(resolvedId),
       body: JSON.stringify({ advertiserId: resolvedId || advertiserId, addBudget })
     });
   }
 
-  settleCampaign(campaignId, spentUsd) {
+  settleCampaign(campaignId, spentUsd, userId = "") {
+    const resolvedId = this.resolveUserId(userId);
     const body = spentUsd !== undefined ? { spentUsd } : {};
     return this.request(`/campaigns/${encodeURIComponent(String(campaignId ?? ""))}/settle`, {
       method: "POST",
+      headers: buildUserIdHeader(resolvedId),
       body: JSON.stringify(body)
     });
   }
@@ -402,12 +455,14 @@ export class ApiService {
   getPublishLogs(userId = "") {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({ userId: resolvedUserId });
-    return this.request(`/logs/publications${qs}`);
+    return this.request(`/logs/publications${qs}`, {
+      headers: buildUserIdHeader(resolvedUserId)
+    });
   }
 
   // ==================== Wallet & Referrals ====================
 
-  fetchWalletOverview(userId, referredBy = "", options = { forceSync: false }) {
+  fetchWalletOverview(userId = "", referredBy = "", options = { forceSync: false }) {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({
       userId: resolvedUserId,
@@ -491,7 +546,7 @@ export class ApiService {
     });
   }
 
-  fetchReferrals(userId) {
+  fetchReferrals(userId = "") {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({ userId: resolvedUserId });
 
@@ -502,139 +557,205 @@ export class ApiService {
 
   // ==================== TG Ads Admin ====================
 
-  getAdminStats() {
-    return this.request("/admin/stats");
+  getAdminStats(adminKey = "") {
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+    return this.request("/admin/stats", {
+      headers: buildAdminKeyHeader(resolvedAdminKey)
+    });
   }
 
-  sendAdminBroadcast(message) {
+  sendAdminBroadcast(message, adminKey = "") {
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     return this.request("/admin/broadcast", {
       method: "POST",
+      headers: buildAdminKeyHeader(resolvedAdminKey),
       body: JSON.stringify({ message })
     });
   }
 
-  getAdminSupportTickets() {
-    return this.request("/admin/support");
+  getAdminSupportTickets(adminKey = "") {
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+    return this.request("/admin/support", {
+      headers: buildAdminKeyHeader(resolvedAdminKey)
+    });
   }
 
-  replySupportTicket(ticketId, reply) {
+  replySupportTicket(ticketId, reply, adminKey = "") {
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     const safeId = encodeURIComponent(String(ticketId ?? ""));
     return this.request(`/admin/support/${safeId}/reply`, {
       method: "POST",
+      headers: buildAdminKeyHeader(resolvedAdminKey),
       body: JSON.stringify({ reply })
     });
   }
 
   fetchAdminOverview(adminKey) {
-    const resolvedAdminKey = String(adminKey || this.defaultAdminKey || "").trim();
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     return this.request("/admin/overview", {
-      headers: resolvedAdminKey ? { "x-admin-key": resolvedAdminKey } : {}
+      headers: buildAdminKeyHeader(resolvedAdminKey)
     });
   }
 
   reviewDeposit(adminKey, depositId, decision, adminNote = "") {
-    const resolvedAdminKey = String(adminKey || this.defaultAdminKey || "").trim();
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     const safeId = encodeURIComponent(String(depositId ?? ""));
     return this.request(`/admin/deposits/${safeId}/review`, {
       method: "POST",
-      headers: resolvedAdminKey ? { "x-admin-key": resolvedAdminKey } : {},
+      headers: buildAdminKeyHeader(resolvedAdminKey),
       body: JSON.stringify({ decision, adminNote })
     });
   }
 
   updateWithdrawalStep(adminKey, withdrawalId, payload = {}) {
-    const resolvedAdminKey = String(adminKey || this.defaultAdminKey || "").trim();
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     const safeId = encodeURIComponent(String(withdrawalId ?? ""));
     return this.request(`/admin/withdrawals/${safeId}/step`, {
       method: "POST",
-      headers: resolvedAdminKey ? { "x-admin-key": resolvedAdminKey } : {},
+      headers: buildAdminKeyHeader(resolvedAdminKey),
       body: JSON.stringify(payload)
     });
   }
 
-  getPendingAdminChannels(adminId = "") {
+  getPendingAdminChannels(adminId = "", adminKey = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     const qs = buildQueryString({ adminId: resolvedAdminId });
-    return this.request(`/admin/channels/pending${qs}`);
+    return this.request(`/admin/channels/pending${qs}`, {
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...buildAdminKeyHeader(resolvedAdminKey)
+      }
+    });
   }
 
-  decideChannel(channelId, adminId = "", decision = "") {
+  decideChannel(channelId, adminId = "", decision = "", adminKey = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     return this.request(`/admin/channels/${encodeURIComponent(String(channelId ?? ""))}/decision`, {
       method: "POST",
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...buildAdminKeyHeader(resolvedAdminKey)
+      },
       body: JSON.stringify({ adminId: resolvedAdminId || adminId, decision })
     });
   }
 
-  getAdminHealth(adminId = "") {
+  getAdminHealth(adminId = "", adminKey = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     const qs = buildQueryString({ adminId: resolvedAdminId });
-    return this.request(`/admin/health${qs}`);
+    return this.request(`/admin/health${qs}`, {
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...buildAdminKeyHeader(resolvedAdminKey)
+      }
+    });
   }
 
-  createBackup(adminId = "") {
+  createBackup(adminId = "", adminKey = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
     return this.request("/admin/backup", {
       method: "POST",
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...buildAdminKeyHeader(resolvedAdminKey)
+      },
       body: JSON.stringify({ adminId: resolvedAdminId || adminId })
     });
   }
 }
 
-function getSharedApiClient(userId = "") {
+function getSharedApiClient(userId = "", adminKey = "") {
   return new ApiService(getDefaultInitData(), {
-    userId: userId || getSavedUserId()
+    userId: normalizeUserId(userId),
+    adminKey
   });
 }
 
 export const api = {
   getMeta: () => getSharedApiClient().getMeta(),
+  syncUser: (payload = {}) => getSharedApiClient().syncUser(payload),
   initUser: (telegramUser, startParam) => getSharedApiClient().initUser(telegramUser, startParam),
   fetchLiveStats: (userId = "", options = { forceSync: false }) =>
     getSharedApiClient(userId).fetchLiveStats(userId, options),
-  getMyChannels: (ownerId, options = { forceSync: false }) =>
+  getChannels: (options = { forceSync: false }) => getSharedApiClient().getChannels(options),
+  addChannel: (usernameOrPayload, ownerId = "") =>
+    getSharedApiClient(ownerId).addChannel(usernameOrPayload, ownerId),
+  getMyChannels: (ownerId = "", options = { forceSync: false }) =>
     getSharedApiClient(ownerId).getMyChannels(ownerId, options),
-  checkChannelDiscovery: (userId, channelHint) =>
+  checkChannelDiscovery: (userId = "", channelHint = "") =>
     getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint),
-  getDetectedChannels: (userId) => getSharedApiClient(userId).getDetectedChannels(userId),
-  configureChannel: (payload) => getSharedApiClient(payload?.ownerId).configureChannel(payload),
-  advanceChannelStep: (payload) => getSharedApiClient(payload?.ownerId).advanceChannelStep(payload),
-  confirmChannelRegistration: (payload) =>
-    getSharedApiClient(payload?.ownerId).confirmChannelRegistration(payload),
+  getDetectedChannels: (userId = "") => getSharedApiClient(userId).getDetectedChannels(userId),
+  configureChannel: (payload = {}) =>
+    getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).configureChannel(payload),
+  advanceChannelStep: (payload = {}) =>
+    getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).advanceChannelStep(payload),
+  confirmChannelRegistration: (payload = {}) =>
+    getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).confirmChannelRegistration(payload),
+  updateChannel: (channelId, payload = {}) =>
+    getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).updateChannel(channelId, payload),
   getVerifiedChannels: (params = {}) => getSharedApiClient().getVerifiedChannels(params),
   toggleFavoriteChannel: (userId, channelId) =>
     getSharedApiClient(userId).toggleFavoriteChannel(userId, channelId),
-  uploadMedia: (file) => getSharedApiClient().uploadMedia(file),
-  createCampaign: (payload) =>
-    getSharedApiClient(payload?.userId || payload?.advertiserId).createCampaign(payload),
-  updateCampaign: (campaignId, payload) =>
+  uploadMedia: (file, userId = "") => getSharedApiClient(userId).uploadMedia(file, userId),
+  getCampaigns: (options = { forceSync: false }) => getSharedApiClient().getCampaigns(options),
+  createCampaign: (payload = {}) =>
+    getSharedApiClient(payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId).createCampaign(payload),
+  updateCampaign: (campaignId, payload = {}) =>
     getSharedApiClient(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId).updateCampaign(campaignId, payload),
   deleteCampaign: (campaignId, advertiserId = "") =>
     getSharedApiClient(advertiserId).deleteCampaign(campaignId, advertiserId),
-  getMyCampaigns: (advertiserId, options = { forceSync: false }) =>
+  getMyCampaigns: (advertiserId = "", options = { forceSync: false }) =>
     getSharedApiClient(advertiserId).getMyCampaigns(advertiserId, options),
-  resumeCampaign: (campaignId, advertiserId, addBudget = 0) =>
+  resumeCampaign: (campaignId, advertiserId = "", addBudget = 0) =>
     getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget),
-  settleCampaign: (campaignId, spentUsd) =>
-    getSharedApiClient().settleCampaign(campaignId, spentUsd),
+  settleCampaign: (campaignId, spentUsd, userId = "") =>
+    getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
+  fetchWalletOverview: (userId = "", referredBy = "", options = { forceSync: false }) =>
+    getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, options),
   getBudgetRewards: (userId = "", options = { forceSync: false }) =>
     getSharedApiClient(userId).getBudgetRewards(userId, options),
   claimBudgetReward: (campaignId, userId = "") =>
     getSharedApiClient(userId).claimBudgetReward(campaignId, userId),
+  updateTrc20Address: (userId = "", trc20WalletAddress = "") =>
+    getSharedApiClient(userId).updateTrc20Address(userId, trc20WalletAddress),
+  createDepositRequest: (userId = "", amountUsd, txid = "") =>
+    getSharedApiClient(userId).createDepositRequest(userId, amountUsd, txid),
+  createWithdrawalRequest: (userId = "", amountUsd, trc20WalletAddress = "") =>
+    getSharedApiClient(userId).createWithdrawalRequest(userId, amountUsd, trc20WalletAddress),
+  fetchReferrals: (userId = "") => getSharedApiClient(userId).fetchReferrals(userId),
   getNotifications: (userId = "") => getSharedApiClient(userId).getNotifications(userId),
+  markNotificationsRead: (userId = "") => getSharedApiClient(userId).markNotificationsRead(userId),
   getSupportTickets: (userId = "") => getSharedApiClient(userId).getSupportTickets(userId),
-  getAdminSupportTickets: () => getSharedApiClient().getAdminSupportTickets(),
-  replySupportTicket: (ticketId, reply) =>
-    getSharedApiClient().replySupportTicket(ticketId, reply),
+  sendSupportTicket: (message, userId = "") =>
+    getSharedApiClient(userId).sendSupportTicket(message, userId),
+  getAdminStats: (adminKey = "") => getSharedApiClient("", adminKey).getAdminStats(adminKey),
+  sendAdminBroadcast: (message, adminKey = "") =>
+    getSharedApiClient("", adminKey).sendAdminBroadcast(message, adminKey),
+  getAdminSupportTickets: (adminKey = "") =>
+    getSharedApiClient("", adminKey).getAdminSupportTickets(adminKey),
+  replySupportTicket: (ticketId, reply, adminKey = "") =>
+    getSharedApiClient("", adminKey).replySupportTicket(ticketId, reply, adminKey),
+  fetchAdminOverview: (adminKey = "") =>
+    getSharedApiClient("", adminKey).fetchAdminOverview(adminKey),
+  reviewDeposit: (adminKey, depositId, decision, adminNote = "") =>
+    getSharedApiClient("", adminKey).reviewDeposit(adminKey, depositId, decision, adminNote),
+  updateWithdrawalStep: (adminKey, withdrawalId, payload = {}) =>
+    getSharedApiClient("", adminKey).updateWithdrawalStep(adminKey, withdrawalId, payload),
   getDepositHistory: (userId = "") => getSharedApiClient(userId).getDepositHistory(userId),
   getWithdrawalHistory: (userId = "") => getSharedApiClient(userId).getWithdrawalHistory(userId),
-  getPendingAdminChannels: (adminId = "") =>
-    getSharedApiClient(adminId).getPendingAdminChannels(adminId),
-  decideChannel: (channelId, adminId = "", decision = "") =>
-    getSharedApiClient(adminId).decideChannel(channelId, adminId, decision),
-  getAdminHealth: (adminId = "") => getSharedApiClient(adminId).getAdminHealth(adminId),
-  createBackup: (adminId = "") => getSharedApiClient(adminId).createBackup(adminId)
+  getPendingAdminChannels: (adminId = "", adminKey = "") =>
+    getSharedApiClient(adminId, adminKey).getPendingAdminChannels(adminId, adminKey),
+  decideChannel: (channelId, adminId = "", decision = "", adminKey = "") =>
+    getSharedApiClient(adminId, adminKey).decideChannel(channelId, adminId, decision, adminKey),
+  getAdminHealth: (adminId = "", adminKey = "") =>
+    getSharedApiClient(adminId, adminKey).getAdminHealth(adminId, adminKey),
+  createBackup: (adminId = "", adminKey = "") =>
+    getSharedApiClient(adminId, adminKey).createBackup(adminId, adminKey)
 };
 
 // ==================== Named Helper Exports ====================
@@ -658,20 +779,77 @@ export function fetchLiveStats(userId = "", options = { forceSync: false }) {
   return getSharedApiClient(userId).fetchLiveStats(userId, options);
 }
 
+export function getChannels(options = { forceSync: false }) {
+  return getSharedApiClient().getChannels(options);
+}
+
+export function addChannel(usernameOrPayload, ownerId = "") {
+  return getSharedApiClient(ownerId).addChannel(usernameOrPayload, ownerId);
+}
+
+export function updateChannel(channelId, payload = {}) {
+  const ownerId = payload?.ownerTelegramId || payload?.ownerId || payload?.userId;
+  return getSharedApiClient(ownerId).updateChannel(channelId, payload);
+}
+
+export function uploadMedia(file, userId = "") {
+  return getSharedApiClient(userId).uploadMedia(file, userId);
+}
+
+export function getCampaigns(options = { forceSync: false }) {
+  return getSharedApiClient().getCampaigns(options);
+}
+
+export function resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
+  return getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget);
+}
+
+export function settleCampaign(campaignId, spentUsd, userId = "") {
+  return getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId);
+}
+
+export function getPublishLogs(userId = "") {
+  return getSharedApiClient(userId).getPublishLogs(userId);
+}
+
 export function fetchNotifications(telegramId) {
   return getSharedApiClient(telegramId).getNotifications(telegramId);
+}
+
+export function markNotificationsRead(userId = "") {
+  return getSharedApiClient(userId).markNotificationsRead(userId);
 }
 
 export function getSupportTickets(userId = "") {
   return getSharedApiClient(userId).getSupportTickets(userId);
 }
 
-export function getAdminSupportTickets() {
-  return getSharedApiClient().getAdminSupportTickets();
+export function sendSupportTicket(message, userId = "") {
+  return getSharedApiClient(userId).sendSupportTicket(message, userId);
 }
 
-export function replySupportTicket(ticketId, reply) {
-  return getSharedApiClient().replySupportTicket(ticketId, reply);
+export function getAdminSupportTickets(adminKey = "") {
+  return getSharedApiClient("", adminKey).getAdminSupportTickets(adminKey);
+}
+
+export function replySupportTicket(ticketId, reply, adminKey = "") {
+  return getSharedApiClient("", adminKey).replySupportTicket(ticketId, reply, adminKey);
+}
+
+export function getAdminStats(adminKey = "") {
+  return getSharedApiClient("", adminKey).getAdminStats(adminKey);
+}
+
+export function sendAdminBroadcast(message, adminKey = "") {
+  return getSharedApiClient("", adminKey).sendAdminBroadcast(message, adminKey);
+}
+
+export function getAdminHealth(adminId = "", adminKey = "") {
+  return getSharedApiClient(adminId, adminKey).getAdminHealth(adminId, adminKey);
+}
+
+export function createBackup(adminId = "", adminKey = "") {
+  return getSharedApiClient(adminId, adminKey).createBackup(adminId, adminKey);
 }
 
 export function fetchMyChannels(ownerTelegramId, options = { forceSync: false }) {
