@@ -28,16 +28,22 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-function safeTranslate(key, fallback = "") {
+function safeTranslate(key, fallback = "", params = null) {
   try {
     if (typeof t === "function") {
-      const result = t(key);
+      const result = params ? t(key, params) : t(key);
       if (typeof result === "string" && result.trim() !== "" && result !== key) {
         return result;
       }
     }
   } catch {
     // تجاهل أخطاء الترجمة واستخدام القيمة الاحتياطية
+  }
+  if (typeof fallback === "string" && params && typeof params === "object") {
+    return Object.entries(params).reduce(
+      (acc, [k, v]) => acc.replace(new RegExp(`\\{${k}\\}`, "g"), String(v ?? "")),
+      fallback
+    );
   }
   return fallback;
 }
@@ -53,34 +59,45 @@ function getErrorMessage(err) {
 
 function getStatusBadge(status) {
   const map = {
-    approved: { label: safeTranslate("statusApproved", "معتمد"), cls: "status-approved" },
+    approved: {
+      label: safeTranslate("statusApproved", "Approved"),
+      cls: "status-approved"
+    },
     pending_admin: {
-      label: safeTranslate("statusPendingAdmin", "بانتظار المراجعة"),
+      label: safeTranslate("statusPendingAdmin", "Pending Review"),
       cls: "status-pending_admin"
     },
     pending_review: {
-      label: safeTranslate("statusPendingAdmin", "بانتظار المراجعة"),
+      label: safeTranslate("statusPendingAdmin", "Pending Review"),
       cls: "status-pending_admin"
     },
     awaiting_setup: {
-      label: safeTranslate("statusAwaitingSetup", "بانتظار الإعداد"),
+      label: safeTranslate("statusAwaitingSetup", "Awaiting Setup"),
       cls: "status-awaiting_setup"
     },
     discovered: {
-      label: safeTranslate("statusAwaitingSetup", "بانتظار الإعداد"),
+      label: safeTranslate("statusAwaitingSetup", "Awaiting Setup"),
       cls: "status-awaiting_setup"
     },
     permission_lost: {
-      label: safeTranslate("statusPermissionLost", "فقدان صلاحية البوت"),
+      label: safeTranslate("statusPermissionLost", "Bot Permission Lost"),
       cls: "status-permission_lost"
     },
-    rejected: { label: safeTranslate("statusRejected", "مرفوض"), cls: "status-rejected" }
+    rejected: {
+      label: safeTranslate("statusRejected", "Rejected"),
+      cls: "status-rejected"
+    }
   };
-  return map[status] || { label: safeTranslate("statusActive", "نشط"), cls: "status-pending_admin" };
+  return (
+    map[status] || {
+      label: safeTranslate("statusActive", "Active"),
+      cls: "status-pending_admin"
+    }
+  );
 }
 
 function getCategoryLabel(categoryId) {
-  if (!categoryId) return safeTranslate("notSpecified", "غير محدد");
+  if (!categoryId) return safeTranslate("notSpecified", "Not specified");
   const lang = typeof getLang === "function" ? getLang() : "ar";
   const found = (window.__TELEGA_META__?.categories || []).find(
     (c) =>
@@ -159,7 +176,7 @@ function getChannelAvatarInitial(ch) {
 }
 
 function renderChannelAvatarHtml(ch, titleText) {
-  const safeTitle = escapeHtml(titleText || safeTranslate("channelLabel", "قناة"));
+  const safeTitle = escapeHtml(titleText || safeTranslate("channelLabel", "Channel"));
   const initial = escapeHtml(getChannelAvatarInitial(ch));
   const photoUrl = getValidChannelPhotoUrl(ch);
 
@@ -188,7 +205,7 @@ function renderChannelAvatarHtml(ch, titleText) {
 
 function buildPublishHereButtonHtml(ch, safeId, buttonClass) {
   if (!(ch?.status === "approved" && isBotAdminInChannel(ch))) return "";
-  const publishHereText = escapeHtml(safeTranslate("btnPublishHere", "نشر هنا"));
+  const publishHereText = escapeHtml(safeTranslate("btnPublishHere", "Publish Here"));
   return `<button type="button" class="${buttonClass}" data-channel-id="${safeId}">${publishHereText}</button>`;
 }
 
@@ -272,7 +289,9 @@ export function selectChannelForCampaign(channelId) {
 export function populateChannelSelects(languages = [], categories = []) {
   const langSelect = document.getElementById("channel-language");
   if (langSelect) {
-    const placeholderLabel = escapeHtml(safeTranslate("selectLanguagePlaceholder", "اختر اللغة"));
+    const placeholderLabel = escapeHtml(
+      safeTranslate("selectLanguagePlaceholder", "Select language")
+    );
     const optionsHtml = languages
       .map((lang) => {
         const val = typeof lang === "string" ? lang : lang?.code || lang?.name || "";
@@ -286,7 +305,9 @@ export function populateChannelSelects(languages = [], categories = []) {
 
   const catSelect = document.getElementById("channel-category");
   if (catSelect) {
-    const placeholderLabel = escapeHtml(safeTranslate("selectCategoryPlaceholder", "اختر التصنيف"));
+    const placeholderLabel = escapeHtml(
+      safeTranslate("selectCategoryPlaceholder", "Select category")
+    );
     const optionsHtml = categories
       .map((cat) => {
         const val = typeof cat === "string" ? cat : cat?.id || cat?.name || "";
@@ -311,7 +332,7 @@ function resetChannelSetupInputsWithoutDefaults() {
     if (!hasEmptyOption) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = safeTranslate("selectLanguagePlaceholder", "اختر اللغة");
+      opt.textContent = safeTranslate("selectLanguagePlaceholder", "Select language");
       opt.disabled = true;
       langSelect.insertBefore(opt, langSelect.firstChild);
     }
@@ -325,7 +346,7 @@ function resetChannelSetupInputsWithoutDefaults() {
     if (!hasEmptyOption) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = safeTranslate("selectCategoryPlaceholder", "اختر التصنيف");
+      opt.textContent = safeTranslate("selectCategoryPlaceholder", "Select category");
       opt.disabled = true;
       catSelect.insertBefore(opt, catSelect.firstChild);
     }
@@ -427,10 +448,25 @@ function renderMyChannelsListElement(container, channels) {
 
   if (!uniqueRegisteredChannels.length) {
     container.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(
-      safeTranslate("empty_channels", "لا توجد قنوات مسجلة بعد في TG Ads.")
+      safeTranslate("empty_channels", "No channels registered in TG Ads yet.")
     )}</p></div>`;
     return;
   }
+
+  const notSpecifiedText = escapeHtml(safeTranslate("notSpecified", "Not specified"));
+  const cpmNotSetText = escapeHtml(safeTranslate("cpmNotSet", "Not set"));
+  const subscribersLabel = escapeHtml(safeTranslate("channelSubscribersLabel", "Subscribers"));
+  const cpmPer1kLabel = escapeHtml(safeTranslate("channelCpmPer1kLabel", "Price per 1,000 views"));
+  const languageLabel = escapeHtml(safeTranslate("languageLabel", "Language"));
+  const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
+  const deliveredViewsLabel = escapeHtml(safeTranslate("channelDeliveredViewsLabel", "Views delivered"));
+  const earningsLabel = escapeHtml(safeTranslate("channelEarningsLabel", "Earnings"));
+  const botAdminPermLabel = escapeHtml(safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission"));
+  const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
+  const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
+  const priceRangeLabel = escapeHtml(safeTranslate("channelPriceRangeLabel", "Price ($1 - $3)"));
+  const selectPricePlaceholder = escapeHtml(safeTranslate("selectPricePlaceholder", "Select price"));
+  const saveBtnText = escapeHtml(safeTranslate("saveBtn", "Save"));
 
   container.innerHTML = uniqueRegisteredChannels
     .map((ch) => {
@@ -448,14 +484,9 @@ function renderMyChannelsListElement(container, channels) {
         Number.isFinite(Number(ch?.cpmPrice));
       const cpmPrice = hasCpm ? Number(ch.cpmPrice) : null;
       const cpmBadgeText =
-        cpmPrice !== null
-          ? `$${escapeHtml(String(cpmPrice))} / 1K`
-          : escapeHtml(safeTranslate("cpmNotSet", "غير محدد"));
-      const cpmText =
-        cpmPrice !== null
-          ? `$${escapeHtml(String(cpmPrice))}`
-          : escapeHtml(safeTranslate("notSpecified", "غير محدد"));
-      const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "غير محدد"));
+        cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))} / 1K` : cpmNotSetText;
+      const cpmText = cpmPrice !== null ? `$${escapeHtml(String(cpmPrice))}` : notSpecifiedText;
+      const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "Not specified"));
       const category = escapeHtml(getCategoryLabel(ch?.category));
       const views = getChannelViewsDelivered(ch);
       const earned = getChannelEarnedUsd(ch).toFixed(2);
@@ -489,17 +520,17 @@ function renderMyChannelsListElement(container, channels) {
             </div>
           </div>
 
-          <p class="hint-text">المشتركون: ${subscribers} | السعر لكل 1000 مشاهدة: ${cpmText}</p>
-          <p class="hint-text">اللغة: ${lang} | التصنيف: ${category}</p>
-          <p class="hint-text">المشاهدات المحققة: ${views} | الأرباح: $${earned}</p>
+          <p class="hint-text">${subscribersLabel}: ${subscribers} | ${cpmPer1kLabel}: ${cpmText}</p>
+          <p class="hint-text">${languageLabel}: ${lang} | ${categoryLabel}: ${category}</p>
+          <p class="hint-text">${deliveredViewsLabel}: ${views} | ${earningsLabel}: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
-            <div>صلاحية بوت TG Ads كمشرف: <strong>${botAdminOk ? "نعم ✓" : "لا ✕"}</strong></div>
+            <div>${botAdminPermLabel}: <strong>${botAdminOk ? yesLabel : noLabel}</strong></div>
             <div class="inline-two" style="margin-top:10px;">
               <label class="field">
-                <span>السعر ($1 - $3)</span>
+                <span>${priceRangeLabel}</span>
                 <select class="ch-edit-price" data-id="${safeId}">
-                  <option value="" ${selectedEditPrice === null ? "selected" : ""} disabled>اختر السعر</option>
+                  <option value="" ${selectedEditPrice === null ? "selected" : ""} disabled>${selectPricePlaceholder}</option>
                   ${[1, 1.5, 2, 2.5, 3]
                     .map(
                       (p) =>
@@ -509,7 +540,7 @@ function renderMyChannelsListElement(container, channels) {
                 </select>
               </label>
               <button type="button" class="btn btn-primary btn-sm btn-save-channel-price" data-id="${safeId}" style="align-self:end;">
-                حفظ
+                ${saveBtnText}
               </button>
             </div>
           </div>
@@ -644,27 +675,54 @@ export function initChannelsModule(apiServiceOrCtx) {
   function formatDetectionFailureMessage(statusOrError) {
     if (typeof statusOrError === "number") {
       if (statusOrError === 401) {
-        return "انتهت صلاحية جلسة تيليجرام (401). يرجى إعادة فتح التطبيق المصغر من تيليجرام والمحاولة مرة أخرى.";
+        return safeTranslate(
+          "detectSessionExpired401",
+          "Telegram session expired (401). Please reopen the Mini App from Telegram and try again."
+        );
       }
       if (statusOrError === 403) {
-        return "تعذر التحقق من صلاحية الوصول للقنوات المرصودة (403). تأكد من تسجيل الدخول بحسابك الصحيح.";
+        return safeTranslate(
+          "detectForbidden403",
+          "Unable to verify access to detected channels (403). Make sure you are signed in with the right account."
+        );
       }
       if (statusOrError >= 500) {
-        return `حدث خطأ في الخادم (${statusOrError}) أثناء التحقق من القنوات المرصودة. يرجى المحاولة بعد قليل.`;
+        return safeTranslate(
+          "detectServerError5xx",
+          `Server error (${statusOrError}) while checking detected channels. Please try again shortly.`,
+          { status: statusOrError }
+        );
       }
-      return `تعذر جلب القنوات المرصودة من الخادم (رمز الحالة ${statusOrError}).`;
+      return safeTranslate(
+        "detectHttpStatusError",
+        `Unable to fetch detected channels from server (status ${statusOrError}).`,
+        { status: statusOrError }
+      );
     }
     const rawMsg = getErrorMessage(statusOrError);
     if (/401|unauthorized|expired/i.test(rawMsg)) {
-      return "انتهت صلاحية جلسة تيليجرام. يرجى إعادة فتح التطبيق المصغر من تيليجرام والمحاولة مرة أخرى.";
+      return safeTranslate(
+        "detectSessionExpired",
+        "Telegram session expired. Please reopen the Mini App from Telegram and try again."
+      );
     }
     if (/403|forbidden/i.test(rawMsg)) {
-      return "تم رفض الوصول إلى قائمة القنوات المرصودة (403).";
+      return safeTranslate(
+        "detectAccessDenied403",
+        "Access to detected channels list was denied (403)."
+      );
     }
     if (/network|failed to fetch|fetch/i.test(rawMsg)) {
-      return "تعذر الاتصال بالخادم للتحقق من القنوات المرصودة. تحقق من اتصالك بالإنترنت ثم أعد المحاولة.";
+      return safeTranslate(
+        "detectNetworkError",
+        "Unable to connect to the server to check detected channels. Check your internet connection and try again."
+      );
     }
-    return `تعذر التحقق من القنوات المرصودة: ${rawMsg}`;
+    return safeTranslate(
+      "detectCheckFailedWithReason",
+      `Unable to check detected channels: ${rawMsg}`,
+      { reason: rawMsg }
+    );
   }
 
   function reportDetectionError(errOrStatus, { notifyToast = true, silentRepeat = false } = {}) {
@@ -689,21 +747,31 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (input) {
       input.value = "";
     }
+    const noDetectedSelectOptionText = safeTranslate(
+      "noDetectedChannelSelectOption",
+      "No new channel detected in TG Ads yet — add TG Ads bot as admin then tap Check"
+    );
     const selectElement = document.getElementById("channel-select-detected");
     if (selectElement) {
       selectElement.innerHTML = "";
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "لم يتم رصد قناة جديدة في TG Ads بعد — أضف بوت TG Ads كمسؤول ثم اضغط تحقق";
+      opt.textContent = noDetectedSelectOptionText;
       selectElement.appendChild(opt);
       selectElement.value = "";
     }
     if (detectedChannelCardEl) {
-      detectedChannelCardEl.innerHTML = `<p class="hint-text">لم يتم تحديد قناة جديدة في TG Ads بعد — يمكنك اختيار قناة مرصودة أو إدخال معرف القناة أدناه.</p>`;
+      const noDetectedCardText = safeTranslate(
+        "noDetectedChannelCardHint",
+        "No new channel selected in TG Ads yet — choose a detected channel or enter a channel identifier below."
+      );
+      detectedChannelCardEl.innerHTML = `<p class="hint-text">${escapeHtml(noDetectedCardText)}</p>`;
     }
     if (botDetectionStatusEl) {
-      botDetectionStatusEl.textContent =
-        "بانتظار إضافتك لبوت TG Ads كمسؤول بصلاحية النشر في القناة العامة. بمجرد الرصد ستنتقل إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.";
+      botDetectionStatusEl.textContent = safeTranslate(
+        "waitingBotAdminStatus",
+        "Waiting for you to add TG Ads bot as an admin with posting permission in the public channel. Once detected, you will move to Step 2 then Step 3 to save it to registered channels."
+      );
     }
   }
 
@@ -779,7 +847,10 @@ export function initChannelsModule(apiServiceOrCtx) {
     activeBotUsername = cleanBot;
     if (addBotLinkEl) {
       addBotLinkEl.href = `https://t.me/${cleanBot}?startchannel=true&admin=post_messages+edit_messages+delete_messages`;
-      addBotLinkEl.textContent = "إضافة بوت TG Ads كمسؤول في القناة";
+      addBotLinkEl.textContent = safeTranslate(
+        "addBotAsAdminLinkText",
+        "Add TG Ads Bot as Channel Admin"
+      );
     }
   }
 
@@ -915,7 +986,11 @@ export function initChannelsModule(apiServiceOrCtx) {
   function renderDetectedChannelPreview(ch) {
     if (!detectedChannelCardEl) return;
     if (!ch || !isUnconfiguredChannel(ch)) {
-      detectedChannelCardEl.innerHTML = `<p class="hint-text">لم يتم تحديد قناة جديدة في TG Ads بعد — يمكنك اختيار قناة مرصودة أو إدخال معرف القناة أدناه.</p>`;
+      const noDetectedCardText = safeTranslate(
+        "noDetectedChannelCardHint",
+        "No new channel selected in TG Ads yet — choose a detected channel or enter a channel identifier below."
+      );
+      detectedChannelCardEl.innerHTML = `<p class="hint-text">${escapeHtml(noDetectedCardText)}</p>`;
       return;
     }
 
@@ -925,6 +1000,18 @@ export function initChannelsModule(apiServiceOrCtx) {
     const username = escapeHtml(getChannelUsernameText(ch));
     const subs = getChannelSubscribersCount(ch);
     const isAdmin = isBotAdminInChannel(ch);
+    const adminBadgeText = escapeHtml(
+      isAdmin
+        ? safeTranslate("botIsAdminBadge", "TG Ads bot is admin ✓")
+        : safeTranslate("awaitingAdminBadge", "Awaiting admin permission")
+    );
+    const subscribersLabel = escapeHtml(safeTranslate("channelSubscribersLabel", "Subscribers"));
+    const readyForStep2Hint = escapeHtml(
+      safeTranslate(
+        "detectedChannelReadyHint",
+        "Ready to proceed to Step 2 (set price, language, and category) then Step 3 to save permanently to registered channels."
+      )
+    );
 
     detectedChannelCardEl.innerHTML = `
       <div class="item-top">
@@ -935,10 +1022,10 @@ export function initChannelsModule(apiServiceOrCtx) {
             ${username ? `<div class="hint-text">${username}</div>` : ""}
           </div>
         </div>
-        <span class="pill" style="flex-shrink:0;">${isAdmin ? "بوت TG Ads مسؤول ✓" : "بانتظار الإشراف"}</span>
+        <span class="pill" style="flex-shrink:0;">${adminBadgeText}</span>
       </div>
-      <p class="hint-text" style="margin-top:6px;">المشتركون: ${subs}</p>
-      <p class="hint-text" style="margin-top:4px;">جاهزة للانتقال إلى الخطوة 2 (تحديد السعر واللغة والتصنيف) ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.</p>
+      <p class="hint-text" style="margin-top:6px;">${subscribersLabel}: ${subs}</p>
+      <p class="hint-text" style="margin-top:4px;">${readyForStep2Hint}</p>
     `;
   }
 
@@ -949,20 +1036,26 @@ export function initChannelsModule(apiServiceOrCtx) {
       selectedDetectedChannel?.title ||
       selectedDetectedChannel?.username ||
       manualInputVal ||
-      "قناة مختارة";
+      safeTranslate("selectedChannelDefault", "Selected channel");
     const rawCpm = document.getElementById("channel-cpm-price")?.value?.trim() || "";
     const language = document.getElementById("channel-language")?.value || "";
     const category = document.getElementById("channel-category")?.value || "";
 
+    const channelLabel = escapeHtml(safeTranslate("channelLabel", "Channel"));
+    const cpmLabel = escapeHtml(safeTranslate("channelCpmPer1kLabel", "Price per 1,000 views"));
+    const notSpecifiedText = escapeHtml(safeTranslate("notSpecified", "Not specified"));
+    const languageLabel = escapeHtml(safeTranslate("languageLabel", "Language"));
+    const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
+
     step3SummaryEl.innerHTML = `
       <div class="item-card">
-        <p><strong>القناة:</strong> ${escapeHtml(chTitle)}</p>
-        <p class="hint-text">السعر لكل 1000 مشاهدة: ${
-          rawCpm !== "" ? `$${escapeHtml(rawCpm)}` : "غير محدد"
+        <p><strong>${channelLabel}:</strong> ${escapeHtml(chTitle)}</p>
+        <p class="hint-text">${cpmLabel}: ${
+          rawCpm !== "" ? `$${escapeHtml(rawCpm)}` : notSpecifiedText
         }</p>
-        <p class="hint-text">اللغة: ${
-          language ? escapeHtml(language) : "غير محدد"
-        } | التصنيف: ${category ? escapeHtml(getCategoryLabel(category)) : "غير محدد"}</p>
+        <p class="hint-text">${languageLabel}: ${
+          language ? escapeHtml(language) : notSpecifiedText
+        } | ${categoryLabel}: ${category ? escapeHtml(getCategoryLabel(category)) : notSpecifiedText}</p>
       </div>
     `;
   }
@@ -979,16 +1072,20 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (!unconfiguredOnly.length) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "لم يتم رصد قناة جديدة في TG Ads بعد — أضف بوت TG Ads كمسؤول ثم اضغط تحقق";
+      opt.textContent = safeTranslate(
+        "noDetectedChannelSelectOption",
+        "No new channel detected in TG Ads yet — add TG Ads bot as admin then tap Check"
+      );
       selectElement.appendChild(opt);
       return;
     }
 
+    const subscribersWord = safeTranslate("subscribersLabel", "subscribers");
     unconfiguredOnly.forEach((ch) => {
       const opt = document.createElement("option");
       const val = getChannelId(ch);
       opt.value = val;
-      opt.textContent = `${getChannelDisplayTitle(ch)} (${getChannelSubscribersCount(ch)} مشترك)`;
+      opt.textContent = `${getChannelDisplayTitle(ch)} (${getChannelSubscribersCount(ch)} ${subscribersWord})`;
       if (selectedDetectedChannel && getChannelId(selectedDetectedChannel) === val) {
         opt.selected = true;
       }
@@ -1071,7 +1168,12 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (candidate && isBotAdminInChannel(candidate)) {
         stopPolling();
         if (botDetectionStatusEl) {
-          botDetectionStatusEl.textContent = `تم رصد القناة "${getChannelDisplayTitle(candidate)}" وصلاحية بوت TG Ads كمشرف — القناة جاهزة للانتقال إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.`;
+          const chTitle = getChannelDisplayTitle(candidate);
+          botDetectionStatusEl.textContent = safeTranslate(
+            "channelDetectedReadyForSetup",
+            `Channel "${chTitle}" and TG Ads bot admin permission detected — ready for Step 2 then Step 3 to save permanently to registered channels.`,
+            { title: chTitle }
+          );
         }
         if (autoAdvance && currentStep === 1) {
           goToStep(2);
@@ -1080,8 +1182,10 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
 
       if (botDetectionStatusEl && currentStep === 1) {
-        botDetectionStatusEl.textContent =
-          "بانتظار إضافتك لبوت TG Ads كمسؤول بصلاحية النشر في القناة العامة. بمجرد الرصد ستنتقل إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.";
+        botDetectionStatusEl.textContent = safeTranslate(
+          "waitingBotAdminStatus",
+          "Waiting for you to add TG Ads bot as an admin with posting permission in the public channel. Once detected, you will move to Step 2 then Step 3 to save it to registered channels."
+        );
       }
       return false;
     } catch (err) {
@@ -1157,23 +1261,23 @@ export function initChannelsModule(apiServiceOrCtx) {
     const ownerId = resolveUserId();
 
     if (rawPriceVal === "") {
-      showToast("يرجى اختيار أو إدخال سعر CPM أولاً");
+      showToast(safeTranslate("enterOrSelectCpmFirst", "Please select or enter a CPM price first"));
       return;
     }
 
     const cpmPrice = Number(rawPriceVal);
     if (Number.isNaN(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
-      showToast("يجب أن يكون السعر بين 1$ و 3$");
+      showToast(safeTranslate("cpmRangeValidation", "Price must be between $1 and $3"));
       return;
     }
 
     if (!language) {
-      showToast("يرجى اختيار لغة القناة أولاً");
+      showToast(safeTranslate("selectLanguageFirst", "Please select the channel language first"));
       return;
     }
 
     if (!category) {
-      showToast("يرجى اختيار تصنيف القناة أولاً");
+      showToast(safeTranslate("selectCategoryFirst", "Please select the channel category first"));
       return;
     }
 
@@ -1206,17 +1310,28 @@ export function initChannelsModule(apiServiceOrCtx) {
         }
         showToast(
           res?.channel?.status === "approved"
-            ? "تمت إضافة القناة في TG Ads وقبولها تلقائياً بنجاح"
-            : "تمت إضافة القناة في TG Ads وحفظ إعداداتها بنجاح"
+            ? safeTranslate(
+                "channelAddedAndAutoApproved",
+                "Channel added to TG Ads and auto-approved successfully"
+              )
+            : safeTranslate(
+                "channelAddedAndConfigured",
+                "Channel added to TG Ads and settings saved successfully"
+              )
         );
       } else if (manualIdentifier && typeof apiService?.addChannel === "function") {
         const added = await apiService.addChannel(manualIdentifier, { ownerId });
         if (added?.channel) {
           registeredChannelDoc = { id: String(added?.id || added?.channel?.id || ""), ...added.channel };
         }
-        showToast("تمت إضافة القناة في TG Ads بنجاح");
+        showToast(safeTranslate("channelAddedSuccess", "Channel added to TG Ads successfully"));
       } else {
-        showToast("يرجى إضافة بوت TG Ads كمسؤول أو إدخال معرف القناة أولاً");
+        showToast(
+          safeTranslate(
+            "addBotOrEnterChannelFirst",
+            "Please add TG Ads bot as admin or enter a channel identifier first"
+          )
+        );
         return;
       }
 
@@ -1280,10 +1395,18 @@ export function initChannelsModule(apiServiceOrCtx) {
       );
       if (detected) {
         showToast(
-          "تم رصد القناة وبوت TG Ads كمشرف — القناة جاهزة للانتقال إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة"
+          safeTranslate(
+            "channelDetectedReadyForSetupToast",
+            "Channel and TG Ads bot admin detected — ready for Step 2 then Step 3 to save permanently to registered channels"
+          )
         );
       } else {
-        showToast("لم يتم رصد قناة جديدة ببوت TG Ads كمسؤول بعد، تأكد من إضافته ثم أعد المحاولة");
+        showToast(
+          safeTranslate(
+            "noNewChannelDetectedYetToast",
+            "No new channel with TG Ads bot as admin detected yet; make sure it is added then try again"
+          )
+        );
       }
     } catch {
       // تم عرض رسالة التنبيه مسبقاً عبر reportDetectionError
@@ -1311,7 +1434,12 @@ export function initChannelsModule(apiServiceOrCtx) {
     const selectEl = document.getElementById("channel-select-detected");
     const manualVal = input?.value?.trim() || "";
     if (!selectEl?.value && !selectedDetectedChannel && !manualVal) {
-      showToast("يرجى اختيار قناة مرصودة أو إدخال معرف القناة أولاً");
+      showToast(
+        safeTranslate(
+          "selectDetectedOrEnterChannelFirst",
+          "Please select a detected channel or enter a channel identifier first"
+        )
+      );
       return;
     }
     goToStep(3);
@@ -1345,14 +1473,14 @@ export function initChannelsModule(apiServiceOrCtx) {
       const selectEl = myChannelsListEl.querySelector(`.ch-edit-price[data-id="${id}"]`);
       const cpmPrice = selectEl ? Number(selectEl.value) : NaN;
       if (!Number.isFinite(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
-        showToast("يرجى اختيار سعر صالح بين 1$ و 3$");
+        showToast(safeTranslate("cpmRangeValidation", "Price must be between $1 and $3"));
         return;
       }
       const uid = resolveUserId();
       try {
         await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
         await loadAndRenderMyChannels(uid);
-        showToast("تم تحديث سعر القناة في TG Ads");
+        showToast(safeTranslate("channelPriceUpdatedToast", "Channel price updated in TG Ads"));
       } catch (err) {
         showToast(getErrorMessage(err));
       }
@@ -1383,8 +1511,14 @@ export function initChannelsModule(apiServiceOrCtx) {
       });
       showToast(
         detected
-          ? "تم رصد القناة وبوت TG Ads كمشرف — القناة جاهزة للانتقال إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة"
-          : "تم تحديث قائمة القنوات الجديدة المرصودة في TG Ads"
+          ? safeTranslate(
+              "channelDetectedReadyForSetupToast",
+              "Channel and TG Ads bot admin detected — ready for Step 2 then Step 3 to save permanently to registered channels"
+            )
+          : safeTranslate(
+              "detectedChannelsRefreshedToast",
+              "Detected new channels list refreshed in TG Ads"
+            )
       );
     } catch {
       // تم عرض رسالة التنبيه مسبقاً عبر reportDetectionError
