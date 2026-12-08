@@ -1,3 +1,4 @@
+
 function getDefaultInitData() {
   try {
     return window?.Telegram?.WebApp?.initData || "";
