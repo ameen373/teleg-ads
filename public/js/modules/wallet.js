@@ -20,10 +20,10 @@ import {
 } from "/js/modules/api.js";
 
 const STEP_ORDER = [
-  { key: "submitted", label: "استلام الطلب" },
-  { key: "under_review", label: "المراجعة الأمنية" },
-  { key: "trc20_broadcast", label: "الإرسال TRC20" },
-  { key: "completed", label: "مكتمل" }
+  { key: "submitted", labelKey: "withdrawStepSubmitted", fallback: "Request Received" },
+  { key: "under_review", labelKey: "withdrawStepUnderReview", fallback: "Security Review" },
+  { key: "trc20_broadcast", labelKey: "withdrawStepTrc20Broadcast", fallback: "TRC20 Broadcast" },
+  { key: "completed", labelKey: "withdrawStepCompleted", fallback: "Completed" }
 ];
 
 const POSITIVE_TX_TYPES = new Set([
@@ -123,16 +123,22 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-function safeTranslate(key, fallback = "") {
+function safeTranslate(key, fallback = "", params = null) {
   try {
     if (typeof t === "function") {
-      const result = t(key);
+      const result = params ? t(key, params) : t(key);
       if (typeof result === "string" && result.trim() !== "" && result !== key) {
         return result;
       }
     }
   } catch {
     // تجاهل خطأ الترجمة واستخدام القيمة الاحتياطية
+  }
+  if (typeof fallback === "string" && params && typeof params === "object") {
+    return Object.entries(params).reduce(
+      (acc, [k, v]) => acc.replace(new RegExp(`\\{${k}\\}`, "g"), String(v ?? "")),
+      fallback
+    );
   }
   return fallback;
 }
@@ -171,12 +177,34 @@ function getTxIcon(type) {
 
 function getTxLabel(type) {
   if (type === "budget_reward") {
-    return safeTranslate("budgetRewardTxLabel", "مكافأة استهلاك الميزانية");
+    return safeTranslate("budgetRewardTxLabel", "Budget Consumption Reward");
   }
   if (typeof getTransactionTypeLabel === "function") {
     return getTransactionTypeLabel(type);
   }
   return String(type || "Transaction");
+}
+
+function getStatusLabel(status) {
+  const normalized = String(status || "").trim().toLowerCase();
+  if (!normalized) return "";
+  const statusKeyMap = {
+    pending: { key: "statusPending", fallback: "Pending" },
+    processing: { key: "statusProcessing", fallback: "Processing" },
+    approved: { key: "statusApproved", fallback: "Approved" },
+    completed: { key: "statusCompleted", fallback: "Completed" },
+    rejected: { key: "statusRejected", fallback: "Rejected" },
+    failed: { key: "statusFailed", fallback: "Failed" },
+    cancelled: { key: "statusCancelled", fallback: "Cancelled" },
+    canceled: { key: "statusCancelled", fallback: "Cancelled" },
+    claimed: { key: "rewardStatusClaimed", fallback: "Claimed" },
+    claimable: { key: "rewardStatusClaimable", fallback: "Claimable" }
+  };
+  const entry = statusKeyMap[normalized];
+  if (entry) {
+    return safeTranslate(entry.key, entry.fallback);
+  }
+  return String(status);
 }
 
 function normalizeRefCode(rawId) {
@@ -213,11 +241,11 @@ export function buildUnifiedReferralLink(userId, getBotUsername) {
 function buildReferralShareMessage(referralLink) {
   const headline = safeTranslate(
     "referralShareHeadline",
-    "🌟 انضم إلى شبكة TG Ads وحقق نجاحك الإعلاني!"
+    "🌟 Join the TG Ads network and achieve your advertising success!"
   );
   const subline = safeTranslate(
     "referralShareSubline",
-    "🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة."
+    "🚀 Monetize your channels or launch targeted ad campaigns with ease."
   );
 
   const brandWord = "TG Ads";
@@ -308,7 +336,7 @@ export async function triggerReferralShare(userId, getBotUsername) {
 
     window.open(fallbackShareUrl, "_blank", "noopener,noreferrer");
   } catch (err) {
-    notify(err?.message || "تعذر مشاركة رابط الإحالة", "error");
+    notify(err?.message || safeTranslate("shareReferralFailed", "Unable to share referral link"), "error");
   }
 }
 
@@ -349,20 +377,20 @@ function getRewardStatusMeta(status) {
   if (normalized === "claimed") {
     return {
       key: "claimed",
-      label: safeTranslate("rewardStatusClaimed", "مضافة سابقاً"),
+      label: safeTranslate("rewardStatusClaimed", "Already Claimed"),
       badgeClass: "completed"
     };
   }
   if (normalized === "claimable") {
     return {
       key: "claimable",
-      label: safeTranslate("rewardStatusClaimable", "جاهزة للمطالبة"),
+      label: safeTranslate("rewardStatusClaimable", "Ready to Claim"),
       badgeClass: "approved"
     };
   }
   return {
     key: "pending",
-    label: safeTranslate("rewardStatusPending", "معلقة"),
+    label: safeTranslate("rewardStatusPending", "Pending"),
     badgeClass: "pending"
   };
 }
@@ -402,6 +430,8 @@ function renderBudgetRewardsSection(payload, wallet = null) {
   let claimableCount = 0;
   let claimedCount = 0;
 
+  const defaultCampaignTitle = safeTranslate("defaultCampaignTitle", "Ad Campaign");
+
   const normalizedRewards = rawRewards.map((item) => {
     const budgetUsd = Number(item?.budgetUsd ?? item?.budget ?? 0);
     const spentUsd = Number(item?.spentUsd ?? item?.spentBudget ?? 0);
@@ -430,7 +460,7 @@ function renderBudgetRewardsSection(payload, wallet = null) {
     return {
       ...item,
       campaignId: String(item?.campaignId || item?.id || ""),
-      campaignTitle: String(item?.campaignTitle || item?.title || item?.campaignId || "حملة إعلانية"),
+      campaignTitle: String(item?.campaignTitle || item?.title || item?.campaignId || defaultCampaignTitle),
       budgetUsd,
       spentUsd,
       progressPercent,
@@ -466,10 +496,30 @@ function renderBudgetRewardsSection(payload, wallet = null) {
       : normalizedRewards.filter((r) => r.status === activeBudgetRewardFilter);
 
   const filterButtonsHtml = [
-    { key: "all", label: `الكل (${normalizedRewards.length})` },
-    { key: "pending", label: `معلقة (${pendingCount})` },
-    { key: "claimable", label: `جاهزة للمطالبة (${claimableCount})` },
-    { key: "claimed", label: `مضافة سابقاً (${claimedCount})` }
+    {
+      key: "all",
+      label: safeTranslate("filterAllWithCount", `All (${normalizedRewards.length})`, {
+        count: normalizedRewards.length
+      })
+    },
+    {
+      key: "pending",
+      label: safeTranslate("filterPendingWithCount", `Pending (${pendingCount})`, {
+        count: pendingCount
+      })
+    },
+    {
+      key: "claimable",
+      label: safeTranslate("filterClaimableWithCount", `Claimable (${claimableCount})`, {
+        count: claimableCount
+      })
+    },
+    {
+      key: "claimed",
+      label: safeTranslate("filterClaimedWithCount", `Claimed (${claimedCount})`, {
+        count: claimedCount
+      })
+    }
   ]
     .map(
       (tab) => `
@@ -484,19 +534,24 @@ function renderBudgetRewardsSection(payload, wallet = null) {
     )
     .join("");
 
+  const budgetLabel = escapeHtml(safeTranslate("budgetLabel", "Budget"));
+  const spentLabel = escapeHtml(safeTranslate("spentLabel", "Spent"));
+  const rewardLabel = escapeHtml(safeTranslate("rewardLabel", "Reward"));
+  const claimBtnText = safeTranslate("claimRewardToBalance", "Add Reward to Balance");
+  const claimingBtnText = safeTranslate("claimingReward", "Adding...");
+  const claimedAtLabel = escapeHtml(safeTranslate("claimedAtLabel", "Claimed at:"));
+
   const cardsHtml =
     visibleRewards.length === 0
       ? `<p class="muted-note">${escapeHtml(
-          safeTranslate("noBudgetRewardsInFilter", "لا توجد مكافآت ميزانية في هذا القسم حالياً.")
+          safeTranslate("noBudgetRewardsInFilter", "No budget rewards in this section right now.")
         )}</p>`
       : visibleRewards
           .map((item) => {
             const meta = getRewardStatusMeta(item.status);
             const isClaimable = item.status === "claimable";
             const isClaiming = claimingCampaignIds.has(item.campaignId);
-            const buttonLabel = isClaiming
-              ? "جاري الإضافة..."
-              : "إضافة المكافأة إلى الرصيد";
+            const buttonLabel = isClaiming ? claimingBtnText : claimBtnText;
 
             return `
               <div class="list-item budget-reward-item" data-campaign-id="${escapeHtml(item.campaignId)}">
@@ -504,7 +559,7 @@ function renderBudgetRewardsSection(payload, wallet = null) {
                   <div>
                     <strong>${escapeHtml(item.campaignTitle)}</strong>
                     <div class="muted-label" style="font-size:0.8rem;margin-top:2px;">
-                      الميزانية: ${escapeHtml(formatMoney(item.budgetUsd))} • المستهلك: ${escapeHtml(
+                      ${budgetLabel}: ${escapeHtml(formatMoney(item.budgetUsd))} • ${spentLabel}: ${escapeHtml(
                         formatMoney(item.spentUsd)
                       )} (${escapeHtml(String(item.progressPercent))}%)
                     </div>
@@ -513,7 +568,7 @@ function renderBudgetRewardsSection(payload, wallet = null) {
                 </div>
                 <div class="card-header-row" style="margin-top:8px;align-items:center;">
                   <div>
-                    <span>المكافأة: <strong>${escapeHtml(
+                    <span>${rewardLabel}: <strong>${escapeHtml(
                       formatMoney(item.rewardAmountUsd)
                     )}</strong></span>
                     <span class="muted-label" style="font-size:0.8rem;"> (${escapeHtml(
@@ -536,7 +591,7 @@ function renderBudgetRewardsSection(payload, wallet = null) {
                 ${
                   item.status === "claimed" && item.claimedAt
                     ? `<div class="muted-label" style="font-size:0.78rem;margin-top:6px;">
-                        تمت الإضافة في: ${escapeHtml(formatTimestamp(item.claimedAt))}
+                        ${claimedAtLabel} ${escapeHtml(formatTimestamp(item.claimedAt))}
                       </div>`
                     : ""
                 }
@@ -545,24 +600,29 @@ function renderBudgetRewardsSection(payload, wallet = null) {
           })
           .join("");
 
+  const claimsHistoryHeading = escapeHtml(
+    safeTranslate("budgetRewardClaimsHistoryTitle", "Claimed Rewards History")
+  );
+
   const claimsHistoryHtml =
     rawClaims.length > 0
       ? `
         <div class="budget-reward-claims-log" style="margin-top:12px;">
           <div class="muted-label" style="font-size:0.82rem;margin-bottom:6px;">
-            <strong>سجل مطالبات المكافآت المضافة</strong>
+            <strong>${claimsHistoryHeading}</strong>
           </div>
           ${rawClaims
             .slice(0, 10)
             .map((cl) => {
               const titleStr = escapeHtml(
-                cl?.campaignTitle || cl?.campaignId || "حملة إعلانية"
+                cl?.campaignTitle || cl?.campaignId || defaultCampaignTitle
               );
               const amtStr = escapeHtml(
                 formatMoney(cl?.rewardAmountUsd ?? cl?.amountUsd ?? 0)
               );
               const pctStr = escapeHtml(String(cl?.rewardPercentage ?? ""));
               const dateStr = escapeHtml(formatTimestamp(cl?.claimedAt || cl?.createdAt));
+              const claimedBadgeText = escapeHtml(getStatusLabel("claimed"));
               return `
                 <div class="tx-item">
                   <div class="tx-left">
@@ -574,7 +634,7 @@ function renderBudgetRewardsSection(payload, wallet = null) {
                   </div>
                   <div class="tx-right">
                     <div><strong>+${amtStr}</strong></div>
-                    <span class="badge completed">claimed</span>
+                    <span class="badge completed">${claimedBadgeText}</span>
                   </div>
                 </div>
               `;
@@ -584,11 +644,15 @@ function renderBudgetRewardsSection(payload, wallet = null) {
       `
       : "";
 
+  const pendingPillLabel = escapeHtml(safeTranslate("rewardStatusPending", "Pending"));
+  const claimablePillLabel = escapeHtml(safeTranslate("rewardStatusClaimable", "Claimable"));
+  const claimedPillLabel = escapeHtml(safeTranslate("rewardStatusClaimed", "Claimed"));
+
   container.innerHTML = `
     <div class="budget-rewards-summary-bar" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-      <span class="pill">معلقة: ${escapeHtml(formatMoney(pendingAmountUsd))}</span>
-      <span class="pill">جاهزة للمطالبة: ${escapeHtml(formatMoney(claimableAmountUsd))}</span>
-      <span class="pill">مضافة سابقاً: ${escapeHtml(formatMoney(claimedAmountUsd))}</span>
+      <span class="pill">${pendingPillLabel}: ${escapeHtml(formatMoney(pendingAmountUsd))}</span>
+      <span class="pill">${claimablePillLabel}: ${escapeHtml(formatMoney(claimableAmountUsd))}</span>
+      <span class="pill">${claimedPillLabel}: ${escapeHtml(formatMoney(claimedAmountUsd))}</span>
     </div>
     <div class="budget-rewards-filters" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
       ${filterButtonsHtml}
@@ -603,7 +667,7 @@ function renderBudgetRewardsSection(payload, wallet = null) {
 export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null) {
   const safeCampaignId = String(campaignId || "").trim();
   if (!safeCampaignId) {
-    notify("معرف الحملة غير صالح", "error");
+    notify(safeTranslate("invalidCampaignId", "Invalid campaign ID"), "error");
     return null;
   }
 
@@ -689,13 +753,20 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
 
     const claimedAmtStr = formatMoney(response?.rewardAmountUsd ?? 0);
     notify(
-      `تمت إضافة مكافأة استهلاك الميزانية (${claimedAmtStr}) إلى رصيدك بنجاح`,
+      safeTranslate(
+        "budgetRewardClaimedSuccess",
+        `Budget consumption reward (${claimedAmtStr}) has been added to your balance`,
+        { amount: claimedAmtStr }
+      ),
       "success"
     );
 
     return response;
   } catch (err) {
-    notify(err?.message || "تعذر إضافة المكافأة إلى الرصيد", "error");
+    notify(
+      err?.message || safeTranslate("budgetRewardClaimFailed", "Unable to add reward to balance"),
+      "error"
+    );
     return null;
   } finally {
     claimingCampaignIds.delete(safeCampaignId);
@@ -774,14 +845,14 @@ function getHistoryElements(type) {
       panel: document.getElementById("wallet-deposits-history-panel"),
       btn: document.getElementById("btn-show-deposits-history"),
       body: document.getElementById("depositsHistoryBody"),
-      emptyText: safeTranslate("noData", "لا توجد سجلات إيداع")
+      emptyText: safeTranslate("noDepositsHistory", "No deposit records found")
     };
   }
   return {
     panel: document.getElementById("wallet-withdrawals-history-panel"),
     btn: document.getElementById("btn-show-withdrawals-history"),
     body: document.getElementById("withdrawalsHistoryBody"),
-    emptyText: safeTranslate("noData", "لا توجد سجلات سحب")
+    emptyText: safeTranslate("noWithdrawalsHistory", "No withdrawal records found")
   };
 }
 
@@ -837,13 +908,15 @@ function renderDepositsTableRows(deposits) {
     .map((d) => {
       const amountStr = escapeHtml(formatMoney(d?.amountUsd ?? d?.amount ?? 0));
       const txidStr = escapeHtml(d?.txid || d?.txHash || "");
-      const statusStr = escapeHtml(d?.status || "");
+      const rawStatus = d?.status || "";
+      const statusClass = escapeHtml(rawStatus);
+      const statusText = escapeHtml(getStatusLabel(rawStatus));
       const dateStr = escapeHtml(formatTimestamp(d?.createdAt));
       return `
         <tr>
           <td>${amountStr}</td>
           <td><code>${txidStr}</code></td>
-          <td><span class="badge ${statusStr}">${statusStr}</span></td>
+          <td><span class="badge ${statusClass}">${statusText}</span></td>
           <td>${dateStr}</td>
         </tr>
       `;
@@ -865,13 +938,15 @@ function renderWithdrawalsTableRows(withdrawals) {
       const amountStr = escapeHtml(formatMoney(w?.amountUsd ?? w?.amount ?? 0));
       const netAmountStr = escapeHtml(formatMoney(w?.netAmountUsd ?? 0));
       const addressStr = escapeHtml(w?.trc20Address || w?.trc20WalletAddress || "");
-      const statusStr = escapeHtml(w?.status || "");
+      const rawStatus = w?.status || "";
+      const statusClass = escapeHtml(rawStatus);
+      const statusText = escapeHtml(getStatusLabel(rawStatus));
       return `
         <tr>
           <td>${amountStr}</td>
           <td>${netAmountStr}</td>
           <td><code>${addressStr}</code></td>
-          <td><span class="badge ${statusStr}">${statusStr}</span></td>
+          <td><span class="badge ${statusClass}">${statusText}</span></td>
         </tr>
       `;
     })
@@ -879,7 +954,7 @@ function renderWithdrawalsTableRows(withdrawals) {
 }
 
 function renderHistoryLoading(type) {
-  const loadingText = safeTranslate("loading", "جاري التحميل...");
+  const loadingText = safeTranslate("loading", "Loading...");
   const { body } = getHistoryElements(type);
   renderSingleTableRowMessage(body, loadingText);
 }
@@ -951,7 +1026,7 @@ export async function toggleWalletHistory(targetType, options = {}) {
     }
   } catch (err) {
     renderRows([]);
-    notify(err?.message || "تعذر تحميل السجلات", "error");
+    notify(err?.message || safeTranslate("historyLoadFailed", "Failed to load records"), "error");
   }
 }
 
@@ -996,7 +1071,7 @@ function bindFormSubmit(formId, handler) {
     try {
       await handler(form);
     } catch (err) {
-      notify(err?.message || "حدث خطأ أثناء تنفيذ العملية", "error");
+      notify(err?.message || safeTranslate("operationFailed", "An error occurred while executing the operation"), "error");
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -1172,11 +1247,11 @@ function renderTransactionsList(transactions) {
       (tx) => `
       <div class="list-item">
         <div class="item-top">
-          <strong>${escapeHtml(tx.type || "")} (${escapeHtml(tx.walletType || "")})</strong>
+          <strong>${escapeHtml(getTxLabel(tx?.type))} (${escapeHtml(tx.walletType || "")})</strong>
           <span class="pill">${escapeHtml(formatMoney(tx.amount ?? tx.amountUsd ?? 0))}</span>
         </div>
         <div class="muted-label" style="font-size:0.8rem;margin-top:4px;">
-          ${escapeHtml(tx.network || "")} — ${escapeHtml(tx.status || "")}
+          ${escapeHtml(tx.network || "")} — ${escapeHtml(getStatusLabel(tx.status || ""))}
         </div>
       </div>
     `
@@ -1188,7 +1263,7 @@ function renderRecentTransactions(transactions) {
   const container = document.getElementById("recentTransactionsList");
   if (!container) return;
 
-  const noDataLabel = escapeHtml(safeTranslate("noData", "لا توجد بيانات"));
+  const noDataLabel = escapeHtml(safeTranslate("noData", "No data available"));
 
   if (!Array.isArray(transactions) || transactions.length === 0) {
     container.innerHTML = `<p class="muted-note">${noDataLabel}</p>`;
@@ -1201,7 +1276,9 @@ function renderRecentTransactions(transactions) {
       const icon = escapeHtml(getTxIcon(tx?.type));
       const label = escapeHtml(getTxLabel(tx?.type));
       const sign = POSITIVE_TX_TYPES.has(tx?.type) ? "+" : "-";
-      const status = escapeHtml(tx?.status || "");
+      const rawStatus = tx?.status || "";
+      const statusClass = escapeHtml(rawStatus);
+      const statusText = escapeHtml(getStatusLabel(rawStatus));
       const notesPart = tx?.notes ? `${escapeHtml(tx.notes)} • ` : "";
       const dateStr = escapeHtml(formatTimestamp(tx?.createdAt));
       const amountStr = escapeHtml(formatMoney(tx?.amountUsd ?? tx?.amount ?? 0));
@@ -1217,7 +1294,7 @@ function renderRecentTransactions(transactions) {
           </div>
           <div class="tx-right">
             <div><strong>${sign}${amountStr}</strong></div>
-            <span class="badge ${status}">${status}</span>
+            <span class="badge ${statusClass}">${statusText}</span>
           </div>
         </div>
       `;
@@ -1229,14 +1306,14 @@ function renderWithdrawalTracker(withdrawals) {
   const container = document.getElementById("withdrawalTrackerContainer");
   if (!container) return;
 
-  const noDataLabel = escapeHtml(safeTranslate("noData", "لا توجد بيانات"));
+  const noDataLabel = escapeHtml(safeTranslate("noData", "No data available"));
 
   if (!Array.isArray(withdrawals) || withdrawals.length === 0) {
     container.innerHTML = `<p class="muted-note">${noDataLabel}</p>`;
     return;
   }
 
-  const netLabel = escapeHtml(safeTranslate("netReceiveLabel", "الصافي:"));
+  const netLabel = escapeHtml(safeTranslate("netReceiveLabel", "Net:"));
 
   container.innerHTML = withdrawals
     .slice(0, 5)
@@ -1249,10 +1326,13 @@ function renderWithdrawalTracker(withdrawals) {
         } else if (idx === currentIdx) {
           cls += " current";
         }
-        return `<div class="${cls}">${escapeHtml(stepObj.label)}</div>`;
+        const stepLabel = safeTranslate(stepObj.labelKey, stepObj.fallback);
+        return `<div class="${cls}">${escapeHtml(stepLabel)}</div>`;
       }).join("");
 
-      const status = escapeHtml(wd?.status || "");
+      const rawStatus = wd?.status || "";
+      const statusClass = escapeHtml(rawStatus);
+      const statusText = escapeHtml(getStatusLabel(rawStatus));
       const amountStr = escapeHtml(formatMoney(wd?.amountUsd ?? wd?.amount ?? 0));
       const netAmountStr = escapeHtml(formatMoney(wd?.netAmountUsd ?? 0));
       const addressStr = escapeHtml(wd?.trc20Address || wd?.trc20WalletAddress || "");
@@ -1262,7 +1342,7 @@ function renderWithdrawalTracker(withdrawals) {
         <div class="tracker-item">
           <div class="card-header-row">
             <strong>${amountStr} (${netLabel} ${netAmountStr})</strong>
-            <span class="badge ${status}">${status}</span>
+            <span class="badge ${statusClass}">${statusText}</span>
           </div>
           <div class="tx-sub">TRC20: ${addressStr} • ${dateStr}</div>
           <div class="tracker-steps">${stepsHtml}</div>
@@ -1343,7 +1423,7 @@ export async function refreshWallet(userId, referredBy = "") {
 
     return data;
   } catch (err) {
-    notify(err?.message || "تعذر تحديث بيانات المحفظة", "error");
+    notify(err?.message || safeTranslate("walletRefreshFailed", "Failed to refresh wallet data"), "error");
     return null;
   }
 }
@@ -1403,7 +1483,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
       }
       notify(safeTranslate("copied", "Copied"), "success");
     } catch (err) {
-      notify(err?.message || "تعذر نسخ العنوان", "error");
+      notify(err?.message || safeTranslate("copyAddressFailed", "Failed to copy address"), "error");
     }
   });
 
@@ -1430,10 +1510,10 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     const uid = resolveUserId();
     const address = document.getElementById("trc20AddressInput")?.value.trim() || "";
     if (!address) {
-      throw new Error("يرجى إدخال عنوان محفظة USDT - TRC20 صحيح");
+      throw new Error(safeTranslate("enterValidTrc20Address", "Please enter a valid USDT - TRC20 wallet address"));
     }
     await updateTrc20Address(uid, address);
-    notify("تم حفظ عنوان محفظة USDT - TRC20 بنجاح", "success");
+    notify(safeTranslate("trc20SavedSuccess", "USDT - TRC20 wallet address saved successfully"), "success");
     await triggerRefresh();
   });
 
@@ -1442,16 +1522,16 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     const amountUsd = Number(document.getElementById("depositAmountInput")?.value);
     const txid = document.getElementById("depositTxidInput")?.value.trim() || "";
     if (!Number.isFinite(amountUsd) || amountUsd < 10) {
-      throw new Error("الحد الأدنى للشحن هو $10.00 عبر USDT - BEP20");
+      throw new Error(safeTranslate("minDepositError", "Minimum deposit is $10.00 via USDT - BEP20"));
     }
     if (!txid) {
-      throw new Error("يرجى إدخال رقم المعاملة (TXID)");
+      throw new Error(safeTranslate("missingTxidError", "Please enter the transaction ID (TXID)"));
     }
     await createDepositRequest(uid, amountUsd, txid);
     hasLoadedDeposits = false;
     form.reset();
     openWalletActionPanel(null);
-    notify("تم إرسال طلب الإيداع للمراجعة الإدارية بنجاح", "success");
+    notify(safeTranslate("depositSubmittedSuccess", "Deposit request submitted for admin review"), "success");
     await triggerRefresh();
   });
 
@@ -1461,11 +1541,16 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     const trc20Address = document.getElementById("trc20AddressInput")?.value.trim() || "";
     const minWithdrawalUsd = resolveMinWithdrawalUsd(activeWalletRules);
     if (!trc20Address) {
-      throw new Error("يرجى حفظ عنوان محفظة USDT - TRC20 أولاً");
+      throw new Error(safeTranslate("missingTrc20AddressError", "Please save your USDT - TRC20 wallet address first"));
     }
     if (!Number.isFinite(amountUsd) || amountUsd < minWithdrawalUsd) {
+      const minFormatted = formatMoney(minWithdrawalUsd);
       throw new Error(
-        `الحد الأدنى للسحب هو ${formatMoney(minWithdrawalUsd)} عبر USDT - TRC20`
+        safeTranslate(
+          "minWithdrawError",
+          `Minimum withdrawal is ${minFormatted} via USDT - TRC20`,
+          { min: minFormatted }
+        )
       );
     }
     await createWithdrawalRequest(uid, amountUsd, trc20Address);
@@ -1473,7 +1558,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     form.reset();
     updateWithdrawNetPreview(0, activeWalletRules);
     openWalletActionPanel(null);
-    notify("تم تسجيل طلب السحب عبر USDT - TRC20 بنجاح", "success");
+    notify(safeTranslate("withdrawSubmittedSuccess", "Withdrawal request submitted via USDT - TRC20"), "success");
     await triggerRefresh();
   });
 }
