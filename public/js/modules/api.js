@@ -1,3 +1,19 @@
+import { t } from "/js/language/i18n.js";
+
+function resolveApiErrorMessage(key, fallbackText, params = {}) {
+  try {
+    if (typeof t === "function") {
+      const translated = t(key, params, fallbackText);
+      if (translated && translated !== key) {
+        return translated;
+      }
+    }
+  } catch {
+    // تجاهل أخطاء الترجمة في حال عدم جاهزية القاموس
+  }
+  return fallbackText;
+}
+
 function getDefaultInitData() {
   try {
     return window?.Telegram?.WebApp?.initData || "";
@@ -59,7 +75,13 @@ function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
 }
 
-async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Request failed") {
+async function executeHttpRequest(
+  url,
+  options = {},
+  fallbackKey = "api_request_failed",
+  fallbackPrefix = "Request failed"
+) {
+  const resolvedFallbackPrefix = resolveApiErrorMessage(fallbackKey, fallbackPrefix);
   try {
     const isFormData = options.body instanceof FormData;
     const headers = {
@@ -80,12 +102,24 @@ async function executeHttpRequest(url, options = {}, fallbackPrefix = "TG Ads Re
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(data?.error || data?.message || `${fallbackPrefix} (${response.status})`);
+      const serverMsg =
+        typeof data?.error === "string" && data.error.trim()
+          ? data.error.trim()
+          : typeof data?.message === "string" && data.message.trim()
+            ? data.message.trim()
+            : "";
+      const translatedServerMsg = serverMsg ? resolveApiErrorMessage(serverMsg, serverMsg) : "";
+      throw new Error(
+        translatedServerMsg || `${resolvedFallbackPrefix} (${response.status})`
+      );
     }
     return data;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error || fallbackPrefix);
-    throw error instanceof Error ? error : new Error(message);
+    const rawMsg = error instanceof Error ? error.message : String(error || "");
+    const message = rawMsg
+      ? resolveApiErrorMessage(rawMsg, rawMsg)
+      : resolvedFallbackPrefix;
+    throw error instanceof Error && error.message === message ? error : new Error(message);
   }
 }
 
@@ -105,7 +139,12 @@ export async function requestApi(path, options = {}) {
     }
   };
 
-  return executeHttpRequest(`/api${normalizedPath}`, mergedOptions, "TG Ads Request failed");
+  return executeHttpRequest(
+    `/api${normalizedPath}`,
+    mergedOptions,
+    "api_request_failed",
+    "Request failed"
+  );
 }
 
 export class ApiService {
@@ -172,11 +211,18 @@ export class ApiService {
         }
       };
 
-      return await executeHttpRequest(fullUrl, mergedOptions, "TG Ads HTTP");
+      return await executeHttpRequest(
+        fullUrl,
+        mergedOptions,
+        "api_http_failed",
+        "HTTP Error"
+      );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error || "TG Ads Request failed");
+      const fallbackMsg = resolveApiErrorMessage("api_request_failed", "Request failed");
+      const rawMsg = error instanceof Error ? error.message : String(error || "");
+      const message = rawMsg ? resolveApiErrorMessage(rawMsg, rawMsg) : fallbackMsg;
       console.error(`[TG Ads API Error ${normalizedEndpoint}]:`, message);
-      throw error instanceof Error ? error : new Error(message);
+      throw error instanceof Error && error.message === message ? error : new Error(message);
     }
   }
 
