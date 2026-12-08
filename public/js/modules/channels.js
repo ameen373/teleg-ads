@@ -198,19 +198,38 @@ function bindOnceListener(el, boundAttr, eventName, handler) {
   el.addEventListener(eventName, handler);
 }
 
-function getAuthHeaders(userId = "") {
-  const headers = { "Content-Type": "application/json" };
+function resolveTelegramInitData() {
   try {
-    const initData = window.Telegram?.WebApp?.initData;
-    if (initData) {
-      headers["X-Telegram-Init-Data"] = initData;
-      headers["x-telegram-init-data"] = initData;
-    }
-    if (userId) {
-      headers["x-user-id"] = String(userId);
+    const tgInitData = window.Telegram?.WebApp?.initData;
+    if (typeof tgInitData === "string" && tgInitData.trim() !== "") {
+      return tgInitData.trim();
     }
   } catch {
     // تجاهل أخطاء الوصول إلى Telegram WebApp
+  }
+  try {
+    if (typeof window.__TELEGA_INIT_DATA__ === "string" && window.__TELEGA_INIT_DATA__.trim() !== "") {
+      return window.__TELEGA_INIT_DATA__.trim();
+    }
+    const stored = sessionStorage.getItem("telega_ads_init_data") || localStorage.getItem("telega_ads_init_data");
+    if (typeof stored === "string" && stored.trim() !== "") {
+      return stored.trim();
+    }
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+  return "";
+}
+
+function getAuthHeaders(userId = "") {
+  const headers = { "Content-Type": "application/json" };
+  const initData = resolveTelegramInitData();
+  if (initData) {
+    headers["X-Telegram-Init-Data"] = initData;
+    headers["x-telegram-init-data"] = initData;
+  }
+  if (userId) {
+    headers["x-user-id"] = String(userId);
   }
   return headers;
 }
@@ -598,6 +617,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   let liveStatsTimerId = null;
   let liveStatsVisibilityBound = false;
   let liveStatsEventBound = false;
+  let lastNotifiedDetectionErrorKey = "";
 
   resetChannelSetupInputsWithoutDefaults();
 
@@ -611,6 +631,8 @@ export function initChannelsModule(apiServiceOrCtx) {
     try {
       const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
       if (uidInput) return uidInput;
+      const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+      if (tgUserId) return String(tgUserId);
       const saved = localStorage.getItem("telega_ads_uid")?.trim();
       if (saved) return saved;
     } catch {
@@ -619,9 +641,51 @@ export function initChannelsModule(apiServiceOrCtx) {
     return "";
   }
 
+  function formatDetectionFailureMessage(statusOrError) {
+    if (typeof statusOrError === "number") {
+      if (statusOrError === 401) {
+        return "انتهت صلاحية جلسة تيليجرام (401). يرجى إعادة فتح التطبيق المصغر من تيليجرام والمحاولة مرة أخرى.";
+      }
+      if (statusOrError === 403) {
+        return "تعذر التحقق من صلاحية الوصول للقنوات المرصودة (403). تأكد من تسجيل الدخول بحسابك الصحيح.";
+      }
+      if (statusOrError >= 500) {
+        return `حدث خطأ في الخادم (${statusOrError}) أثناء التحقق من القنوات المرصودة. يرجى المحاولة بعد قليل.`;
+      }
+      return `تعذر جلب القنوات المرصودة من الخادم (رمز الحالة ${statusOrError}).`;
+    }
+    const rawMsg = getErrorMessage(statusOrError);
+    if (/401|unauthorized|expired/i.test(rawMsg)) {
+      return "انتهت صلاحية جلسة تيليجرام. يرجى إعادة فتح التطبيق المصغر من تيليجرام والمحاولة مرة أخرى.";
+    }
+    if (/403|forbidden/i.test(rawMsg)) {
+      return "تم رفض الوصول إلى قائمة القنوات المرصودة (403).";
+    }
+    if (/network|failed to fetch|fetch/i.test(rawMsg)) {
+      return "تعذر الاتصال بالخادم للتحقق من القنوات المرصودة. تحقق من اتصالك بالإنترنت ثم أعد المحاولة.";
+    }
+    return `تعذر التحقق من القنوات المرصودة: ${rawMsg}`;
+  }
+
+  function reportDetectionError(errOrStatus, { notifyToast = true, silentRepeat = false } = {}) {
+    const message = formatDetectionFailureMessage(errOrStatus);
+    if (botDetectionStatusEl && currentStep === 1) {
+      botDetectionStatusEl.textContent = message;
+    }
+    if (notifyToast) {
+      const key = `${message}`;
+      if (!silentRepeat || lastNotifiedDetectionErrorKey !== key) {
+        lastNotifiedDetectionErrorKey = key;
+        showToast(message);
+      }
+    }
+    return message;
+  }
+
   function clearDetectedUIState() {
     detectedChannelsList = [];
     selectedDetectedChannel = null;
+    lastNotifiedDetectionErrorKey = "";
     if (input) {
       input.value = "";
     }
@@ -630,7 +694,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       selectElement.innerHTML = "";
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = `لم يتم رصد قناة جديدة في TG Ads بعد — أضف @${activeBotUsername} كمسؤول ثم اضغط تحقق`;
+      opt.textContent = "لم يتم رصد قناة جديدة في TG Ads بعد — أضف بوت TG Ads كمسؤول ثم اضغط تحقق";
       selectElement.appendChild(opt);
       selectElement.value = "";
     }
@@ -638,7 +702,8 @@ export function initChannelsModule(apiServiceOrCtx) {
       detectedChannelCardEl.innerHTML = `<p class="hint-text">لم يتم تحديد قناة جديدة في TG Ads بعد — يمكنك اختيار قناة مرصودة أو إدخال معرف القناة أدناه.</p>`;
     }
     if (botDetectionStatusEl) {
-      botDetectionStatusEl.textContent = `بانتظار إضافتك لبوت TG Ads (@${activeBotUsername}) كمسؤول بصلاحية النشر في القناة العامة...`;
+      botDetectionStatusEl.textContent =
+        "بانتظار إضافتك لبوت TG Ads كمسؤول بصلاحية النشر في القناة العامة. بمجرد الرصد ستنتقل إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.";
     }
   }
 
@@ -714,11 +779,11 @@ export function initChannelsModule(apiServiceOrCtx) {
     activeBotUsername = cleanBot;
     if (addBotLinkEl) {
       addBotLinkEl.href = `https://t.me/${cleanBot}?startchannel=true&admin=post_messages+edit_messages+delete_messages`;
-      addBotLinkEl.textContent = `إضافة بوت TG Ads (@${cleanBot}) كمسؤول في القناة`;
+      addBotLinkEl.textContent = "إضافة بوت TG Ads كمسؤول في القناة";
     }
   }
 
-  async function runAutoDetectCycle() {
+  async function runAutoDetectCycle({ notifyOnError = false } = {}) {
     if (!panel || panel.classList.contains("hidden") || currentStep !== 1) {
       stopPolling();
       return false;
@@ -728,12 +793,22 @@ export function initChannelsModule(apiServiceOrCtx) {
     try {
       const detected = await loadDetectedChannels(
         document.getElementById("channel-select-detected"),
-        { autoAdvance: true }
-      ).catch(() => false);
+        {
+          autoAdvance: true,
+          notifyOnError,
+          silentRepeatError: !notifyOnError
+        }
+      );
       if (detected) {
         stopPolling();
         return true;
       }
+      return false;
+    } catch (err) {
+      reportDetectionError(err, {
+        notifyToast: notifyOnError,
+        silentRepeat: !notifyOnError
+      });
       return false;
     } finally {
       isCheckingDetected = false;
@@ -742,12 +817,12 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   function handleVisibilityChange() {
     if (document.visibilityState === "visible") {
-      runAutoDetectCycle();
+      runAutoDetectCycle({ notifyOnError: false });
     }
   }
 
   function handleWindowFocus() {
-    runAutoDetectCycle();
+    runAutoDetectCycle({ notifyOnError: false });
   }
 
   function stopPolling() {
@@ -771,14 +846,14 @@ export function initChannelsModule(apiServiceOrCtx) {
     window.addEventListener("focus", handleWindowFocus);
     pollingListenersActive = true;
 
-    runAutoDetectCycle();
+    runAutoDetectCycle({ notifyOnError: false });
 
     pollTimerId = setInterval(() => {
       if (!panel || panel.classList.contains("hidden") || currentStep !== 1) {
         stopPolling();
         return;
       }
-      runAutoDetectCycle();
+      runAutoDetectCycle({ notifyOnError: false });
     }, 3500);
   }
 
@@ -863,6 +938,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         <span class="pill" style="flex-shrink:0;">${isAdmin ? "بوت TG Ads مسؤول ✓" : "بانتظار الإشراف"}</span>
       </div>
       <p class="hint-text" style="margin-top:6px;">المشتركون: ${subs}</p>
+      <p class="hint-text" style="margin-top:4px;">جاهزة للانتقال إلى الخطوة 2 (تحديد السعر واللغة والتصنيف) ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.</p>
     `;
   }
 
@@ -903,7 +979,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (!unconfiguredOnly.length) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = `لم يتم رصد قناة جديدة في TG Ads بعد — أضف @${activeBotUsername} كمسؤول ثم اضغط تحقق`;
+      opt.textContent = "لم يتم رصد قناة جديدة في TG Ads بعد — أضف بوت TG Ads كمسؤول ثم اضغط تحقق";
       selectElement.appendChild(opt);
       return;
     }
@@ -921,30 +997,52 @@ export function initChannelsModule(apiServiceOrCtx) {
   }
 
   async function fetchDetectedFromServer(userId = "") {
-    try {
-      if (typeof apiService?.getDetectedChannels === "function") {
-        const data = await apiService.getDetectedChannels(userId);
-        const list = Array.isArray(data?.channels) ? data.channels : [];
-        return list.filter(isUnconfiguredChannel);
-      }
-      const query = userId ? `?userId=${encodeURIComponent(String(userId))}` : "";
-      const resp = await fetch(`/api/channels/detected${query}`, {
-        method: "GET",
-        headers: getAuthHeaders(userId)
-      });
-      if (!resp.ok) return [];
-      const data = await resp.json();
+    const effectiveUserId = String(userId || resolveUserId() || "").trim();
+    const initData = resolveTelegramInitData();
+
+    if (typeof apiService?.getDetectedChannels === "function") {
+      const data = await apiService.getDetectedChannels(effectiveUserId, { initData });
       const list = Array.isArray(data?.channels) ? data.channels : [];
       return list.filter(isUnconfiguredChannel);
-    } catch {
-      return [];
     }
+
+    const params = new URLSearchParams();
+    if (effectiveUserId) params.set("userId", effectiveUserId);
+    const query = params.toString() ? `?${params.toString()}` : "";
+
+    const resp = await fetch(`/api/channels/detected${query}`, {
+      method: "GET",
+      cache: "no-store",
+      headers: getAuthHeaders(effectiveUserId)
+    });
+
+    if (!resp.ok) {
+      let serverError = "";
+      try {
+        const errBody = await resp.json();
+        serverError = errBody?.error || errBody?.message || "";
+      } catch {
+        // تجاهل خطأ تحليل JSON
+      }
+      const err = new Error(serverError || formatDetectionFailureMessage(resp.status));
+      err.status = resp.status;
+      throw err;
+    }
+
+    const data = await resp.json();
+    const list = Array.isArray(data?.channels) ? data.channels : [];
+    return list.filter(isUnconfiguredChannel);
   }
 
-  async function loadDetectedChannels(selectElement, { autoAdvance = false } = {}) {
+  async function loadDetectedChannels(
+    selectElement,
+    { autoAdvance = false, notifyOnError = true, silentRepeatError = false } = {}
+  ) {
     try {
       const userId = resolveUserId();
       const fetched = await fetchDetectedFromServer(userId);
+      lastNotifiedDetectionErrorKey = "";
+
       const unconfiguredFetched = (Array.isArray(fetched) ? fetched : []).filter(
         isUnconfiguredChannel
       );
@@ -973,7 +1071,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (candidate && isBotAdminInChannel(candidate)) {
         stopPolling();
         if (botDetectionStatusEl) {
-          botDetectionStatusEl.textContent = `تم التعرف على إضافة بوت TG Ads كمسؤول في "${getChannelDisplayTitle(candidate)}". جارٍ الانتقال للخطوة الثانية...`;
+          botDetectionStatusEl.textContent = `تم رصد القناة "${getChannelDisplayTitle(candidate)}" وصلاحية بوت TG Ads كمشرف — القناة جاهزة للانتقال إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.`;
         }
         if (autoAdvance && currentStep === 1) {
           goToStep(2);
@@ -982,11 +1080,16 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
 
       if (botDetectionStatusEl && currentStep === 1) {
-        botDetectionStatusEl.textContent = `بانتظار إضافتك لبوت TG Ads (@${activeBotUsername}) كمسؤول بصلاحية النشر في القناة العامة...`;
+        botDetectionStatusEl.textContent =
+          "بانتظار إضافتك لبوت TG Ads كمسؤول بصلاحية النشر في القناة العامة. بمجرد الرصد ستنتقل إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة.";
       }
       return false;
-    } catch {
-      return false;
+    } catch (err) {
+      reportDetectionError(err, {
+        notifyToast: notifyOnError,
+        silentRepeat: silentRepeatError
+      });
+      throw err;
     }
   }
 
@@ -1079,27 +1182,38 @@ export function initChannelsModule(apiServiceOrCtx) {
 
     try {
       let targetChannelId = chosenId;
+      let registeredChannelDoc = null;
 
       if (!targetChannelId && manualIdentifier && typeof apiService?.addChannel === "function") {
-        const added = await apiService.addChannel(manualIdentifier);
+        const added = await apiService.addChannel(manualIdentifier, { ownerId });
         targetChannelId = String(added?.id || added?.channel?.id || "");
+        if (added?.channel && isRegisteredChannel(added.channel)) {
+          registeredChannelDoc = { id: targetChannelId, ...added.channel };
+        }
       }
 
       if (targetChannelId && typeof apiService?.configureChannel === "function") {
         const res = await apiService.configureChannel({
           channelId: targetChannelId,
           ownerId,
+          ownerTelegramId: ownerId,
           cpmPrice,
           language,
           category
         });
+        if (res?.channel) {
+          registeredChannelDoc = { id: targetChannelId, ...res.channel };
+        }
         showToast(
           res?.channel?.status === "approved"
             ? "تمت إضافة القناة في TG Ads وقبولها تلقائياً بنجاح"
             : "تمت إضافة القناة في TG Ads وحفظ إعداداتها بنجاح"
         );
       } else if (manualIdentifier && typeof apiService?.addChannel === "function") {
-        await apiService.addChannel(manualIdentifier);
+        const added = await apiService.addChannel(manualIdentifier, { ownerId });
+        if (added?.channel) {
+          registeredChannelDoc = { id: String(added?.id || added?.channel?.id || ""), ...added.channel };
+        }
         showToast("تمت إضافة القناة في TG Ads بنجاح");
       } else {
         showToast("يرجى إضافة بوت TG Ads كمسؤول أو إدخال معرف القناة أولاً");
@@ -1111,6 +1225,23 @@ export function initChannelsModule(apiServiceOrCtx) {
       resetChannelSetupInputsWithoutDefaults();
       panel?.classList.add("hidden");
       goToStep(1, { silent: true });
+
+      if (registeredChannelDoc && isRegisteredChannel(registeredChannelDoc)) {
+        const regId = getChannelId(registeredChannelDoc);
+        const existingIdx = moduleState.channels.findIndex((c) => getChannelId(c) === regId);
+        if (existingIdx >= 0) {
+          moduleState.channels[existingIdx] = {
+            ...moduleState.channels[existingIdx],
+            ...registeredChannelDoc
+          };
+        } else {
+          moduleState.channels = [registeredChannelDoc, ...moduleState.channels];
+        }
+        if (isContextObj) {
+          apiServiceOrCtx.myChannels = [...moduleState.channels];
+        }
+        renderMyChannelsList();
+      }
 
       await loadChannels();
       setPanelState("my-channels-panel", true);
@@ -1145,15 +1276,17 @@ export function initChannelsModule(apiServiceOrCtx) {
     try {
       const detected = await loadDetectedChannels(
         document.getElementById("channel-select-detected"),
-        { autoAdvance: true }
+        { autoAdvance: true, notifyOnError: true }
       );
       if (detected) {
-        showToast("تم التعرف على بوت TG Ads والانتقال للخطوة الثانية");
+        showToast(
+          "تم رصد القناة وبوت TG Ads كمشرف — القناة جاهزة للانتقال إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة"
+        );
       } else {
         showToast("لم يتم رصد قناة جديدة ببوت TG Ads كمسؤول بعد، تأكد من إضافته ثم أعد المحاولة");
       }
-    } catch (err) {
-      showToast(getErrorMessage(err));
+    } catch {
+      // تم عرض رسالة التنبيه مسبقاً عبر reportDetectionError
     } finally {
       checkBotNowBtn.disabled = false;
     }
@@ -1235,21 +1368,26 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (panel && !panel.classList.contains("hidden")) {
       goToStep(1, { silent: true });
       const selectEl = document.getElementById("channel-select-detected");
-      await loadDetectedChannels(selectEl, { autoAdvance: true }).catch(() => false);
+      await loadDetectedChannels(selectEl, { autoAdvance: true, notifyOnError: true }).catch(
+        () => false
+      );
     }
   });
 
   bindOnceListener(refreshDetectedBtn, "channelRefreshBound", "click", async () => {
     const selectEl = document.getElementById("channel-select-detected");
     try {
-      const detected = await loadDetectedChannels(selectEl, { autoAdvance: true });
+      const detected = await loadDetectedChannels(selectEl, {
+        autoAdvance: true,
+        notifyOnError: true
+      });
       showToast(
         detected
-          ? "تم التعرف على القناة الجديدة والانتقال للخطوة الثانية"
+          ? "تم رصد القناة وبوت TG Ads كمشرف — القناة جاهزة للانتقال إلى الخطوة 2 ثم الخطوة 3 لحفظها نهائياً في قائمة القنوات المسجلة"
           : "تم تحديث قائمة القنوات الجديدة المرصودة في TG Ads"
       );
-    } catch (err) {
-      showToast(getErrorMessage(err));
+    } catch {
+      // تم عرض رسالة التنبيه مسبقاً عبر reportDetectionError
     }
   });
 
