@@ -1,133 +1,37 @@
-import admin from "firebase-admin";
-import dotenv from "dotenv";
+import { config, BOT_USERNAME, BOT_LINK } from "./config/envConfig.js";
 
-dotenv.config();
-
-if (!admin.apps.length) {
-  const rawKey = process.env.FIREBASE_PRIVATE_KEY;
-  const privateKey = rawKey
-    ? rawKey.trim().replace(/^["']|["']$/g, "").replace(/\\n/g, "\n")
-    : undefined;
-
-  const appOptions = {};
-
-  if (
-    process.env.FIREBASE_PROJECT_ID &&
-    process.env.FIREBASE_CLIENT_EMAIL &&
-    privateKey
-  ) {
-    appOptions.credential = admin.credential.cert({
-      projectId: process.env.FIREBASE_PROJECT_ID.trim(),
-      clientEmail: process.env.FIREBASE_CLIENT_EMAIL.trim(),
-      privateKey
-    });
-  }
-
-  if (appOptions.credential) {
-    admin.initializeApp(appOptions);
-  } else {
-    admin.initializeApp();
-  }
-}
-
-export const db = admin.firestore();
-
-try {
-  db.settings({ ignoreUndefinedProperties: true });
-} catch {
-  // تجاهل في حال تم ضبط إعدادات Firestore مسبقاً
-}
-
-export const bucket = null;
-
-export const FieldValue = admin.firestore.FieldValue;
-
-// أسماء مجموعات قاعدة البيانات الموحدة لمنصة TG Ads
-export const Collections = {
-  USERS: "users",
-  CHANNELS: "channels",
-  DETECTED_CHANNELS: "detected_channels",
-  CAMPAIGNS: "campaigns",
-  DRAFTS: "campaign_drafts",
-  POST_LOGS: "post_logs",
-  TRANSACTIONS: "transactions",
-  DEPOSITS: "deposits",
-  WITHDRAWALS: "withdrawals",
-  EARNING_HOLDS: "earning_holds",
-  BUDGET_REWARD_CLAIMS: "budget_reward_claims",
-  NOTIFICATIONS: "notifications",
-  SYSTEM_HEALTH: "system_health",
-  SYSTEM_STATE: "system_state",
-  BACKUPS: "database_backups",
-  TICKETS: "support_tickets",
-  AUDIT_LOGS: "security_audit_logs"
-};
-
-// مراجع مجموعات Firestore الجاهزة للاستخدام المباشر
-export const CollectionRefs = Object.fromEntries(
-  Object.entries(Collections).map(([key, collectionName]) => [
-    key,
-    db.collection(collectionName)
-  ])
-);
-
-const cleanBotUsername = (process.env.BOT_USERNAME || "adTelega_bot")
-  .trim()
-  .replace(/^@/, "");
-
-// الثوابت والقواعد المعتمدة في منصة TG Ads والمحفظة
+// الثوابت والقواعد المعتمدة في منصة TG-Ads والمحفظة
 export const CONFIG = {
-  BOT_USERNAME: cleanBotUsername,
-  BOT_LINK: `https://t.me/${cleanBotUsername}`,
-  MIN_CPM_PRICE: 1.0,
-  MAX_CPM_PRICE: 3.0,
-  AUTO_APPROVE_SUBSCRIBERS: 1000,
-  OPEN_TARGETING_MIN_BUDGET: 1000.0,
-  REFERRAL_COMMISSION_RATE: 0.1,
-  MIN_DEPOSIT: 10.0,
-  MIN_WITHDRAWAL: 30.0,
-  WITHDRAWAL_FEE: 3.0,
-  CHANNEL_POLL_INTERVAL_MS: 3000,
-  INIT_DATA_MAX_AGE_SECONDS: 86400
+  BOT_USERNAME,
+  BOT_LINK,
+  MIN_CPM_PRICE: config.minCpmPrice,
+  MAX_CPM_PRICE: config.maxCpmPrice,
+  AUTO_APPROVE_SUBSCRIBERS: config.autoApproveSubscribers,
+  OPEN_TARGETING_MIN_BUDGET: config.openTargetingMinBudget,
+  REFERRAL_COMMISSION_RATE: config.referralCommissionRate,
+  MIN_DEPOSIT: config.minDepositUsd,
+  MIN_WITHDRAWAL: config.minWithdrawalUsd,
+  WITHDRAWAL_FEE: config.withdrawalFeeUsd,
+  CHANNEL_POLL_INTERVAL_MS: config.channelPollIntervalMs,
+  INIT_DATA_MAX_AGE_SECONDS: config.initDataMaxAgeSeconds
 };
 
 export const WALLET_CONSTANTS = {
-  DEPOSIT_NETWORK: "USDT - BEP20",
-  WITHDRAWAL_NETWORK: "USDT - TRC20",
-  DEPOSIT_ADDRESS: (
-    process.env.DEPOSIT_WALLET_BEP20 || "0xf9278f55585a0e6e35f12299493134056f2f19b0"
-  ).trim(),
+  DEPOSIT_NETWORK: config.depositNetwork,
+  WITHDRAWAL_NETWORK: config.withdrawalNetwork,
+  DEPOSIT_ADDRESS: config.depositAddress,
   MIN_DEPOSIT_USD: CONFIG.MIN_DEPOSIT,
   MIN_WITHDRAWAL_USD: CONFIG.MIN_WITHDRAWAL,
   WITHDRAWAL_FEE_USD: CONFIG.WITHDRAWAL_FEE,
-  EARNINGS_HOLD_HOURS: 24,
+  EARNINGS_HOLD_HOURS: config.earningsHoldHours,
   REFERRAL_COMMISSION_RATE: CONFIG.REFERRAL_COMMISSION_RATE,
   RECENT_TRANSACTIONS_LIMIT: 10
 };
 
-// شرائح وحالات مكافأة استهلاك الميزانية للمعلنين
 export const BUDGET_REWARD_TIERS = [
-  {
-    id: "tier_starter",
-    minBudgetUsd: 0,
-    maxBudgetUsd: 100,
-    rate: 0.05,
-    percentage: 5
-  },
-  {
-    id: "tier_growth",
-    minBudgetUsd: 100,
-    maxBudgetUsd: 1000,
-    rate: 0.1,
-    percentage: 10
-  },
-  {
-    id: "tier_scale",
-    minBudgetUsd: 1000,
-    maxBudgetUsd: null,
-    rate: 0.2,
-    percentage: 20
-  }
+  { id: "tier_starter", minBudgetUsd: 0, maxBudgetUsd: 100, rate: 0.05, percentage: 5 },
+  { id: "tier_growth", minBudgetUsd: 100, maxBudgetUsd: 1000, rate: 0.1, percentage: 10 },
+  { id: "tier_scale", minBudgetUsd: 1000, maxBudgetUsd: null, rate: 0.2, percentage: 20 }
 ];
 
 export const BUDGET_REWARD_STATUS = {
@@ -207,7 +111,6 @@ export const CAMPAIGN_STATUS = {
   ENDED: "ended"
 };
 
-// اللغات الـ 19 المعتمدة في TG Ads
 export const SUPPORTED_LANGUAGES = [
   { code: "en", name: "English", label: "🇬🇧 English" },
   { code: "zh", name: "Chinese", label: "🇨🇳 Chinese" },
@@ -230,7 +133,6 @@ export const SUPPORTED_LANGUAGES = [
   { code: "tr", name: "Turkish", label: "🇹🇷 Turkish" }
 ];
 
-// التصنيفات الـ 13 المعتمدة في TG Ads
 export const CHANNEL_CATEGORIES = [
   { id: "entertainment", name: "الترفيه", ar: "🎬 الترفيه", en: "🎬 Entertainment" },
   { id: "news", name: "الأخبار ووسائل الإعلام", ar: "📰 الأخبار ووسائل الإعلام", en: "📰 News & Media" },
@@ -246,6 +148,42 @@ export const CHANNEL_CATEGORIES = [
   { id: "sports", name: "الرياضة", ar: "⚽ الرياضة", en: "⚽ Sports" },
   { id: "other", name: "أخرى", ar: "🌐 أخرى", en: "🌐 Other" }
 ];
+
+function safeJsonParse(rawValue, fallback) {
+  if (rawValue === null || rawValue === undefined) return fallback;
+  if (typeof rawValue === "object") return rawValue;
+  if (typeof rawValue !== "string") return fallback;
+  const trimmed = rawValue.trim();
+  if (!trimmed) return fallback;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return fallback;
+  }
+}
+
+export async function logSecurityEvent(eventType, details = {}) {
+  try {
+    const safeEventType = String(eventType || "unknown_security_event").trim();
+    const safeDetails =
+      details && typeof details === "object" && !Array.isArray(details)
+        ? details
+        : { value: details };
+    const payload = {
+      timestamp: new Date().toISOString(),
+      platform: "TG-Ads",
+      eventType: safeEventType,
+      ...safeDetails
+    };
+    console.warn("[TG-Ads SECURITY_EVENT]", JSON.stringify(payload));
+  } catch (err) {
+    try {
+      console.warn("[TG-Ads SECURITY_EVENT_LOG_ERROR]", err?.message || String(err));
+    } catch (_) {
+      // تجاهل أي خطأ أثناء التسجيل لضمان عدم إيقاف التنفيذ
+    }
+  }
+}
 
 function resolveChannelLanguage(rawLanguage) {
   const normalized = String(rawLanguage || "").trim();
@@ -269,7 +207,6 @@ function resolveChannelCategory(rawCategory) {
   return matched ? matched.id : normalized;
 }
 
-// بناء رابط الإضافة المباشر للبوت كمشرف في القناة لمنصة TG Ads
 export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, startParam = "") {
   const cleanBot = String(botUsername || CONFIG.BOT_USERNAME)
     .replace(/^@/, "")
@@ -279,7 +216,6 @@ export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, start
   return `${baseUrl}&admin=post_messages+edit_messages+delete_messages`;
 }
 
-// دوال التحقق وتقريب المبالغ
 export function roundExact(amount, decimals = 6) {
   const num = Number(amount);
   if (!Number.isFinite(num)) return 0;
@@ -294,7 +230,6 @@ export function roundMoney(amount) {
   return Math.round((num + Number.EPSILON) * 100) / 100;
 }
 
-// حساب شريحة ونسبة وقيمة مكافأة استهلاك الميزانية بناءً على الميزانية الإجمالية للحملة
 export function calculateBudgetReward(budgetUsd, spentBudgetUsd = 0, isBudgetExhausted = false) {
   const safeBudget = roundMoney(Math.max(0, Number(budgetUsd) || 0));
   const safeSpent = roundMoney(Math.max(0, Number(spentBudgetUsd) || 0));
@@ -337,7 +272,6 @@ export function isValidTxid(txid) {
   );
 }
 
-// نموذج بيانات المستخدم الموحّد في TG Ads (مرتبط بـ telegram_user_id ومفصول الصلاحيات)
 export function createUserRecord(uid, data = {}) {
   const nowIso = new Date().toISOString();
   const safeUid = String(data.telegram_user_id ?? data.telegramId ?? uid ?? "").trim();
@@ -405,7 +339,44 @@ export function createUserRecord(uid, data = {}) {
   };
 }
 
-// دالة متوافقة مع الاستدعاء القديم createUserSchema(telegramUser, referrerId)
+export function mapUserRow(row) {
+  if (!row) return null;
+  const uid = String(row.telegram_user_id || "").trim();
+  const parsedFavs = safeJsonParse(row.favorite_channels, []);
+  const favs = Array.isArray(row.favorite_channels)
+    ? row.favorite_channels
+    : Array.isArray(parsedFavs)
+      ? parsedFavs
+      : [];
+  return createUserRecord(uid, {
+    telegram_user_id: uid,
+    telegramId: uid,
+    username: row.username || "",
+    firstName: row.first_name || "",
+    lastName: row.last_name || "",
+    name: row.name || "",
+    languageCode: row.language_code || "en",
+    email: row.email || "",
+    role: row.role || USER_ROLES.USER,
+    isAdmin: Boolean(row.is_admin),
+    balanceUsd: Number(row.balance_usd ?? 0),
+    pendingEarningsUsd: Number(row.pending_earnings_usd ?? 0),
+    availableEarningsUsd: Number(row.available_earnings_usd ?? 0),
+    totalSpentUsd: Number(row.total_spent_usd ?? 0),
+    totalEarnedUsd: Number(row.total_earned_usd ?? 0),
+    referralEarningsUsd: Number(row.referral_earnings_usd ?? 0),
+    claimableBudgetRewardsUsd: Number(row.claimable_budget_rewards_usd ?? 0),
+    claimedBudgetRewardsUsd: Number(row.claimed_budget_rewards_usd ?? 0),
+    referredByPublisherId: row.referred_by_publisher_id || null,
+    referredBy: row.referred_by_publisher_id || null,
+    trc20WalletAddress: row.trc20_wallet_address || "",
+    referralCode: row.referral_code || uid,
+    favoriteChannels: favs,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at
+  });
+}
+
 export function createUserSchema(telegramUser, referrerId = null) {
   const uid = String(telegramUser?.id ?? "").trim();
   const cleanRef = referrerId ? String(referrerId).trim().replace(/^ref_/i, "") : null;
@@ -421,7 +392,6 @@ export function createUserSchema(telegramUser, referrerId = null) {
   });
 }
 
-// نموذج سجل القناة المكتشفة مؤقتاً عبر my_chat_member قبل التأكيد النهائي (يحافظ على photoUrl)
 export function createDetectedChannelRecord(input = {}) {
   const now = Date.now();
   const subscribers = Number(input.subscribers ?? input.memberCount ?? 0);
@@ -453,7 +423,6 @@ export function createDetectedChannelRecord(input = {}) {
   };
 }
 
-// نموذج بيانات القناة في TG Ads (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة والخطوات الثلاث ويحفظ photoUrl)
 export function createChannelSchema(input = {}) {
   const subscribers = Number(input.subscribers ?? 0);
   const rawCpm = Number(input.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
@@ -479,6 +448,7 @@ export function createChannelSchema(input = {}) {
   );
 
   return {
+    id: String(input.id || input.chatId || "").trim(),
     chatId: String(input.chatId ?? "").trim(),
     username: String(input.username || "").replace(/^@/, "").trim(),
     title: String(input.title || "").trim(),
@@ -500,14 +470,47 @@ export function createChannelSchema(input = {}) {
     promoPostSent,
     welcomePostSent: promoPostSent,
     promoMessageId: input.promoMessageId ?? null,
+    rejectionReason: input.rejectionReason || null,
     totalViewsDelivered: Number(input.totalViewsDelivered || 0),
     totalEarned: roundMoney(input.totalEarned ?? 0),
-    createdAt: input.createdAt ?? Date.now(),
-    updatedAt: input.updatedAt ?? Date.now()
+    createdAt: Number(input.createdAt ?? Date.now()),
+    updatedAt: Number(input.updatedAt ?? Date.now())
   };
 }
 
-// نموذج بيانات الحملة الإعلانية (موحّد ومتوافق مع الاستدعاءات القديمة والجديدة وحقول مكافأة الميزانية)
+export function mapChannelRow(row) {
+  if (!row) return null;
+  const botHasAdmin = Boolean(row.bot_has_admin);
+  const promoPostSent = Boolean(row.promo_post_sent);
+  return {
+    id: String(row.id),
+    chatId: String(row.chat_id || row.id),
+    username: row.username || "",
+    title: row.title || "",
+    photoUrl: row.photo_url || "",
+    subscribers: Number(row.subscribers || 0),
+    ownerId: row.owner_id || "",
+    ownerTelegramId: row.owner_id || "",
+    cpmPrice: roundMoney(row.cpm_price ?? CONFIG.MIN_CPM_PRICE),
+    language: row.language || "ar",
+    category: row.category || "other",
+    status: row.status || CHANNEL_STATUS.PENDING_ADMIN,
+    onboardingStep: Number(row.onboarding_step || CHANNEL_ONBOARDING_STEPS.CONFIRM_REGISTRATION),
+    botHasAdmin,
+    botIsAdmin: botHasAdmin,
+    permissionsVerified: Boolean(row.permissions_verified ?? botHasAdmin),
+    discoveredViaEvent: Boolean(row.discovered_via_event ?? false),
+    promoPostSent,
+    welcomePostSent: promoPostSent,
+    promoMessageId: row.promo_message_id ?? null,
+    rejectionReason: row.rejection_reason || null,
+    totalViewsDelivered: Number(row.total_views_delivered || 0),
+    totalEarned: roundMoney(row.total_earned ?? 0),
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0)
+  };
+}
+
 export function createCampaignSchema(input = {}) {
   const cleanBudget = roundMoney(input.budgetUsd ?? input.budget ?? input.totalBudget ?? 0);
   const spentBudget = roundMoney(input.spentUsd ?? input.spentBudget ?? input.spentAmount ?? 0);
@@ -568,6 +571,7 @@ export function createCampaignSchema(input = {}) {
     Boolean(input.budgetRewardClaimed ?? input.rewardClaimed ?? false);
 
   return {
+    id: String(input.id || "").trim(),
     advertiserId,
     advertiserTelegramId: advertiserId,
     title: String(input.title || "").trim(),
@@ -586,6 +590,9 @@ export function createCampaignSchema(input = {}) {
     spentBudget,
     spentUsd: spentBudget,
     spentAmount: spentBudget,
+    settled: Boolean(input.settled ?? false),
+    settledRefundUsd: roundMoney(input.settledRefundUsd ?? 0),
+    endedAt: input.endedAt ?? null,
     budgetRewardTierId: String(input.budgetRewardTierId || rewardCalc.tierId),
     budgetRewardRate: rewardRate,
     budgetRewardPercentage: rewardPercentage,
@@ -631,12 +638,98 @@ export function createCampaignSchema(input = {}) {
       channelsPublished: Number(input.stats?.channelsPublished ?? 0),
       lastSyncAt: Number(input.stats?.lastSyncAt ?? Date.now())
     },
-    createdAt: input.createdAt ?? Date.now(),
-    updatedAt: input.updatedAt ?? Date.now()
+    createdAt: Number(input.createdAt ?? Date.now()),
+    updatedAt: Number(input.updatedAt ?? Date.now())
   };
 }
 
-// نموذج سجل مطالبة مكافأة استهلاك الميزانية (budget_reward_claims)
+export function mapCampaignRow(row) {
+  if (!row) return null;
+  const targeting = safeJsonParse(row.targeting, {});
+  const stats = safeJsonParse(row.stats, {});
+  const budgetUsd = roundMoney(row.budget_usd ?? 0);
+  const spentUsd = roundMoney(row.spent_budget_usd ?? 0);
+  const remainingBudgetUsd = roundMoney(row.remaining_budget_usd ?? 0);
+  const totalViews = Number(row.total_views ?? stats.totalViews ?? 0);
+
+  return {
+    id: String(row.id),
+    advertiserId: String(row.advertiser_id || ""),
+    advertiserTelegramId: String(row.advertiser_id || ""),
+    title: row.title || "",
+    adText: row.ad_text || "",
+    postText: row.ad_text || "",
+    content: row.ad_text || "",
+    mediaUrl: row.media_url || "",
+    mediaType: row.media_type || "none",
+    buttonText: row.button_text || "Open",
+    buttonUrl: row.button_url || "",
+    budget: budgetUsd,
+    budgetUsd,
+    totalBudget: budgetUsd,
+    remainingBudget: remainingBudgetUsd,
+    remainingBudgetUsd,
+    spentBudget: spentUsd,
+    spentUsd,
+    spentAmount: spentUsd,
+    settled: Boolean(row.settled ?? false),
+    settledRefundUsd: roundMoney(row.settled_refund_usd ?? 0),
+    endedAt: row.ended_at || null,
+    budgetRewardTierId: row.budget_reward_tier_id || "tier_starter",
+    budgetRewardRate: roundExact(row.budget_reward_rate ?? 0.05, 4),
+    budgetRewardPercentage: Number(row.budget_reward_percentage ?? 5),
+    budgetRewardAmountUsd: roundMoney(row.budget_reward_amount_usd ?? 0),
+    budgetRewardStatus: row.budget_reward_status || BUDGET_REWARD_STATUS.PENDING,
+    budgetRewardClaimed: Boolean(row.budget_reward_claimed),
+    budgetRewardClaimedAt: row.budget_reward_claimed_at || null,
+    budgetRewardClaimId: row.budget_reward_claim_id || null,
+    targeting,
+    scheduleType: row.schedule_type || "immediate",
+    scheduledAt: row.scheduled_at ?? null,
+    status: row.status || CAMPAIGN_STATUS.ACTIVE,
+    totalViews,
+    stats: {
+      totalViews,
+      channelsPublished: Number(stats.channelsPublished ?? 0),
+      lastSyncAt: Number(stats.lastSyncAt ?? row.updated_at ?? Date.now())
+    },
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0)
+  };
+}
+
+export function mapPostLogRow(row) {
+  if (!row) return null;
+  const extra = safeJsonParse(row.extra, {});
+  const views = Number(row.views ?? extra.countedViews ?? extra.trackedViews ?? 0);
+  return {
+    id: String(row.id),
+    campaignId: String(row.campaign_id || ""),
+    channelId: String(row.channel_id || ""),
+    chatId: String(row.chat_id || ""),
+    advertiserId: extra.advertiserId || "",
+    advertiserTelegramId: extra.advertiserId || "",
+    publisherId: extra.publisherId || "",
+    publisherTelegramId: extra.publisherId || "",
+    messageId: row.message_id ? Number(row.message_id) || row.message_id : null,
+    cpmPrice: Number(extra.cpmPrice ?? CONFIG.MIN_CPM_PRICE),
+    previousRunViews: Number(extra.previousRunViews ?? views),
+    countedViews: views,
+    trackedViews: views,
+    settledAmount: roundMoney(row.earned_usd ?? extra.settledAmount ?? 0),
+    unbilledCostUsd: Number(extra.unbilledCostUsd ?? 0),
+    deletedFromChannel: Boolean(extra.deletedFromChannel ?? false),
+    publishingStartedAt: extra.publishingStartedAt ?? null,
+    status: row.status || "published",
+    publishedAt: Number(extra.publishedAt ?? 0),
+    lastCheckedAt: Number(extra.lastCheckedAt ?? 0),
+    lastViewSyncAt: Number(extra.lastViewSyncAt ?? 0),
+    removedAt: extra.removedAt ?? null,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updatedAt: Number(extra.updatedAt ?? Date.now())
+  };
+}
+
 export function createBudgetRewardClaimRecord(data = {}) {
   const nowIso = new Date().toISOString();
   const userId = String(
@@ -704,7 +797,29 @@ export function createBudgetRewardClaimRecord(data = {}) {
   };
 }
 
-// نموذج حجز الأرباح لدورة 24 ساعة
+export function mapBudgetRewardClaimRow(row) {
+  if (!row) return null;
+  return createBudgetRewardClaimRecord({
+    id: row.id,
+    userId: row.user_id,
+    campaignId: row.campaign_id,
+    campaignTitle: row.campaign_title,
+    campaignBudgetUsd: row.campaign_budget_usd,
+    spentBudgetUsd: row.spent_budget_usd,
+    tierId: row.tier_id,
+    rewardRate: row.reward_rate,
+    rewardPercentage: row.reward_percentage,
+    rewardAmountUsd: row.reward_amount_usd,
+    status: row.status,
+    creditedToWallet: row.credited_to_wallet,
+    transactionId: row.transaction_id,
+    notes: row.notes,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+    claimedAt: row.claimed_at instanceof Date ? row.claimed_at.toISOString() : row.claimed_at
+  });
+}
+
 export function createEarningHoldRecord(data = {}) {
   const earnedAtDate = data.earnedAt ? new Date(data.earnedAt) : new Date();
   const safeEarnedAt = Number.isNaN(earnedAtDate.getTime())
@@ -730,7 +845,23 @@ export function createEarningHoldRecord(data = {}) {
   };
 }
 
-// نموذج المعاملة المالية
+export function mapEarningHoldRow(row) {
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    sourceType: row.source_type || "ad_payout",
+    sourceId: row.source_id || "",
+    grossAmountUsd: roundMoney(row.gross_amount_usd ?? 0),
+    commissionPaidUsd: roundMoney(row.commission_paid_usd ?? 0),
+    netAmountUsd: roundMoney(row.net_amount_usd ?? 0),
+    released: Boolean(row.released),
+    earnedAt: row.earned_at instanceof Date ? row.earned_at.toISOString() : row.earned_at,
+    releaseAt: row.release_at instanceof Date ? row.release_at.toISOString() : row.release_at,
+    releasedAt: row.released_at instanceof Date ? row.released_at.toISOString() : row.released_at
+  };
+}
+
 export function createTransactionRecord(data = {}) {
   const nowIso = new Date().toISOString();
   const amountUsd = roundMoney(data.amountUsd ?? data.amount ?? 0);
@@ -758,7 +889,53 @@ export function createTransactionRecord(data = {}) {
   };
 }
 
-// نموذج طلب السحب
+export function mapTransactionRow(row) {
+  if (!row) return null;
+  return createTransactionRecord({
+    id: row.id,
+    userId: row.user_id,
+    walletType: row.wallet_type,
+    type: row.type,
+    status: row.status,
+    amountUsd: row.amount_usd,
+    feeUsd: row.fee_usd,
+    netAmountUsd: row.net_amount_usd,
+    network: row.network,
+    address: row.address,
+    txid: row.txid,
+    campaignId: row.campaign_id,
+    rewardClaimId: row.reward_claim_id,
+    fromUserId: row.from_user_id,
+    notes: row.notes,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at
+  });
+}
+
+export function mapDepositRow(row) {
+  if (!row) return null;
+  const parsedHistory = safeJsonParse(row.step_history, []);
+  const stepHistory = Array.isArray(row.step_history)
+    ? row.step_history
+    : Array.isArray(parsedHistory)
+      ? parsedHistory
+      : [];
+  const meta = stepHistory.find((item) => item && item.transactionId) || {};
+  return {
+    id: String(row.id),
+    transactionId: row.tx_hash || meta.transactionId || null,
+    userId: String(row.user_id),
+    amountUsd: roundMoney(row.amount_usd ?? 0),
+    network: row.network || WALLET_CONSTANTS.DEPOSIT_NETWORK,
+    depositAddress: WALLET_CONSTANTS.DEPOSIT_ADDRESS,
+    txid: row.address_or_tx || "",
+    status: row.status || TRANSACTION_STATUS.PENDING,
+    adminNote: row.admin_note || "",
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at
+  };
+}
+
 export function createWithdrawalRequestRecord(data = {}) {
   const nowIso = new Date().toISOString();
   const amountUsd = roundMoney(data.amountUsd);
@@ -794,7 +971,32 @@ export function createWithdrawalRequestRecord(data = {}) {
   };
 }
 
-// نموذج تذكرة الدعم الفني الموحد (support_tickets)
+export function mapWithdrawalRow(row) {
+  if (!row) return null;
+  const parsedHistory = safeJsonParse(row.step_history, []);
+  const stepHistory = Array.isArray(row.step_history)
+    ? row.step_history
+    : Array.isArray(parsedHistory)
+      ? parsedHistory
+      : [];
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    amountUsd: roundMoney(row.amount_usd ?? 0),
+    feeUsd: roundMoney(row.fee_usd ?? WALLET_CONSTANTS.WITHDRAWAL_FEE_USD),
+    netAmountUsd: roundMoney(row.net_amount_usd ?? 0),
+    network: row.network || WALLET_CONSTANTS.WITHDRAWAL_NETWORK,
+    trc20Address: row.address_or_tx || "",
+    status: row.status || TRANSACTION_STATUS.PENDING,
+    step: row.step || "submitted",
+    stepHistory,
+    txHash: row.tx_hash || null,
+    adminNote: row.admin_note || "",
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at
+  };
+}
+
 export function createSupportTicketSchema(input = {}) {
   const nowIso = new Date().toISOString();
   const userId = String(input.userId ?? input.telegram_user_id ?? "").trim();
@@ -813,8 +1015,10 @@ export function createSupportTicketSchema(input = {}) {
   const normalizedReplies = Array.isArray(input.replies)
     ? input.replies
         .filter((r) => r && typeof r === "object")
-        .map((r) => ({
-          id: String(r.id || `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+        .map((r, index) => ({
+          id: String(
+            r.id || `rep_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 7)}`
+          ),
           sender: String(r.sender || r.senderRole || "admin").trim(),
           senderId: r.senderId ? String(r.senderId).trim() : null,
           senderName: String(r.senderName || "الإدارة").trim(),
@@ -858,96 +1062,24 @@ export function createSupportTicketSchema(input = {}) {
   };
 }
 
-// جلب سجل المستخدم بواسطة telegram_user_id بشكل آمن
-export async function getUserByTelegramId(telegramUserId) {
-  try {
-    const uid = String(telegramUserId ?? "").trim();
-    if (!uid) return null;
-
-    const snap = await db.collection(Collections.USERS).doc(uid).get();
-    if (!snap.exists) return null;
-    return snap.data() || null;
-  } catch (error) {
-    console.error("[Firestore getUserByTelegramId Error]:", error);
-    return null;
-  }
-}
-
-// إنشاء أو تحديث مستخدم تيليجرام في Firestore
-export async function upsertTelegramUser(tgUser, extraData = {}) {
-  try {
-    if (
-      !tgUser ||
-      tgUser.id === undefined ||
-      tgUser.id === null ||
-      String(tgUser.id).trim() === ""
-    ) {
-      throw new Error("Invalid Telegram user payload: missing id");
-    }
-
-    const uid = String(tgUser.id).trim();
-    const userRef = db.collection(Collections.USERS).doc(uid);
-    const snapshot = await userRef.get();
-    const nowIso = new Date().toISOString();
-
-    const profileUpdates = {
-      uid,
-      telegram_user_id: uid,
-      telegramId: uid,
-      username: tgUser.username || "",
-      firstName: tgUser.first_name || "",
-      lastName: tgUser.last_name || "",
-      languageCode: tgUser.language_code || "en",
-      updatedAt: nowIso
-    };
-
-    if (tgUser.first_name || tgUser.last_name) {
-      profileUpdates.name = [tgUser.first_name, tgUser.last_name]
-        .filter(Boolean)
-        .join(" ")
-        .trim();
-    }
-
-    if (!snapshot.exists) {
-      const baseRecord = createUserRecord(uid, {
-        ...extraData,
-        telegram_user_id: uid,
-        telegramId: uid,
-        username: tgUser.username || "",
-        firstName: tgUser.first_name || "",
-        lastName: tgUser.last_name || "",
-        languageCode: tgUser.language_code || "en",
-        createdAt: nowIso,
-        updatedAt: nowIso
-      });
-
-      await userRef.set(baseRecord);
-      return baseRecord;
-    }
-
-    await userRef.update(profileUpdates);
-    return { ...snapshot.data(), ...profileUpdates };
-  } catch (error) {
-    console.error("[Firestore upsertTelegramUser Error]:", error);
-    throw error;
-  }
-}
-
-// تسجيل الأحداث الأمنية والإدارية في Firestore لمنصة TG Ads
-export async function logSecurityEvent(eventType, details = {}) {
-  try {
-    const actorId = details?.userId ?? details?.adminId ?? details?.telegram_user_id ?? null;
-    await db.collection(Collections.AUDIT_LOGS).add({
-      platform: "TG Ads",
-      eventType: String(eventType || "UNKNOWN_EVENT"),
-      actorTelegramId: actorId ? String(actorId).trim() : null,
-      ip: details?.ip ? String(details.ip) : null,
-      path: details?.path ? String(details.path) : null,
-      details: details ?? {},
-      createdAt: new Date().toISOString(),
-      timestamp: FieldValue.serverTimestamp()
-    });
-  } catch (error) {
-    console.error("[Audit Log Error]:", error);
-  }
+export function mapSupportTicketRow(row) {
+  if (!row) return null;
+  const parsedReplies = safeJsonParse(row.replies, []);
+  const replies = Array.isArray(row.replies)
+    ? row.replies
+    : Array.isArray(parsedReplies)
+      ? parsedReplies
+      : [];
+  return createSupportTicketSchema({
+    id: row.id,
+    userId: row.user_id,
+    username: row.username,
+    name: row.name,
+    message: row.message,
+    status: row.status,
+    adminReply: row.admin_reply,
+    replies,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at
+  });
 }
