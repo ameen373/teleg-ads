@@ -1,0 +1,173 @@
+import { query, withTransaction, Tables, sanitizeDbError } from "../config/neonConfig.js";
+import { createUserRecord, mapUserRow, USER_ROLES } from "../models.js";
+
+// جلب سجل المستخدم بواسطة telegram_user_id بشكل آمن من Neon PostgreSQL
+export async function getUserByTelegramId(telegramUserId) {
+  try {
+    const uid = String(telegramUserId ?? "").trim();
+    if (!uid) return null;
+
+    const res = await query(
+      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+      [uid]
+    );
+    if (!res.rows || res.rows.length === 0) return null;
+    return mapUserRow(res.rows[0]);
+  } catch (error) {
+    const safeErr = sanitizeDbError(error);
+    console.error("[TG-Ads Neon getUserByTelegramId Error]:", safeErr.message);
+    return null;
+  }
+}
+
+// إنشاء أو تحديث مستخدم تيليجرام في Neon PostgreSQL بمعاملة آمنة
+export async function upsertTelegramUser(tgUser, extraData = {}) {
+  try {
+    if (
+      !tgUser ||
+      tgUser.id === undefined ||
+      tgUser.id === null ||
+      String(tgUser.id).trim() === ""
+    ) {
+      throw new Error("Invalid Telegram user payload: missing id");
+    }
+
+    const uid = String(tgUser.id).trim();
+    const nowIso = new Date().toISOString();
+
+    return await withTransaction(async (client) => {
+      const existingRes = await query(
+        `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+        [uid],
+        client
+      );
+
+      if (existingRes.rows.length === 0) {
+        const baseRecord = createUserRecord(uid, {
+          role: USER_ROLES.USER,
+          ...extraData,
+          telegram_user_id: uid,
+          telegramId: uid,
+          username: tgUser.username || "",
+          firstName: tgUser.first_name || "",
+          lastName: tgUser.last_name || "",
+          languageCode: tgUser.language_code || "en",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+
+        const insertRes = await query(
+          `INSERT INTO ${Tables.USERS} (
+            telegram_user_id, username, first_name, last_name, name, language_code, email,
+            role, is_admin, balance_usd, available_earnings_usd, pending_earnings_usd,
+            referral_earnings_usd, claimable_budget_rewards_usd, claimed_budget_rewards_usd,
+            total_spent_usd, total_earned_usd, referred_by_publisher_id, trc20_wallet_address,
+            referral_code, favorite_channels, created_at, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12,
+            $13, $14, $15,
+            $16, $17, $18, $19,
+            $20, $21::jsonb, $22::timestamptz, $23::timestamptz
+          ) RETURNING *`,
+          [
+            baseRecord.telegram_user_id,
+            baseRecord.username,
+            baseRecord.firstName,
+            baseRecord.lastName,
+            baseRecord.name,
+            baseRecord.languageCode,
+            baseRecord.email,
+            baseRecord.role,
+            baseRecord.isAdmin,
+            baseRecord.balanceUsd,
+            baseRecord.availableEarningsUsd,
+            baseRecord.pendingEarningsUsd,
+            baseRecord.referralEarningsUsd,
+            baseRecord.claimableBudgetRewardsUsd,
+            baseRecord.claimedBudgetRewardsUsd,
+            baseRecord.totalSpentUsd,
+            baseRecord.totalEarnedUsd,
+            baseRecord.referredByPublisherId,
+            baseRecord.trc20WalletAddress,
+            baseRecord.referralCode,
+            JSON.stringify(baseRecord.favoriteChannels || []),
+            nowIso,
+            nowIso
+          ],
+          client
+        );
+
+        return mapUserRow(insertRes.rows[0]);
+      }
+
+      const prev = mapUserRow(existingRes.rows[0]);
+      const fullName = [tgUser.first_name, tgUser.last_name]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+
+      const nextUsername = tgUser.username !== undefined ? tgUser.username || "" : prev.username;
+      const nextFirstName = tgUser.first_name !== undefined ? tgUser.first_name || "" : prev.firstName;
+      const nextLastName = tgUser.last_name !== undefined ? tgUser.last_name || "" : prev.lastName;
+      const nextLang = tgUser.language_code || prev.languageCode || "en";
+      const nextName = fullName || prev.name;
+
+      const hasProfileChanges =
+        nextUsername !== prev.username ||
+        nextFirstName !== prev.firstName ||
+        nextLastName !== prev.lastName ||
+        nextName !== prev.name ||
+        nextLang !== prev.languageCode;
+
+      if (!hasProfileChanges) {
+        return prev;
+      }
+
+      const updateRes = await query(
+        `UPDATE ${Tables.USERS}
+         SET username = $2,
+             first_name = $3,
+             last_name = $4,
+             name = $5,
+             language_code = $6,
+             updated_at = $7::timestamptz
+         WHERE telegram_user_id = $1
+         RETURNING *`,
+        [uid, nextUsername, nextFirstName, nextLastName, nextName, nextLang, nowIso],
+        client
+      );
+
+      return mapUserRow(updateRes.rows[0]);
+    });
+  } catch (error) {
+    const safeErr = sanitizeDbError(error);
+    console.error("[TG-Ads Neon upsertTelegramUser Error]:", safeErr.message);
+    throw safeErr;
+  }
+}
+
+// تسجيل الأحداث الأمنية والإدارية في Neon PostgreSQL
+export async function logSecurityEvent(eventType, details = {}) {
+  try {
+    const actorId = details?.userId ?? details?.adminId ?? details?.telegram_user_id ?? null;
+    const id = `audit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await query(
+      `INSERT INTO ${Tables.AUDIT_LOGS} (
+        id, platform, event_type, actor_telegram_id, ip, path, details, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW())`,
+      [
+        id,
+        "TG-Ads",
+        String(eventType || "UNKNOWN_EVENT"),
+        actorId ? String(actorId).trim() : null,
+        details?.ip ? String(details.ip) : null,
+        details?.path ? String(details.path) : null,
+        JSON.stringify(details ?? {})
+      ]
+    );
+  } catch (error) {
+    const safeErr = sanitizeDbError(error);
+    console.error("[TG-Ads Audit Log Error]:", safeErr.message);
+  }
+}
