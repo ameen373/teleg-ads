@@ -1,42 +1,89 @@
+
+import crypto from "crypto";
 import { BOT_TOKEN, ADMIN_IDS } from "../config/envConfig.js";
-import { collections } from "../config/firebaseConfig.js";
+import { query, Tables } from "../config/neonConfig.js";
 import { bot, telegramApi } from "./telegramBot.js";
+
+function generateNotifId() {
+  return `ntf_${crypto.randomBytes(6).toString("hex")}`;
+}
+
+function formatUsd(val) {
+  const num = Number(val);
+  return Number.isFinite(num) ? num.toFixed(2) : "0.00";
+}
+
+function formatPct(val) {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : 0;
+}
+
+async function deliverTelegramMessage(targetStr, title, message) {
+  if (!BOT_TOKEN || !targetStr || targetStr === "ADMIN" || !/^\d+$/.test(targetStr)) {
+    return;
+  }
+  const formattedText = `🔔 *${title}*\n\n${message}`;
+  try {
+    if (bot) {
+      await bot.sendMessage(targetStr, formattedText, {
+        parse_mode: "Markdown"
+      });
+    } else {
+      await telegramApi("sendMessage", {
+        chat_id: targetStr,
+        text: formattedText,
+        parse_mode: "Markdown"
+      });
+    }
+  } catch {
+    // تجاهل عند فشل التسليم المباشر أو حظر البوت أو عدم بدء المحادثة
+  }
+}
+
+async function insertNotificationRecord({
+  userId,
+  targetTelegramId,
+  title,
+  message,
+  type
+}) {
+  const id = generateNotifId();
+  const payload = {
+    id,
+    userId,
+    targetTelegramId,
+    title,
+    message,
+    type,
+    read: false,
+    createdAt: Date.now()
+  };
+
+  await query(
+    `INSERT INTO ${Tables.NOTIFICATIONS} (id, user_id, target_telegram_id, title, message, type, read, payload, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7::jsonb, NOW())`,
+    [id, userId, targetTelegramId, title, message, type, JSON.stringify(payload)]
+  );
+  return id;
+}
 
 export async function sendSystemNotification(userId, title, message, type = "info") {
   if (!userId) return;
   try {
-    const targetStr = String(userId);
-    const notifRef = collections.notifications.doc();
-    await notifRef.set({
-      id: notifRef.id,
+    const targetStr = String(userId).trim();
+    if (!targetStr) return;
+
+    await insertNotificationRecord({
       userId: targetStr,
       targetTelegramId: targetStr,
       title,
       message,
-      type,
-      read: false,
-      createdAt: Date.now()
+      type
     });
 
-    if (BOT_TOKEN && targetStr !== "ADMIN" && /^\d+$/.test(targetStr)) {
-      try {
-        if (bot) {
-          await bot.sendMessage(targetStr, `🔔 *${title}*\n\n${message}`, {
-            parse_mode: "Markdown"
-          });
-        } else {
-          await telegramApi("sendMessage", {
-            chat_id: targetStr,
-            text: `🔔 *${title}*\n\n${message}`,
-            parse_mode: "Markdown"
-          });
-        }
-      } catch {
-        // تجاهل إذا لم يبدأ المستخدم محادثة خاصة مع البوت بعد
-      }
-    }
+    await deliverTelegramMessage(targetStr, title, message);
   } catch (err) {
-    console.error("[sendSystemNotification Error]:", err.message);
+    console.error("[sendSystemNotification Error]:", err?.message || err);
   }
 }
 
@@ -46,17 +93,11 @@ export async function notifyBudgetRewardClaimable(advertiserId, details = {}) {
     const campaignTitle = String(
       details.campaignTitle || details.title || details.campaignId || "الحملة الإعلانية"
     ).trim();
-    const budgetVal = Number(details.budgetUsd ?? details.budget ?? 0);
-    const rewardPct = Number(details.rewardPercentage ?? 0);
-    const rewardAmountVal = Number(details.rewardAmountUsd ?? details.amountUsd ?? 0);
+    const budgetFormatted = formatUsd(details.budgetUsd ?? details.budget ?? 0);
+    const pctFormatted = formatPct(details.rewardPercentage ?? 0);
+    const rewardFormatted = formatUsd(details.rewardAmountUsd ?? details.amountUsd ?? 0);
 
-    const budgetFormatted = Number.isFinite(budgetVal) ? budgetVal.toFixed(2) : "0.00";
-    const rewardFormatted = Number.isFinite(rewardAmountVal)
-      ? rewardAmountVal.toFixed(2)
-      : "0.00";
-    const pctFormatted = Number.isFinite(rewardPct) ? rewardPct : 0;
-
-    const title = "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉";
+    const title = "مكافأة استهلاك الميزانية جاهزة للمطالبة!";
     const message =
       `تم استهلاك ميزانية حملتك "${campaignTitle}" ($${budgetFormatted}) بالكامل.\n` +
       `• نسبة المكافأة: ${pctFormatted}%\n` +
@@ -75,19 +116,11 @@ export async function notifyBudgetRewardClaimed(advertiserId, details = {}) {
     const campaignTitle = String(
       details.campaignTitle || details.title || details.campaignId || "الحملة الإعلانية"
     ).trim();
-    const rewardPct = Number(details.rewardPercentage ?? 0);
-    const rewardAmountVal = Number(details.rewardAmountUsd ?? details.amountUsd ?? 0);
-    const newBalanceVal = Number(details.newBalanceUsd ?? details.balanceUsd ?? 0);
+    const pctFormatted = formatPct(details.rewardPercentage ?? 0);
+    const rewardFormatted = formatUsd(details.rewardAmountUsd ?? details.amountUsd ?? 0);
+    const balanceFormatted = formatUsd(details.newBalanceUsd ?? details.balanceUsd ?? 0);
 
-    const rewardFormatted = Number.isFinite(rewardAmountVal)
-      ? rewardAmountVal.toFixed(2)
-      : "0.00";
-    const balanceFormatted = Number.isFinite(newBalanceVal)
-      ? newBalanceVal.toFixed(2)
-      : "0.00";
-    const pctFormatted = Number.isFinite(rewardPct) ? rewardPct : 0;
-
-    const title = "تمت إضافة مكافأة الميزانية إلى رصيدك! ✅";
+    const title = "تمت إضافة مكافأة الميزانية إلى رصيدك!";
     const message =
       `تم صرف مكافأة استهلاك الميزانية (${pctFormatted}%) للحملة "${campaignTitle}" بقيمة $${rewardFormatted} وإضافتها إلى رصيدك الإعلاني بنجاح.\n` +
       `• رصيدك الإعلاني الحالي: $${balanceFormatted}`;
@@ -99,13 +132,27 @@ export async function notifyBudgetRewardClaimed(advertiserId, details = {}) {
 }
 
 export async function notifyAdmins(title, message) {
-  await sendSystemNotification("ADMIN", title, message, "admin");
-  for (const adminId of ADMIN_IDS) {
-    await sendSystemNotification(adminId, title, message, "admin");
+  try {
+    await insertNotificationRecord({
+      userId: "ADMIN",
+      targetTelegramId: "ADMIN",
+      title,
+      message,
+      type: "admin"
+    });
+
+    const uniqueAdminIds = new Set(
+      (Array.isArray(ADMIN_IDS) ? ADMIN_IDS : [])
+        .map((adminId) => String(adminId || "").trim())
+        .filter(Boolean)
+    );
+
+    await Promise.allSettled(
+      Array.from(uniqueAdminIds).map((adminId) =>
+        deliverTelegramMessage(adminId, title, message)
+      )
+    );
+  } catch (err) {
+    console.error("[notifyAdmins Error]:", err?.message || err);
   }
 }
-
-// روابط الملف:
-// يستورد من: ../config/envConfig.js و../config/firebaseConfig.js و./telegramBot.js.
-// يصدّر: sendSystemNotification وnotifyBudgetRewardClaimable وnotifyBudgetRewardClaimed وnotifyAdmins.
-// يرتبط بـ: bot/botCommands.js وservices/campaignService.js وservices/walletService.js وjobs/releaseEarningsJob.js وroutes/channelRoutes.js وroutes/walletRoutes.js وroutes/supportRoutes.js وroutes/adminRoutes.js.
