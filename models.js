@@ -1,3 +1,4 @@
+
 import { config, BOT_USERNAME, BOT_LINK } from "./config/envConfig.js";
 
 // الثوابت والقواعد المعتمدة في منصة TG-Ads والمحفظة
