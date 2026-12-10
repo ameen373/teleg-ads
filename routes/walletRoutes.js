@@ -10,13 +10,21 @@ import {
   createEarningHoldRecord,
   createTransactionRecord,
   createWithdrawalRequestRecord,
+  mapUserRow,
+  mapCampaignRow,
+  mapChannelRow,
+  mapPostLogRow,
+  mapTransactionRow,
+  mapDepositRow,
+  mapWithdrawalRow,
+  mapEarningHoldRow,
   logSecurityEvent
 } from "../models.js";
 import {
   LIVE_STATS_SYNC_INTERVAL_MS,
   config
 } from "../config/envConfig.js";
-import { collections, db } from "../config/firebaseConfig.js";
+import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import {
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
@@ -40,8 +48,41 @@ import {
 
 const router = express.Router();
 
+const RECENT_LIST_LIMIT = 25;
+const STATS_COLLECTION_LIMIT = 100;
+
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+async function insertTransactionInClient(txRec, nowIso, client) {
+  await query(
+    `INSERT INTO ${Tables.TRANSACTIONS} (
+      id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+      network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+      created_at, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
+    [
+      txRec.id,
+      txRec.userId,
+      txRec.walletType,
+      txRec.type,
+      txRec.status,
+      txRec.amountUsd,
+      txRec.feeUsd,
+      txRec.netAmountUsd,
+      txRec.network,
+      txRec.address,
+      txRec.txid,
+      txRec.campaignId,
+      txRec.rewardClaimId,
+      txRec.fromUserId,
+      txRec.notes,
+      nowIso,
+      nowIso
+    ],
+    client
+  );
+}
 
 router.get(
   "/stats/live",
@@ -51,20 +92,32 @@ router.get(
       minIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS,
       force: isForceSyncRequested(req)
     });
-    await ensureUserDoc(req.uid);
-    await releaseMatureEarningsForUser(req.uid);
+    const userDocData = await ensureUserDoc(req.uid);
+    const releaseRes = await releaseMatureEarningsForUser(req.uid);
 
-    const [userSnap, campaignsSnap, channelsSnap, pubLogsSnap, advLogsSnap] = await Promise.all([
-      collections.users.doc(req.uid).get(),
-      collections.campaigns.where("advertiserId", "==", req.uid).get(),
-      collections.channels.where("ownerId", "==", req.uid).get(),
-      collections.postLogs.where("publisherId", "==", req.uid).get(),
-      collections.postLogs.where("advertiserId", "==", req.uid).get()
+    const [uRes, campRes, chRes, logsRes] = await Promise.all([
+      releaseRes?.releasedHoldsCount > 0 || !userDocData
+        ? query(`SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`, [req.uid])
+        : Promise.resolve({ rows: [] }),
+      query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE advertiser_id = $1 LIMIT $2`,
+        [req.uid, STATS_COLLECTION_LIMIT]
+      ),
+      query(
+        `SELECT * FROM ${Tables.CHANNELS} WHERE owner_id = $1 LIMIT $2`,
+        [req.uid, STATS_COLLECTION_LIMIT]
+      ),
+      query(
+        `SELECT * FROM ${Tables.POST_LOGS}
+         WHERE extra->>'publisherId' = $1 OR extra->>'advertiserId' = $1
+         LIMIT $2`,
+        [req.uid, STATS_COLLECTION_LIMIT * 2]
+      )
     ]);
 
-    const user = userSnap.data() || createUserRecord(req.uid);
+    const user = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : userDocData || createUserRecord(req.uid);
 
-    const campaigns = campaignsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const campaigns = campRes.rows.map((r) => mapCampaignRow(r));
     const activeCampaignsCount = campaigns.filter(
       (c) => String(c.status || "").toLowerCase() === "active"
     ).length;
@@ -73,25 +126,16 @@ router.get(
       0
     );
     const totalCampaignBudgetUsd = roundMoney(
-      campaigns.reduce(
-        (sum, c) => sum + Number(c.budgetUsd ?? c.totalBudget ?? c.budget ?? 0),
-        0
-      )
+      campaigns.reduce((sum, c) => sum + Number(c.budgetUsd ?? 0), 0)
     );
     const totalCampaignSpentUsd = roundMoney(
-      campaigns.reduce(
-        (sum, c) => sum + Number(c.spentUsd ?? c.spentBudget ?? c.spentAmount ?? 0),
-        0
-      )
+      campaigns.reduce((sum, c) => sum + Number(c.spentUsd ?? 0), 0)
     );
     const remainingCampaignBudgetUsd = roundMoney(
-      campaigns.reduce(
-        (sum, c) => sum + Number(c.remainingBudgetUsd ?? c.remainingBudget ?? 0),
-        0
-      )
+      campaigns.reduce((sum, c) => sum + Number(c.remainingBudgetUsd ?? 0), 0)
     );
 
-    const channels = channelsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const channels = chRes.rows.map((r) => mapChannelRow(r));
     const approvedChannelsCount = channels.filter((c) => c.status === "approved").length;
     const totalSubscribers = channels.reduce(
       (sum, c) => sum + Number(c.subscribers || 0),
@@ -104,26 +148,25 @@ router.get(
     const totalChannelEarningsUsd = roundMoney(
       channels.reduce((sum, c) => sum + Number(c.totalEarned || 0), 0)
     );
-    const activePublishedPostsCount = pubLogsSnap.docs.filter(
-      (d) => String(d.data()?.status || "").toLowerCase() === "published"
+
+    const mappedLogs = logsRes.rows.map((r) => mapPostLogRow(r));
+    const activePublishedPostsCount = mappedLogs.filter(
+      (l) => l.publisherId === req.uid && String(l.status || "").toLowerCase() === "published"
     ).length;
+    const advLogsCount = mappedLogs.filter((l) => l.advertiserId === req.uid).length;
 
     return res.json({
       success: true,
       timestamp: Date.now(),
       wallet: {
-        balanceUsd: roundMoney(user.balanceUsd ?? user.advertiserBalance ?? 0),
+        balanceUsd: roundMoney(user.balanceUsd ?? 0),
         pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
-        availableEarningsUsd: roundMoney(
-          user.availableEarningsUsd ?? user.publisherBalance ?? 0
-        ),
+        availableEarningsUsd: roundMoney(user.availableEarningsUsd ?? 0),
         totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
         totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
         referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
         claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
-        claimedBudgetRewardsUsd: roundMoney(
-          user.claimedBudgetRewardsUsd ?? user.totalBudgetRewardsClaimedUsd ?? 0
-        ),
+        claimedBudgetRewardsUsd: roundMoney(user.claimedBudgetRewardsUsd ?? 0),
         trc20WalletAddress: user.trc20WalletAddress || ""
       },
       advertiserStats: {
@@ -133,7 +176,7 @@ router.get(
         totalBudgetUsd: totalCampaignBudgetUsd,
         totalSpentUsd: totalCampaignSpentUsd,
         remainingBudgetUsd: remainingCampaignBudgetUsd,
-        publishedPostsCount: advLogsSnap.size
+        publishedPostsCount: advLogsCount
       },
       publisherStats: {
         totalChannels: channels.length,
@@ -142,9 +185,7 @@ router.get(
         totalViewsDelivered: totalPublisherViews,
         totalEarnedUsd: totalChannelEarningsUsd,
         pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
-        availableEarningsUsd: roundMoney(
-          user.availableEarningsUsd ?? user.publisherBalance ?? 0
-        ),
+        availableEarningsUsd: roundMoney(user.availableEarningsUsd ?? 0),
         referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
         activePublishedPosts: activePublishedPostsCount
       }
@@ -157,33 +198,55 @@ router.get(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
-    await ensureUserDoc(req.uid, {
+    const userDocData = await ensureUserDoc(req.uid, {
       referredBy: req.query?.ref || req.query?.referredBy
     });
-    await releaseMatureEarningsForUser(req.uid);
+    const releaseRes = await releaseMatureEarningsForUser(req.uid);
 
-    const userSnap = await collections.users.doc(req.uid).get();
-    const user = userSnap.data() || createUserRecord(req.uid);
+    const txLimit = Math.max(
+      1,
+      Number(WALLET_CONSTANTS.RECENT_TRANSACTIONS_LIMIT) || RECENT_LIST_LIMIT
+    );
 
-    const [txSnap, depositsSnap, withdrawalsSnap, holdsSnap, budgetRewards] = await Promise.all([
-      collections.transactions.where("userId", "==", req.uid).get(),
-      collections.deposits.where("userId", "==", req.uid).get(),
-      collections.withdrawals.where("userId", "==", req.uid).get(),
-      collections.earningHolds.where("userId", "==", req.uid).get(),
+    const [uRes, txRes, depRes, wdRes, holdsRes, budgetRewards] = await Promise.all([
+      releaseRes?.releasedHoldsCount > 0 || !userDocData
+        ? query(`SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`, [req.uid])
+        : Promise.resolve({ rows: [] }),
+      query(
+        `SELECT * FROM ${Tables.TRANSACTIONS} WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+        [req.uid, txLimit]
+      ),
+      query(
+        `SELECT * FROM ${Tables.DEPOSITS} WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+        [req.uid, RECENT_LIST_LIMIT]
+      ),
+      query(
+        `SELECT * FROM ${Tables.WITHDRAWALS} WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+        [req.uid, RECENT_LIST_LIMIT]
+      ),
+      query(
+        `SELECT * FROM ${Tables.EARNING_HOLDS} WHERE user_id = $1 AND released = FALSE LIMIT $2`,
+        [req.uid, RECENT_LIST_LIMIT]
+      ),
       getAdvertiserBudgetRewards(req.uid).catch(() => null)
     ]);
 
-    const recentTransactions = sortByCreatedAtDesc(
-      txSnap.docs.map((d) => d.data())
-    ).slice(0, WALLET_CONSTANTS.RECENT_TRANSACTIONS_LIMIT);
+    const user = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : userDocData || createUserRecord(req.uid);
 
-    const deposits = sortByCreatedAtDesc(depositsSnap.docs.map((d) => d.data())).slice(0, 25);
-    const withdrawals = sortByCreatedAtDesc(withdrawalsSnap.docs.map((d) => d.data())).slice(
+    const recentTransactions = sortByCreatedAtDesc(
+      txRes.rows.map((r) => mapTransactionRow(r))
+    ).slice(0, txLimit);
+
+    const deposits = sortByCreatedAtDesc(depRes.rows.map((r) => mapDepositRow(r))).slice(
       0,
-      25
+      RECENT_LIST_LIMIT
     );
-    const pendingHolds = holdsSnap.docs
-      .map((d) => d.data())
+    const withdrawals = sortByCreatedAtDesc(
+      wdRes.rows.map((r) => mapWithdrawalRow(r))
+    ).slice(0, RECENT_LIST_LIMIT);
+
+    const pendingHolds = holdsRes.rows
+      .map((r) => mapEarningHoldRow(r))
       .filter((h) => h && h.released === false)
       .sort((a, b) => toTimeMs(a?.releaseAt) - toTimeMs(b?.releaseAt));
 
@@ -192,18 +255,14 @@ router.get(
 
     return res.json({
       wallet: {
-        balanceUsd: roundMoney(user.balanceUsd ?? user.advertiserBalance ?? 0),
+        balanceUsd: roundMoney(user.balanceUsd ?? 0),
         pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
-        availableEarningsUsd: roundMoney(
-          user.availableEarningsUsd ?? user.publisherBalance ?? 0
-        ),
+        availableEarningsUsd: roundMoney(user.availableEarningsUsd ?? 0),
         totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
         totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
         referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
         claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
-        claimedBudgetRewardsUsd: roundMoney(
-          user.claimedBudgetRewardsUsd ?? user.totalBudgetRewardsClaimedUsd ?? 0
-        ),
+        claimedBudgetRewardsUsd: roundMoney(user.claimedBudgetRewardsUsd ?? 0),
         trc20WalletAddress: user.trc20WalletAddress || ""
       },
       rules: {
@@ -230,11 +289,7 @@ router.post(
   "/wallet/budget-rewards/claim",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const campaignId = (
-      req.body?.campaignId ||
-      req.query?.campaignId ||
-      ""
-    )
+    const campaignId = (req.body?.campaignId || req.query?.campaignId || "")
       .toString()
       .trim();
 
@@ -246,25 +301,24 @@ router.post(
 
     try {
       const claimResult = await claimBudgetReward(req.uid, campaignId);
-      const userSnap = await collections.users.doc(req.uid).get();
-      const user = userSnap.data() || createUserRecord(req.uid);
+      const uRes = await query(
+        `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+        [req.uid]
+      );
+      const user = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : createUserRecord(req.uid);
 
       return res.json({
         success: true,
         ...claimResult,
         wallet: {
-          balanceUsd: roundMoney(user.balanceUsd ?? user.advertiserBalance ?? 0),
+          balanceUsd: roundMoney(user.balanceUsd ?? 0),
           pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
-          availableEarningsUsd: roundMoney(
-            user.availableEarningsUsd ?? user.publisherBalance ?? 0
-          ),
+          availableEarningsUsd: roundMoney(user.availableEarningsUsd ?? 0),
           totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
           totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
           referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
           claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
-          claimedBudgetRewardsUsd: roundMoney(
-            user.claimedBudgetRewardsUsd ?? user.totalBudgetRewardsClaimedUsd ?? 0
-          ),
+          claimedBudgetRewardsUsd: roundMoney(user.claimedBudgetRewardsUsd ?? 0),
           trc20WalletAddress: user.trc20WalletAddress || ""
         }
       });
@@ -284,7 +338,9 @@ router.put(
   "/wallet/trc20-address",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const address = (req.body?.trc20WalletAddress || req.body?.address || "").toString().trim();
+    const address = (req.body?.trc20WalletAddress || req.body?.address || "")
+      .toString()
+      .trim();
 
     if (!isValidTrc20Address(address)) {
       return res.status(400).json({ error: "عنوان محفظة USDT - TRC20 غير صالح" });
@@ -292,10 +348,13 @@ router.put(
 
     await ensureUserDoc(req.uid);
     const nowIso = new Date().toISOString();
-    await collections.users.doc(req.uid).update({
-      trc20WalletAddress: address,
-      updatedAt: nowIso
-    });
+    await query(
+      `UPDATE ${Tables.USERS}
+       SET trc20_wallet_address = $2,
+           updated_at = $3::timestamptz
+       WHERE telegram_user_id = $1`,
+      [req.uid, address, nowIso]
+    );
 
     return res.json({
       success: true,
@@ -314,7 +373,7 @@ router.post(
 
     if (!Number.isFinite(amountUsd) || amountUsd < config.minDepositUsd) {
       return res.status(400).json({
-        error: `الحد الأدنى للإيداع في TG Ads هو $${config.minDepositUsd.toFixed(2)}`
+        error: `الحد الأدنى للإيداع في TG-Ads هو $${config.minDepositUsd.toFixed(2)}`
       });
     }
     if (!isValidTxid(txid)) {
@@ -323,13 +382,12 @@ router.post(
 
     await ensureUserDoc(req.uid);
 
-    const existingTxidSnap = await collections.deposits.where("txid", "==", txid).limit(1).get();
-    if (!existingTxidSnap.empty) {
-      return res.status(409).json({ error: "رقم المعاملة (TXID) مسجل مسبقاً" });
-    }
-
     const nowIso = new Date().toISOString();
-    const txidHash = crypto.createHash("sha256").update(txid.toLowerCase()).digest("hex").slice(0, 24);
+    const txidHash = crypto
+      .createHash("sha256")
+      .update(txid.toLowerCase())
+      .digest("hex")
+      .slice(0, 24);
     const depositId = `dep_${txidHash}`;
     const transactionId = generateId("tx");
 
@@ -366,16 +424,39 @@ router.post(
     });
 
     try {
-      await db.runTransaction(async (tx) => {
-        const depRef = collections.deposits.doc(depositId);
-        const existingDep = await tx.get(depRef);
-        if (existingDep.exists) {
+      await withTransaction(async (client) => {
+        const dupRes = await query(
+          `SELECT id FROM ${Tables.DEPOSITS} WHERE id = $1 OR address_or_tx = $2 LIMIT 1`,
+          [depositId, txid],
+          client
+        );
+        if (dupRes.rows.length > 0) {
           const err = new Error("رقم المعاملة (TXID) مسجل مسبقاً");
           err.statusCode = 409;
           throw err;
         }
-        tx.set(depRef, depositRecord);
-        tx.set(collections.transactions.doc(transactionId), txRecord);
+
+        await query(
+          `INSERT INTO ${Tables.DEPOSITS} (
+            id, user_id, amount_usd, fee_usd, net_amount_usd, network, address_or_tx,
+            status, step, step_history, tx_hash, admin_note, created_at, updated_at
+          ) VALUES ($1, $2, $3, 0, $3, $4, $5, $6, 'submitted', $7::jsonb, $8, '', $9::timestamptz, $10::timestamptz)`,
+          [
+            depositId,
+            req.uid,
+            amountUsd,
+            WALLET_CONSTANTS.DEPOSIT_NETWORK,
+            txid,
+            TRANSACTION_STATUS.PENDING,
+            JSON.stringify([{ transactionId, depositAddress: config.depositAddress }]),
+            transactionId,
+            nowIso,
+            nowIso
+          ],
+          client
+        );
+
+        await insertTransactionInClient(txRecord, nowIso, client);
       });
     } catch (err) {
       if (err?.statusCode === 409) {
@@ -385,7 +466,7 @@ router.post(
     }
 
     await notifyAdmins(
-      "طلب إيداع جديد USDT - BEP20 في TG Ads",
+      "طلب إيداع جديد USDT - BEP20 في TG-Ads",
       `المستخدم ${req.uid} أرسل طلب إيداع بمبلغ $${amountUsd.toFixed(2)} (TXID: ${txid}).`
     );
 
@@ -408,42 +489,45 @@ router.post(
 
     if (!Number.isFinite(amountUsd) || amountUsd < config.minWithdrawalUsd) {
       return res.status(400).json({
-        error: `الحد الأدنى للسحب في TG Ads هو $${config.minWithdrawalUsd.toFixed(2)}`
+        error: `الحد الأدنى للسحب في TG-Ads هو $${config.minWithdrawalUsd.toFixed(2)}`
       });
     }
 
     await ensureUserDoc(req.uid);
     await releaseMatureEarningsForUser(req.uid);
 
-    const userRef = collections.users.doc(req.uid);
     const nowIso = new Date().toISOString();
     const withdrawalId = generateId("wd");
     const withdrawalTxId = generateId("tx");
     const feeTxId = generateId("tx");
 
     try {
-      const result = await db.runTransaction(async (tx) => {
-        const userSnap = await tx.get(userRef);
-        if (!userSnap.exists) {
+      const result = await withTransaction(async (client) => {
+        const uRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [req.uid],
+          client
+        );
+        if (uRes.rows.length === 0) {
           throw new Error("المستخدم غير موجود");
         }
-        const userData = userSnap.data() || {};
+        const userData = mapUserRow(uRes.rows[0]);
         const targetAddress = requestedAddress || userData.trc20WalletAddress || "";
 
         if (!isValidTrc20Address(targetAddress)) {
           throw new Error("يرجى إدخال أو حفظ عنوان محفظة USDT - TRC20 صالح قبل السحب");
         }
 
-        const availableEarnings = roundMoney(
-          userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
-        );
+        const availableEarnings = roundMoney(userData.availableEarningsUsd ?? 0);
         if (availableEarnings < amountUsd) {
           throw new Error("الرصيد المتاح للسحب من الأرباح المحررة غير كافٍ");
         }
 
         const feeUsd = roundMoney(config.withdrawalFeeUsd);
         if (amountUsd <= feeUsd) {
-          throw new Error(`مبلغ السحب يجب أن يكون أكبر من رسوم السحب ($${feeUsd.toFixed(2)})`);
+          throw new Error(
+            `مبلغ السحب يجب أن يكون أكبر من رسوم السحب ($${feeUsd.toFixed(2)})`
+          );
         }
 
         const netAmountUsd = roundMoney(amountUsd - feeUsd);
@@ -503,21 +587,48 @@ router.post(
           updatedAt: nowIso
         });
 
-        tx.update(userRef, {
-          availableEarningsUsd: nextAvailable,
-          publisherBalance: nextAvailable,
-          trc20WalletAddress: targetAddress,
-          updatedAt: nowIso
-        });
-        tx.set(collections.withdrawals.doc(withdrawalId), withdrawalRecord);
-        tx.set(collections.transactions.doc(withdrawalTxId), withdrawalTx);
-        tx.set(collections.transactions.doc(feeTxId), feeTx);
+        await query(
+          `UPDATE ${Tables.USERS}
+           SET available_earnings_usd = $2,
+               trc20_wallet_address = $3,
+               updated_at = $4::timestamptz
+           WHERE telegram_user_id = $1`,
+          [req.uid, nextAvailable, targetAddress, nowIso],
+          client
+        );
+
+        await query(
+          `INSERT INTO ${Tables.WITHDRAWALS} (
+            id, user_id, amount_usd, fee_usd, net_amount_usd, network, address_or_tx,
+            status, step, step_history, tx_hash, admin_note, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13::timestamptz, $14::timestamptz)`,
+          [
+            withdrawalRecord.id,
+            withdrawalRecord.userId,
+            withdrawalRecord.amountUsd,
+            withdrawalRecord.feeUsd,
+            withdrawalRecord.netAmountUsd,
+            withdrawalRecord.network,
+            withdrawalRecord.trc20Address,
+            withdrawalRecord.status,
+            withdrawalRecord.step,
+            JSON.stringify(withdrawalRecord.stepHistory || []),
+            withdrawalRecord.txHash,
+            withdrawalRecord.adminNote,
+            nowIso,
+            nowIso
+          ],
+          client
+        );
+
+        await insertTransactionInClient(withdrawalTx, nowIso, client);
+        await insertTransactionInClient(feeTx, nowIso, client);
 
         return { withdrawal: withdrawalRecord, transaction: withdrawalTx };
       });
 
       await notifyAdmins(
-        "طلب سحب جديد USDT - TRC20 في TG Ads",
+        "طلب سحب جديد USDT - TRC20 في TG-Ads",
         `المستخدم ${req.uid} طلب سحب $${amountUsd.toFixed(2)} (الصافي $${result.withdrawal.netAmountUsd.toFixed(2)}) إلى ${result.withdrawal.trc20Address}.`
       );
 
@@ -560,28 +671,36 @@ router.post(
     const userTxId = generateId("tx");
 
     try {
-      const result = await db.runTransaction(async (tx) => {
-        const userRef = collections.users.doc(targetUserId);
-        const userSnap = await tx.get(userRef);
-        if (!userSnap.exists) {
+      const result = await withTransaction(async (client) => {
+        const uRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [targetUserId],
+          client
+        );
+        if (uRes.rows.length === 0) {
           throw new Error("المستخدم غير موجود");
         }
-        const userData = userSnap.data() || {};
+        const userData = mapUserRow(uRes.rows[0]);
 
         let referrerId =
           userData.referredBy && userData.referredBy !== targetUserId
             ? userData.referredBy
             : null;
-        let referrerSnap = null;
+        let referrerData = null;
         if (referrerId) {
-          referrerSnap = await tx.get(collections.users.doc(referrerId));
-          if (!referrerSnap.exists) {
+          const refRes = await query(
+            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            [referrerId],
+            client
+          );
+          if (refRes.rows.length > 0) {
+            referrerData = mapUserRow(refRes.rows[0]);
+          } else {
             referrerId = null;
-            referrerSnap = null;
           }
         }
 
-        const commissionAmount = referrerId
+        const commissionAmount = referrerData
           ? roundMoney(grossAmountUsd * config.referralCommissionRate)
           : 0;
         const userNetEarning = roundMoney(grossAmountUsd - commissionAmount);
@@ -614,17 +733,44 @@ router.post(
           updatedAt: nowIso
         });
 
-        tx.update(userRef, {
-          pendingEarningsUsd: roundMoney((userData.pendingEarningsUsd || 0) + userNetEarning),
-          totalEarnedUsd: roundMoney((userData.totalEarnedUsd || 0) + userNetEarning),
-          updatedAt: nowIso
-        });
-        tx.set(collections.earningHolds.doc(holdId), holdRecord);
-        tx.set(collections.transactions.doc(userTxId), userTxRecord);
+        await query(
+          `UPDATE ${Tables.USERS}
+           SET pending_earnings_usd = $2,
+               total_earned_usd = $3,
+               updated_at = $4::timestamptz
+           WHERE telegram_user_id = $1`,
+          [
+            targetUserId,
+            roundMoney((userData.pendingEarningsUsd || 0) + userNetEarning),
+            roundMoney((userData.totalEarnedUsd || 0) + userNetEarning),
+            nowIso
+          ],
+          client
+        );
+
+        await query(
+          `INSERT INTO ${Tables.EARNING_HOLDS} (
+            id, user_id, source_type, source_id, gross_amount_usd, commission_paid_usd,
+            net_amount_usd, released, earned_at, release_at, released_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8::timestamptz, $9::timestamptz, NULL)`,
+          [
+            holdRecord.id,
+            holdRecord.userId,
+            holdRecord.sourceType,
+            holdRecord.sourceId,
+            holdRecord.grossAmountUsd,
+            holdRecord.commissionPaidUsd,
+            holdRecord.netAmountUsd,
+            holdRecord.earnedAt,
+            holdRecord.releaseAt
+          ],
+          client
+        );
+
+        await insertTransactionInClient(userTxRecord, nowIso, client);
 
         let commissionRecord = null;
-        if (referrerId && referrerSnap && commissionAmount > 0) {
-          const refData = referrerSnap.data() || {};
+        if (referrerData && referrerId && commissionAmount > 0) {
           const refHoldId = generateId("hold");
           const refTxId = generateId("tx");
 
@@ -657,14 +803,43 @@ router.post(
             updatedAt: nowIso
           });
 
-          tx.update(collections.users.doc(referrerId), {
-            pendingEarningsUsd: roundMoney((refData.pendingEarningsUsd || 0) + commissionAmount),
-            totalEarnedUsd: roundMoney((refData.totalEarnedUsd || 0) + commissionAmount),
-            referralEarningsUsd: roundMoney((refData.referralEarningsUsd || 0) + commissionAmount),
-            updatedAt: nowIso
-          });
-          tx.set(collections.earningHolds.doc(refHoldId), commissionRecord);
-          tx.set(collections.transactions.doc(refTxId), refTxRecord);
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET pending_earnings_usd = $2,
+                 total_earned_usd = $3,
+                 referral_earnings_usd = $4,
+                 updated_at = $5::timestamptz
+             WHERE telegram_user_id = $1`,
+            [
+              referrerId,
+              roundMoney((referrerData.pendingEarningsUsd || 0) + commissionAmount),
+              roundMoney((referrerData.totalEarnedUsd || 0) + commissionAmount),
+              roundMoney((referrerData.referralEarningsUsd || 0) + commissionAmount),
+              nowIso
+            ],
+            client
+          );
+
+          await query(
+            `INSERT INTO ${Tables.EARNING_HOLDS} (
+              id, user_id, source_type, source_id, gross_amount_usd, commission_paid_usd,
+              net_amount_usd, released, earned_at, release_at, released_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8::timestamptz, $9::timestamptz, NULL)`,
+            [
+              commissionRecord.id,
+              commissionRecord.userId,
+              commissionRecord.sourceType,
+              commissionRecord.sourceId,
+              commissionRecord.grossAmountUsd,
+              commissionRecord.commissionPaidUsd,
+              commissionRecord.netAmountUsd,
+              commissionRecord.earnedAt,
+              commissionRecord.releaseAt
+            ],
+            client
+          );
+
+          await insertTransactionInClient(refTxRecord, nowIso, client);
         }
 
         return {
@@ -694,8 +869,3 @@ router.post(
 );
 
 export default router;
-
-// روابط الملف:
-// يستورد من: crypto وexpress و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../services/walletService.js و../services/campaignService.js و../services/referralService.js و../bot/botNotifications.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات الإحصائيات الحية والمحفظة والمطالبة بمكافآت الميزانية والإيداع والسحب وإضافة الأرباح.
-// يرتبط بـ: server.js تحت البادئة /api.
