@@ -5,10 +5,17 @@ import {
   SUPPORT_TICKET_STATUS,
   WITHDRAWAL_STEPS,
   createSupportTicketSchema,
+  mapSupportTicketRow,
+  mapCampaignRow,
+  mapChannelRow,
+  mapDepositRow,
+  mapWithdrawalRow,
+  mapUserRow,
+  mapTransactionRow,
   logSecurityEvent
 } from "../models.js";
 import { BOT_TOKEN, BOT_USERNAME } from "../config/envConfig.js";
-import { collections, db, bucket } from "../config/firebaseConfig.js";
+import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import {
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
@@ -37,9 +44,9 @@ router.get(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
-    const snap = await collections.tickets.get();
+    const tRes = await query(`SELECT * FROM ${Tables.TICKETS}`);
     const tickets = sortByCreatedAtDesc(
-      snap.docs.map((d) => createSupportTicketSchema({ id: d.id, ...d.data() }))
+      tRes.rows.map((r) => mapSupportTicketRow(r))
     );
     return res.json({ tickets });
   })
@@ -51,7 +58,9 @@ router.post(
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
     const ticketId = String(req.params.ticketId || "").trim();
-    const replyText = String(req.body?.reply ?? req.body?.message ?? "").trim().slice(0, 2000);
+    const replyText = String(req.body?.reply ?? req.body?.message ?? "")
+      .trim()
+      .slice(0, 2000);
 
     if (!ticketId) {
       return res.status(400).json({ error: "ticketId is required" });
@@ -60,18 +69,20 @@ router.post(
       return res.status(400).json({ error: "Reply message is required" });
     }
 
-    const ticketRef = collections.tickets.doc(ticketId);
-    const snap = await ticketRef.get();
-    if (!snap.exists) {
+    const tRes = await query(
+      `SELECT * FROM ${Tables.TICKETS} WHERE id = $1 LIMIT 1`,
+      [ticketId]
+    );
+    if (tRes.rows.length === 0) {
       return res.status(404).json({ error: "Support ticket not found" });
     }
 
-    const existing = createSupportTicketSchema({ id: snap.id, ...snap.data() });
+    const existing = mapSupportTicketRow(tRes.rows[0]);
     const nowIso = new Date().toISOString();
     const adminName =
       [req.tgUser?.first_name, req.tgUser?.last_name].filter(Boolean).join(" ").trim() ||
       req.tgUser?.username ||
-      "إدارة TG Ads";
+      "إدارة TG-Ads";
 
     const newReply = {
       id: generateId("rep"),
@@ -92,12 +103,21 @@ router.post(
       updatedAt: nowIso
     });
 
-    await ticketRef.update({
-      status: updatedTicket.status,
-      adminReply: updatedTicket.adminReply,
-      replies: updatedTicket.replies,
-      updatedAt: updatedTicket.updatedAt
-    });
+    await query(
+      `UPDATE ${Tables.TICKETS}
+       SET status = $2,
+           admin_reply = $3,
+           replies = $4::jsonb,
+           updated_at = $5::timestamptz
+       WHERE id = $1`,
+      [
+        ticketId,
+        updatedTicket.status,
+        updatedTicket.adminReply,
+        JSON.stringify(updatedTicket.replies || []),
+        nowIso
+      ]
+    );
 
     await logSecurityEvent("ADMIN_SUPPORT_TICKET_REPLIED", {
       adminId: req.uid,
@@ -110,7 +130,7 @@ router.post(
     if (updatedTicket.userId) {
       await sendSystemNotification(
         updatedTicket.userId,
-        "رد فريق دعم TG Ads",
+        "رد فريق دعم TG-Ads",
         `تم الرد على رسالتك:\n"${replyText}"`,
         "support_reply"
       );
@@ -129,35 +149,27 @@ router.get(
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
     await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
-    const [usersSnap, channelsSnap, campaignsCountSnap, allCampaignsSnap] = await Promise.all([
-      collections.users.count().get(),
-      collections.channels.count().get(),
-      collections.campaigns.count().get(),
-      collections.campaigns.get()
+    const [usersCountRes, channelsCountRes, campCountRes, allCampRes] = await Promise.all([
+      query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.USERS}`),
+      query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CHANNELS}`),
+      query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CAMPAIGNS}`),
+      query(`SELECT * FROM ${Tables.CAMPAIGNS}`)
     ]);
 
     const totalVolume = roundMoney(
-      allCampaignsSnap.docs.reduce((sum, docSnap) => {
-        const c = docSnap.data() || {};
+      allCampRes.rows.reduce((sum, row) => {
+        const c = mapCampaignRow(row);
         const statusLower = String(c.status || "").toLowerCase();
         if (statusLower === "draft") return sum;
-        const campaignValue = Number(
-          c.spentUsd ??
-            c.spentBudget ??
-            c.spentAmount ??
-            c.budgetUsd ??
-            c.totalBudget ??
-            c.budget ??
-            0
-        );
+        const campaignValue = Number(c.spentUsd ?? c.budgetUsd ?? 0);
         return sum + (Number.isFinite(campaignValue) && campaignValue > 0 ? campaignValue : 0);
       }, 0)
     );
 
     res.json({
-      totalUsers: usersSnap.data().count,
-      totalChannels: channelsSnap.data().count,
-      activeCampaigns: campaignsCountSnap.data().count,
+      totalUsers: Number(usersCountRes.rows[0]?.count || 0),
+      totalChannels: Number(channelsCountRes.rows[0]?.count || 0),
+      activeCampaigns: Number(campCountRes.rows[0]?.count || 0),
       totalVolume
     });
   })
@@ -170,9 +182,12 @@ router.post(
   asyncHandler(async (req, res) => {
     const syncTs = Date.now();
     setLastSyncTimestamp(syncTs);
-    await collections.systemState
-      .doc("monitoring_lock")
-      .set({ lastRunAt: syncTs }, { merge: true });
+    await query(
+      `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
+       VALUES ('monitoring_lock', $1::jsonb, NOW())
+       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [JSON.stringify({ lastRunAt: syncTs })]
+    );
     const result = await runFullMonitoringCycle();
 
     await logSecurityEvent("ADMIN_MANUAL_SYNC", {
@@ -195,20 +210,10 @@ router.get(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
-    const [pendingAdminSnap, pendingReviewSnap] = await Promise.all([
-      collections.channels.where("status", "==", "pending_admin").get(),
-      collections.channels.where("status", "==", "pending_review").get()
-    ]);
-
-    const seen = new Set();
-    const channels = [];
-    for (const d of [...pendingAdminSnap.docs, ...pendingReviewSnap.docs]) {
-      if (!seen.has(d.id)) {
-        seen.add(d.id);
-        channels.push({ id: d.id, ...d.data() });
-      }
-    }
-
+    const pendRes = await query(
+      `SELECT * FROM ${Tables.CHANNELS} WHERE status IN ('pending_admin', 'pending_review')`
+    );
+    const channels = pendRes.rows.map((r) => mapChannelRow(r));
     res.json({ channels });
   })
 );
@@ -219,17 +224,24 @@ router.post(
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
     const decision = req.body?.decision === "approve" ? "approved" : "rejected";
-    const channelRef = collections.channels.doc(req.params.id);
-    const snap = await channelRef.get();
-    if (!snap.exists) return res.status(404).json({ error: "القناة غير موجودة" });
+    const chRes = await query(
+      `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+      [String(req.params.id)]
+    );
+    if (chRes.rows.length === 0) {
+      return res.status(404).json({ error: "القناة غير موجودة" });
+    }
 
-    await channelRef.update({ status: decision, updatedAt: Date.now() });
-    const data = snap.data();
+    const data = mapChannelRow(chRes.rows[0]);
+    await query(
+      `UPDATE ${Tables.CHANNELS} SET status = $2, updated_at = $3 WHERE id = $1`,
+      [data.id, decision, Date.now()]
+    );
+
     const ownerId = data.ownerId || data.ownerTelegramId;
-
     await logSecurityEvent("ADMIN_CHANNEL_DECISION", {
       adminId: req.uid,
-      channelId: req.params.id,
+      channelId: data.id,
       ownerId,
       decision,
       ip: req.ip,
@@ -237,21 +249,21 @@ router.post(
     });
 
     if (decision === "approved") {
-      await publishPlatformFreePromo(channelRef, {
+      await publishPlatformFreePromo(data.id, {
         ...data,
         status: "approved"
       });
       await sendSystemNotification(
         ownerId,
-        "تمت الموافقة على قناتك في TG Ads",
-        `وافقت إدارة TG Ads على قناة "${data.title}" وتم نشر منشور المنصة المجاني.`,
+        "تمت الموافقة على قناتك في TG-Ads",
+        `وافقت إدارة TG-Ads على قناة "${data.title}" وتم نشر منشور المنصة المجاني.`,
         "channel_approved"
       );
     } else {
       await sendSystemNotification(
         ownerId,
-        "تم رفض القناة في TG Ads",
-        `نعتذر، تم رفض طلب قناة "${data.title}" من قِبل إدارة TG Ads.`,
+        "تم رفض القناة في TG-Ads",
+        `نعتذر، تم رفض طلب قناة "${data.title}" من قِبل إدارة TG-Ads.`,
         "channel_rejected"
       );
     }
@@ -293,39 +305,34 @@ router.post(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
-    const [channelsSnap, campaignsSnap, usersSnap] = await Promise.all([
-      collections.channels.get(),
-      collections.campaigns.get(),
-      collections.users.get()
+    const [chCount, campCount, usersCount] = await Promise.all([
+      query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CHANNELS}`),
+      query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CAMPAIGNS}`),
+      query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.USERS}`)
     ]);
 
-    const backupRef = collections.backups.doc();
+    const backupId = generateId("bkp");
     const record = {
-      id: backupRef.id,
-      platform: "TG Ads",
+      id: backupId,
+      platform: "TG-Ads",
       createdBy: req.uid,
       counts: {
-        channels: channelsSnap.size,
-        campaigns: campaignsSnap.size,
-        users: usersSnap.size
+        channels: Number(chCount.rows[0]?.count || 0),
+        campaigns: Number(campCount.rows[0]?.count || 0),
+        users: Number(usersCount.rows[0]?.count || 0)
       },
       createdAt: Date.now()
     };
 
-    if (bucket) {
-      try {
-        const filePath = `backups/backup_${Date.now()}.json`;
-        await bucket.file(filePath).save(JSON.stringify(record, null, 2), {
-          metadata: { contentType: "application/json" }
-        });
-        record.filePath = filePath;
-      } catch {}
-    }
+    await query(
+      `INSERT INTO ${Tables.BACKUPS} (id, created_by, payload, created_at)
+       VALUES ($1, $2, $3::jsonb, NOW())`,
+      [backupId, req.uid, JSON.stringify(record)]
+    );
 
-    await backupRef.set(record);
     await logSecurityEvent("ADMIN_BACKUP_CREATED", {
       adminId: req.uid,
-      backupId: backupRef.id,
+      backupId,
       ip: req.ip,
       path: req.path
     });
@@ -340,13 +347,15 @@ router.post(
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
     const { message } = req.body || {};
-    if (!message) return res.status(400).json({ error: "Broadcast message required" });
+    if (!message || !String(message).trim()) {
+      return res.status(400).json({ error: "Broadcast message required" });
+    }
 
     await logSecurityEvent("ADMIN_BROADCAST_SENT", {
       adminId: req.uid,
       ip: req.ip,
       path: req.path,
-      preview: String(message).slice(0, 80)
+      preview: String(message).trim().slice(0, 80)
     });
 
     res.json({ success: true });
@@ -358,16 +367,15 @@ router.get(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
-    const [depositsSnap, withdrawalsSnap] = await Promise.all([
-      collections.deposits.get(),
-      collections.withdrawals.get()
+    const [depRes, wdRes] = await Promise.all([
+      query(`SELECT * FROM ${Tables.DEPOSITS} ORDER BY created_at DESC LIMIT 50`),
+      query(`SELECT * FROM ${Tables.WITHDRAWALS} ORDER BY created_at DESC LIMIT 50`)
     ]);
 
-    const deposits = sortByCreatedAtDesc(depositsSnap.docs.map((d) => d.data())).slice(0, 50);
-    const withdrawals = sortByCreatedAtDesc(withdrawalsSnap.docs.map((d) => d.data())).slice(
-      0,
-      50
-    );
+    const deposits = sortByCreatedAtDesc(depRes.rows.map((r) => mapDepositRow(r))).slice(0, 50);
+    const withdrawals = sortByCreatedAtDesc(
+      wdRes.rows.map((r) => mapWithdrawalRow(r))
+    ).slice(0, 50);
 
     return res.json({
       deposits,
@@ -390,56 +398,71 @@ router.post(
     }
 
     const nowIso = new Date().toISOString();
-    const depositRef = collections.deposits.doc(depositId);
 
     try {
-      const updated = await db.runTransaction(async (tx) => {
-        const depSnap = await tx.get(depositRef);
-        if (!depSnap.exists) {
+      const updated = await withTransaction(async (client) => {
+        const depRes = await query(
+          `SELECT * FROM ${Tables.DEPOSITS} WHERE id = $1 FOR UPDATE`,
+          [depositId],
+          client
+        );
+        if (depRes.rows.length === 0) {
           throw new Error("طلب الإيداع غير موجود");
         }
-        const depData = depSnap.data() || {};
+        const depData = mapDepositRow(depRes.rows[0]);
         if (depData.status !== TRANSACTION_STATUS.PENDING) {
           throw new Error("تمت مراجعة طلب الإيداع مسبقاً");
         }
 
         const nextStatus =
           decision === "approve" ? TRANSACTION_STATUS.APPROVED : TRANSACTION_STATUS.REJECTED;
-        const userRef = collections.users.doc(depData.userId);
-        const userSnap = await tx.get(userRef);
-
-        if (!userSnap.exists) {
+        const uRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [depData.userId],
+          client
+        );
+        if (uRes.rows.length === 0) {
           throw new Error("حساب المستخدم غير موجود");
         }
 
         if (decision === "approve") {
-          const userData = userSnap.data() || {};
-          const currentBal = roundMoney(
-            userData.balanceUsd ?? userData.advertiserBalance ?? 0
-          );
+          const userData = mapUserRow(uRes.rows[0]);
+          const currentBal = roundMoney(userData.balanceUsd ?? 0);
           const nextBalance = roundMoney(currentBal + Number(depData.amountUsd || 0));
-          tx.update(userRef, {
-            balanceUsd: nextBalance,
-            advertiserBalance: nextBalance,
-            updatedAt: nowIso
-          });
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET balance_usd = $2,
+                 updated_at = $3::timestamptz
+             WHERE telegram_user_id = $1`,
+            [depData.userId, nextBalance, nowIso],
+            client
+          );
         }
 
-        tx.update(depositRef, {
-          status: nextStatus,
-          adminNote,
-          updatedAt: nowIso
-        });
+        await query(
+          `UPDATE ${Tables.DEPOSITS}
+           SET status = $2,
+               admin_note = $3,
+               updated_at = $4::timestamptz
+           WHERE id = $1`,
+          [depositId, nextStatus, adminNote, nowIso],
+          client
+        );
 
         if (depData.transactionId) {
-          tx.update(collections.transactions.doc(depData.transactionId), {
-            status: nextStatus,
-            notes:
-              decision === "approve"
-                ? `تمت الموافقة على الإيداع وإضافة $${Number(depData.amountUsd).toFixed(2)} للرصيد`
-                : `تم رفض طلب الإيداع${adminNote ? `: ${adminNote}` : ""}`,
-            updatedAt: nowIso
-          });
+          const noteText =
+            decision === "approve"
+              ? `تمت الموافقة على الإيداع وإضافة $${Number(depData.amountUsd).toFixed(2)} للرصيد`
+              : `تم رفض طلب الإيداع${adminNote ? `: ${adminNote}` : ""}`;
+          await query(
+            `UPDATE ${Tables.TRANSACTIONS}
+             SET status = $2,
+                 notes = $3,
+                 updated_at = $4::timestamptz
+             WHERE id = $1`,
+            [depData.transactionId, nextStatus, noteText, nowIso],
+            client
+          );
         }
 
         return {
@@ -462,7 +485,9 @@ router.post(
 
       await sendSystemNotification(
         updated.userId,
-        decision === "approve" ? "تمت الموافقة على الإيداع في TG Ads" : "تم رفض طلب الإيداع في TG Ads",
+        decision === "approve"
+          ? "تمت الموافقة على الإيداع في TG-Ads"
+          : "تم رفض طلب الإيداع في TG-Ads",
         decision === "approve"
           ? `تمت إضافة $${Number(updated.amountUsd).toFixed(2)} إلى رصيدك بنجاح.`
           : `تم رفض طلب الإيداع الخاص بك${adminNote ? `: ${adminNote}` : ""}.`,
@@ -496,59 +521,55 @@ router.post(
     };
 
     const nowIso = new Date().toISOString();
-    const wdRef = collections.withdrawals.doc(withdrawalId);
 
     try {
-      const wdPeekSnap = await wdRef.get();
-      if (!wdPeekSnap.exists) {
-        return res.status(400).json({ error: "طلب السحب غير موجود" });
-      }
-      const wdPeekData = wdPeekSnap.data() || {};
-
-      const matchingTxSnap = wdPeekData.userId
-        ? await collections.transactions.where("userId", "==", wdPeekData.userId).get()
-        : null;
-
-      const updated = await db.runTransaction(async (tx) => {
-        const wdSnap = await tx.get(wdRef);
-        if (!wdSnap.exists) {
+      const updated = await withTransaction(async (client) => {
+        const wdRes = await query(
+          `SELECT * FROM ${Tables.WITHDRAWALS} WHERE id = $1 FOR UPDATE`,
+          [withdrawalId],
+          client
+        );
+        if (wdRes.rows.length === 0) {
           throw new Error("طلب السحب غير موجود");
         }
-        const wdData = wdSnap.data() || {};
+        const wdData = mapWithdrawalRow(wdRes.rows[0]);
 
         if (wdData.status === "completed" || wdData.status === "rejected") {
           throw new Error("طلب السحب مغلق بالفعل");
         }
 
-        const userRef = collections.users.doc(wdData.userId);
-        const userSnap = await tx.get(userRef);
-        if (!userSnap.exists) {
+        const uRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [wdData.userId],
+          client
+        );
+        if (uRes.rows.length === 0) {
           throw new Error("المستخدم غير موجود");
         }
-        const userData = userSnap.data() || {};
+        const userData = mapUserRow(uRes.rows[0]);
 
-        const matchingDocs = matchingTxSnap
-          ? matchingTxSnap.docs.filter((docSnap) => {
-              const d = docSnap.data() || {};
-              return (
-                d.type === TRANSACTION_TYPES.WITHDRAWAL &&
-                roundMoney(d.amountUsd) === roundMoney(wdData.amountUsd) &&
-                d.address === wdData.trc20Address
-              );
-            })
-          : [];
+        const txRes = await query(
+          `SELECT * FROM ${Tables.TRANSACTIONS}
+           WHERE user_id = $1 AND type = $2 AND amount_usd = $3 AND address = $4
+           ORDER BY created_at DESC`,
+          [wdData.userId, TRANSACTION_TYPES.WITHDRAWAL, roundMoney(wdData.amountUsd), wdData.trc20Address],
+          client
+        );
+        const matchingTxs = txRes.rows.map((r) => mapTransactionRow(r));
 
         if (reject || nextStep === "rejected") {
           const refundTotal = roundMoney(wdData.amountUsd || 0);
-          const currentAvailable = roundMoney(
-            userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
-          );
+          const currentAvailable = roundMoney(userData.availableEarningsUsd ?? 0);
           const nextAvailable = roundMoney(currentAvailable + refundTotal);
-          tx.update(userRef, {
-            availableEarningsUsd: nextAvailable,
-            publisherBalance: nextAvailable,
-            updatedAt: nowIso
-          });
+
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET available_earnings_usd = $2,
+                 updated_at = $3::timestamptz
+             WHERE telegram_user_id = $1`,
+            [wdData.userId, nextAvailable, nowIso],
+            client
+          );
 
           const history = Array.isArray(wdData.stepHistory) ? [...wdData.stepHistory] : [];
           history.push({
@@ -557,30 +578,45 @@ router.post(
             timestamp: nowIso
           });
 
-          const rejectedRecord = {
+          const nextAdminNote = adminNote || wdData.adminNote || "";
+          await query(
+            `UPDATE ${Tables.WITHDRAWALS}
+             SET status = 'rejected',
+                 step = 'rejected',
+                 step_history = $2::jsonb,
+                 admin_note = $3,
+                 updated_at = $4::timestamptz
+             WHERE id = $1`,
+            [withdrawalId, JSON.stringify(history), nextAdminNote, nowIso],
+            client
+          );
+
+          const pendingTx = matchingTxs.find((t) => t.status === TRANSACTION_STATUS.PENDING);
+          if (pendingTx) {
+            await query(
+              `UPDATE ${Tables.TRANSACTIONS}
+               SET status = $2,
+                   notes = $3,
+                   updated_at = $4::timestamptz
+               WHERE id = $1`,
+              [
+                pendingTx.id,
+                TRANSACTION_STATUS.REJECTED,
+                `تم رفض طلب السحب وإعادة $${refundTotal.toFixed(2)} إلى الأرباح المتاحة`,
+                nowIso
+              ],
+              client
+            );
+          }
+
+          return {
             ...wdData,
             status: "rejected",
             step: "rejected",
             stepHistory: history,
-            adminNote: adminNote || wdData.adminNote || "",
+            adminNote: nextAdminNote,
             updatedAt: nowIso
           };
-
-          tx.update(wdRef, rejectedRecord);
-
-          for (const docSnap of matchingDocs) {
-            const d = docSnap.data() || {};
-            if (d.status === TRANSACTION_STATUS.PENDING) {
-              tx.update(docSnap.ref, {
-                status: TRANSACTION_STATUS.REJECTED,
-                notes: `تم رفض طلب السحب وإعادة $${refundTotal.toFixed(2)} إلى الأرباح المتاحة`,
-                updatedAt: nowIso
-              });
-              break;
-            }
-          }
-
-          return rejectedRecord;
         }
 
         if (!WITHDRAWAL_STEPS.includes(nextStep)) {
@@ -610,32 +646,59 @@ router.post(
           });
         }
 
-        const nextRecord = {
+        const nextTxHash = txHash || wdData.txHash || null;
+        const nextAdminNote = adminNote || wdData.adminNote || "";
+
+        await query(
+          `UPDATE ${Tables.WITHDRAWALS}
+           SET step = $2,
+               status = $3,
+               step_history = $4::jsonb,
+               tx_hash = $5,
+               admin_note = $6,
+               updated_at = $7::timestamptz
+           WHERE id = $1`,
+          [
+            withdrawalId,
+            nextStep,
+            statusMap[nextStep],
+            JSON.stringify(history),
+            nextTxHash,
+            nextAdminNote,
+            nowIso
+          ],
+          client
+        );
+
+        const activeTx = matchingTxs.find((t) => t.status !== TRANSACTION_STATUS.REJECTED);
+        if (activeTx) {
+          await query(
+            `UPDATE ${Tables.TRANSACTIONS}
+             SET status = $2,
+                 txid = $3,
+                 notes = $4,
+                 updated_at = $5::timestamptz
+             WHERE id = $1`,
+            [
+              activeTx.id,
+              txStatusMap[nextStep],
+              nextTxHash || activeTx.txid || null,
+              `${stepLabels[nextStep]} - صافي $${Number(wdData.netAmountUsd || 0).toFixed(2)}`,
+              nowIso
+            ],
+            client
+          );
+        }
+
+        return {
           ...wdData,
           step: nextStep,
           status: statusMap[nextStep],
           stepHistory: history,
-          txHash: txHash || wdData.txHash || null,
-          adminNote: adminNote || wdData.adminNote || "",
+          txHash: nextTxHash,
+          adminNote: nextAdminNote,
           updatedAt: nowIso
         };
-
-        tx.update(wdRef, nextRecord);
-
-        for (const docSnap of matchingDocs) {
-          const d = docSnap.data() || {};
-          if (d.status !== TRANSACTION_STATUS.REJECTED) {
-            tx.update(docSnap.ref, {
-              status: txStatusMap[nextStep],
-              txid: txHash || d.txid || null,
-              notes: `${stepLabels[nextStep]} - صافي $${Number(wdData.netAmountUsd || 0).toFixed(2)}`,
-              updatedAt: nowIso
-            });
-            break;
-          }
-        }
-
-        return nextRecord;
       });
 
       await logSecurityEvent("ADMIN_WITHDRAWAL_STEP_UPDATED", {
@@ -644,27 +707,23 @@ router.post(
         targetUserId: updated.userId,
         step: updated.step,
         status: updated.status,
+        rejected: Boolean(reject || nextStep === "rejected"),
         ip: req.ip,
         path: req.path
       });
 
       await sendSystemNotification(
         updated.userId,
-        "تحديث حالة طلب السحب في TG Ads",
-        `حالة طلب السحب بمبلغ $${Number(updated.amountUsd).toFixed(2)}: ${stepLabels[updated.step] || updated.step}`,
+        "تحديث حالة طلب السحب في TG-Ads",
+        `تم تحديث حالة طلب السحب (${withdrawalId}) إلى: ${stepLabels[updated.step] || updated.step}.`,
         "wallet"
       );
 
       return res.json({ success: true, withdrawal: updated });
     } catch (err) {
-      return res.status(400).json({ error: err.message || "تعذر تحديث خطوة السحب" });
+      return res.status(400).json({ error: err.message || "تعذر تحديث مرحلة السحب" });
     }
   })
 );
 
 export default router;
-
-// روابط الملف:
-// يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../bot/telegramBot.js و../bot/botNotifications.js و../services/channelService.js و../services/walletService.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات لوحة الإدارة الحصرية للمالك.
-// يرتبط بـ: server.js تحت البادئة /api.
