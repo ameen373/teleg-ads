@@ -1,5 +1,7 @@
 import { BOT_USERNAME } from "../config/envConfig.js";
 
+const PLATFORM_BRAND_NAME = "TG-Ads";
+
 export function escapeHtmlAttr(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -44,11 +46,11 @@ export function buildPromoBody(brandLabel, lang = "ar") {
 
 export function buildPlatformPromoText(publisherId = "", lang = "ar") {
   const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
-  return buildPromoBody(`<a href="${refLink}">TG Ads</a>`, lang);
+  return buildPromoBody(`<a href="${refLink}">${PLATFORM_BRAND_NAME}</a>`, lang);
 }
 
 export function buildPlainInviteText(lang = "ar") {
-  return buildPromoBody("TG Ads", lang);
+  return buildPromoBody(PLATFORM_BRAND_NAME, lang);
 }
 
 export function buildOpenButtonMarkup(publisherId = "") {
@@ -104,10 +106,5 @@ export function formatAdvertiserPost(campaign, publisherId) {
     postContent = escapeHtmlText(rawBody);
   }
 
-  return `${postContent}\n\n—\nPowered by <a href="${refLink}">TG Ads</a>`;
+  return `${postContent}\n\n—\nPowered by <a href="${refLink}">${PLATFORM_BRAND_NAME}</a>`;
 }
-
-// روابط الملف:
-// يستورد من: ../config/envConfig.js (BOT_USERNAME).
-// يصدّر: escapeHtmlAttr, escapeHtmlText, normalizeReferralCode, buildReferralLink, buildPromoBody, buildPlatformPromoText, buildPlainInviteText, buildOpenButtonMarkup, buildReferralInvitePayload, formatAdvertiserPost.
-// يرتبط بـ: services/channelService.js وservices/campaignService.js وbot/botCommands.js وroutes/referralRoutes.js وroutes/appRoutes.js وroutes/walletRoutes.js.
