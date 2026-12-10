@@ -1,6 +1,6 @@
-import { CONFIG, createChannelSchema } from "../models.js";
+import { CONFIG, createChannelSchema, mapChannelRow } from "../models.js";
 import { BOT_TOKEN, BOT_USERNAME } from "../config/envConfig.js";
-import { collections } from "../config/firebaseConfig.js";
+import { query, Tables } from "../config/neonConfig.js";
 import { telegramApi } from "../bot/telegramBot.js";
 import {
   buildOpenButtonMarkup,
@@ -15,7 +15,6 @@ export function isBotMemberAuthorized(member) {
   );
 }
 
-// إرجاع رابط بروكسي API يعمل على Vercel دون الاعتماد على ملفات مؤقتة محلية
 export async function resolveTelegramChatPhotoUrl(chatInfo, fallbackUrl = "") {
   const safeFallback = String(fallbackUrl || "").trim();
   const fileId = chatInfo?.photo?.big_file_id || chatInfo?.photo?.small_file_id;
@@ -48,7 +47,13 @@ export async function fetchTelegramChannelSnapshot(chatId, botId = null, existin
   };
 }
 
-export async function publishPlatformFreePromo(channelRef, channelData) {
+export async function publishPlatformFreePromo(channelIdOrRef, channelData) {
+  const channelId =
+    typeof channelIdOrRef === "string"
+      ? channelIdOrRef
+      : String(channelIdOrRef?.id || channelData?.id || "");
+  if (!channelId) return;
+
   const alreadySent = Boolean(channelData.promoPostSent || channelData.welcomePostSent);
   const hasAdmin = Boolean(channelData.botHasAdmin ?? channelData.botIsAdmin);
   if (!BOT_TOKEN || alreadySent || !hasAdmin) return;
@@ -64,29 +69,34 @@ export async function publishPlatformFreePromo(channelRef, channelData) {
       reply_markup: buildOpenButtonMarkup(ownerId)
     });
 
-    await channelRef.update({
-      promoPostSent: true,
-      welcomePostSent: true,
-      promoMessageId: sentMsg.message_id || null,
-      welcomeMessageId: sentMsg.message_id || null,
-      updatedAt: Date.now()
-    });
+    await query(
+      `UPDATE ${Tables.CHANNELS}
+       SET promo_post_sent = TRUE,
+           promo_message_id = $2,
+           updated_at = $3
+       WHERE id = $1`,
+      [channelId, sentMsg.message_id ? String(sentMsg.message_id) : null, Date.now()]
+    );
   } catch (err) {
-    console.error("Error publishing TG Ads promo:", err.message);
+    console.error("[TG-Ads] Error publishing platform promo:", err.message);
   }
 }
 
 export async function syncChannelFromTelegram(channelDocId, channelData) {
   const chat = await telegramApi("getChat", { chat_id: channelData.chatId });
+  const nowTs = Date.now();
 
   if (chat.type !== "channel" || !chat.username) {
-    await collections.channels.doc(channelDocId).update({
-      status: "rejected",
-      botHasAdmin: false,
-      botIsAdmin: false,
-      rejectionReason: "private_or_non_public_channel",
-      updatedAt: Date.now()
-    });
+    await query(
+      `UPDATE ${Tables.CHANNELS}
+       SET status = 'rejected',
+           bot_has_admin = FALSE,
+           permissions_verified = FALSE,
+           rejection_reason = 'private_or_non_public_channel',
+           updated_at = $2
+       WHERE id = $1`,
+      [channelDocId, nowTs]
+    );
     return { valid: false, reason: "private_or_non_public_channel" };
   }
 
@@ -114,36 +124,61 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
   }
 
-  const updatedFields = {
-    title: chat.title || channelData.title,
-    username: chat.username,
-    photoUrl: photoUrl || channelData.photoUrl || "",
-    subscribers,
-    botHasAdmin: isAdmin,
-    botIsAdmin: isAdmin,
-    status: nextStatus,
-    updatedAt: Date.now()
-  };
+  const nextTitle = chat.title || channelData.title;
+  const nextPhotoUrl = photoUrl || channelData.photoUrl || "";
 
-  const docRef = collections.channels.doc(channelDocId);
-  await docRef.update(updatedFields);
+  await query(
+    `UPDATE ${Tables.CHANNELS}
+     SET title = $2,
+         username = $3,
+         photo_url = $4,
+         subscribers = $5,
+         bot_has_admin = $6,
+         permissions_verified = $6,
+         status = $7,
+         updated_at = $8
+     WHERE id = $1`,
+    [
+      channelDocId,
+      nextTitle,
+      chat.username,
+      nextPhotoUrl,
+      subscribers,
+      isAdmin,
+      nextStatus,
+      nowTs
+    ]
+  );
 
-  const merged = { ...channelData, ...updatedFields, id: channelDocId };
+  const freshRes = await query(
+    `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+    [channelDocId]
+  );
+  const merged = freshRes.rows[0]
+    ? mapChannelRow(freshRes.rows[0])
+    : {
+        ...channelData,
+        title: nextTitle,
+        username: chat.username,
+        photoUrl: nextPhotoUrl,
+        subscribers,
+        botHasAdmin: isAdmin,
+        botIsAdmin: isAdmin,
+        status: nextStatus,
+        updatedAt: nowTs,
+        id: channelDocId
+      };
+
   if (
     merged.status === "approved" &&
     merged.botHasAdmin &&
     !merged.promoPostSent &&
     !merged.welcomePostSent
   ) {
-    await publishPlatformFreePromo(docRef, merged);
+    await publishPlatformFreePromo(channelDocId, merged);
   }
 
   return { valid: true, channel: merged };
 }
 
 export { createChannelSchema, BOT_USERNAME };
-
-// روابط الملف:
-// يستورد من: ../models.js و../config/envConfig.js و../config/firebaseConfig.js و../bot/telegramBot.js و./referralService.js.
-// يصدّر: isBotMemberAuthorized, resolveTelegramChatPhotoUrl, fetchTelegramChannelSnapshot, publishPlatformFreePromo, syncChannelFromTelegram, createChannelSchema, BOT_USERNAME.
-// يرتبط بـ: bot/botCommands.js وjobs/releaseEarningsJob.js وroutes/channelRoutes.js وroutes/adminRoutes.js.
