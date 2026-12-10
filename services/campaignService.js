@@ -50,43 +50,6 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
-export function isValidTelegramButtonUrl(rawUrl) {
-  const value = String(rawUrl || "").trim();
-  if (!value) return false;
-  if (/^tg:\/\/\S+$/i.test(value)) {
-    return true;
-  }
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return false;
-    }
-    if (!parsed.hostname || !parsed.hostname.includes(".")) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function isValidMediaUrl(rawUrl) {
-  const value = String(rawUrl || "").trim();
-  if (!value) return false;
-  if (extractTelegramFilePathFromUrl(value)) {
-    return true;
-  }
-  if (value.startsWith("/")) {
-    return false;
-  }
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
 export function detectMediaKind(mimeType = "", fileName = "") {
   const cleanMime = String(mimeType || "").trim().toLowerCase();
   const cleanName = String(fileName || "").trim().toLowerCase();
@@ -145,10 +108,6 @@ export function extractTelegramFilePathFromUrl(mediaUrl) {
 
 export async function buildTelegramMediaInput(mediaUrl, mediaType = "photo") {
   const safeUrl = String(mediaUrl || "").trim();
-  if (!isValidMediaUrl(safeUrl)) {
-    throw new Error(`Invalid or unsafe mediaUrl: ${safeUrl || "<empty>"}`);
-  }
-
   const kind = mediaType === "video" ? "video" : "photo";
   const tgFilePath = extractTelegramFilePathFromUrl(safeUrl);
 
@@ -539,7 +498,7 @@ export async function syncCampaignPublishedStats(campaignId) {
 
 export async function removeCampaignPostsFromChannels(campaignId, mode = "paused", deleteLogs = false) {
   const safeCampaignId = String(campaignId || "").trim();
-  if (!safeCampaignId) return { removedCount: 0, deletedLogsCount: 0, errors: [] };
+  if (!safeCampaignId) return { removedCount: 0, deletedLogsCount: 0 };
 
   const logsRes = await query(
     `SELECT * FROM ${Tables.POST_LOGS} WHERE campaign_id = $1 LIMIT $2`,
@@ -548,7 +507,6 @@ export async function removeCampaignPostsFromChannels(campaignId, mode = "paused
 
   let removedCount = 0;
   let deletedLogsCount = 0;
-  const errors = [];
 
   for (const row of logsRes.rows) {
     const log = mapPostLogRow(row);
@@ -562,18 +520,10 @@ export async function removeCampaignPostsFromChannels(campaignId, mode = "paused
           message_id: messageId
         });
       } catch (err) {
-        const errMsg = err?.message || String(err);
         console.error(
-          `[TG-Ads removeCampaignPostsFromChannels deleteMessage Error] (campaign=${safeCampaignId}, channel=${log.channelId}, chat=${chatId}, msg=${messageId}):`,
-          errMsg
+          `[TG-Ads removeCampaignPostsFromChannels deleteMessage Error] (${safeCampaignId} / ${chatId}):`,
+          err.message
         );
-        errors.push({
-          logId: log.id,
-          channelId: log.channelId,
-          chatId,
-          messageId,
-          error: errMsg
-        });
       }
     }
 
@@ -612,7 +562,7 @@ export async function removeCampaignPostsFromChannels(campaignId, mode = "paused
     }
   }
 
-  return { removedCount, deletedLogsCount, errors };
+  return { removedCount, deletedLogsCount };
 }
 
 function toPlainCampaign(campaignInput) {
@@ -639,36 +589,22 @@ function toPlainChannel(channelInput) {
 
 export async function publishCampaignToChannel(campaignInput, channelInput, options = {}) {
   const skipStatsSync = Boolean(options?.skipStatsSync);
-  if (!BOT_TOKEN) {
-    const errMsg = "BOT_TOKEN is not configured";
-    console.warn(`[TG-Ads publishCampaignToChannel] skipped: ${errMsg}`);
-    return { ok: false, reason: "bot_not_configured", error: errMsg };
-  }
+  if (!BOT_TOKEN) return { ok: false, reason: "bot_not_configured" };
 
   const campaign = toPlainCampaign(campaignInput);
   const channel = toPlainChannel(channelInput);
   if (!campaign?.id || !channel?.id) {
-    const errMsg = `Invalid campaign or channel entity (campaignId=${campaign?.id || "missing"}, channelId=${channel?.id || "missing"})`;
-    console.warn(`[TG-Ads publishCampaignToChannel] ${errMsg}`);
-    return { ok: false, reason: "invalid_entities", error: errMsg };
+    return { ok: false, reason: "invalid_entities" };
   }
 
   const statusLower = String(campaign.status || "").toLowerCase();
   if (statusLower !== "active") {
-    return {
-      ok: false,
-      reason: "campaign_not_active",
-      error: `Campaign "${campaign.id}" status is "${campaign.status || "unknown"}"`
-    };
+    return { ok: false, reason: "campaign_not_active" };
   }
 
   const hasAdmin = Boolean(channel.botHasAdmin ?? channel.botIsAdmin);
   if (!hasAdmin || channel.status !== "approved") {
-    return {
-      ok: false,
-      reason: "channel_not_eligible",
-      error: `Channel "${channel.id}" not eligible (status=${channel.status || "unknown"}, botHasAdmin=${hasAdmin})`
-    };
+    return { ok: false, reason: "channel_not_eligible" };
   }
 
   const remaining = Number(
@@ -676,13 +612,8 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
       campaign.remainingBudget ??
       Number(campaign.budget || 0) - Number(campaign.spentAmount || 0)
   );
-  const minRequiredBudget = Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE);
-  if (remaining < minRequiredBudget) {
-    return {
-      ok: false,
-      reason: "insufficient_budget",
-      error: `Remaining budget (${remaining}) is less than channel CPM (${minRequiredBudget})`
-    };
+  if (remaining < Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE)) {
+    return { ok: false, reason: "insufficient_budget" };
   }
 
   const logId = `${campaign.id}_${channel.id}`;
@@ -696,20 +627,12 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     ]);
 
     if (campRes.rows.length === 0) {
-      return {
-        acquired: false,
-        reason: "campaign_not_found",
-        error: `Campaign "${campaign.id}" not found in database`
-      };
+      return { acquired: false, reason: "campaign_not_found" };
     }
 
     const freshCamp = mapCampaignRow(campRes.rows[0]);
     if (String(freshCamp.status || "").toLowerCase() !== "active") {
-      return {
-        acquired: false,
-        reason: "campaign_not_active",
-        error: `Campaign "${campaign.id}" status is "${freshCamp.status}"`
-      };
+      return { acquired: false, reason: "campaign_not_active" };
     }
 
     const freshRemaining = Number(
@@ -717,12 +640,8 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         freshCamp.remainingBudget ??
         Number(freshCamp.budget || 0) - Number(freshCamp.spentAmount || 0)
     );
-    if (freshRemaining < minRequiredBudget) {
-      return {
-        acquired: false,
-        reason: "insufficient_budget",
-        error: `Fresh remaining budget (${freshRemaining}) is less than channel CPM (${minRequiredBudget})`
-      };
+    if (freshRemaining < Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE)) {
+      return { acquired: false, reason: "insufficient_budget" };
     }
 
     const nowTs = Date.now();
@@ -744,22 +663,14 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
       const existingStatus = String(existingData.status || "").toLowerCase();
 
       if (existingStatus === "published" && existingData.messageId) {
-        return {
-          acquired: false,
-          reason: "already_published",
-          error: `Post already published (messageId=${existingData.messageId})`
-        };
+        return { acquired: false, reason: "already_published" };
       }
 
       if (
         existingStatus === "publishing" &&
         nowTs - Number(existingData.publishingStartedAt || 0) < 60000
       ) {
-        return {
-          acquired: false,
-          reason: "publish_in_progress",
-          error: "Another publish operation is currently in progress"
-        };
+        return { acquired: false, reason: "publish_in_progress" };
       }
 
       prevExtra = parseJsonSafe(rawLog.extra, {});
@@ -813,11 +724,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   });
 
   if (!lockOutcome.acquired) {
-    return {
-      ok: false,
-      reason: lockOutcome.reason,
-      error: lockOutcome.error || lockOutcome.reason
-    };
+    return { ok: false, reason: lockOutcome.reason };
   }
 
   const {
@@ -830,54 +737,22 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   } = lockOutcome;
 
   const formattedText = formatAdvertiserPost(campaign, publisherId);
-  const rawButtonText = String(campaign.buttonText || "").trim();
-  const fallbackReferralUrl = buildReferralLink(publisherId);
-  const candidateButtonUrl = String(campaign.buttonUrl || "").trim();
-
-  let resolvedButtonUrl = "";
-  if (rawButtonText) {
-    if (isValidTelegramButtonUrl(candidateButtonUrl)) {
-      resolvedButtonUrl = candidateButtonUrl;
-    } else {
-      if (candidateButtonUrl) {
-        console.warn(
-          `[TG-Ads publishCampaignToChannel invalid buttonUrl] (campaign=${campaign.id}, channel=${channel.id}): "${candidateButtonUrl}" is invalid; falling back to referral link.`
-        );
-      }
-      if (isValidTelegramButtonUrl(fallbackReferralUrl)) {
-        resolvedButtonUrl = fallbackReferralUrl;
-      } else {
-        console.warn(
-          `[TG-Ads publishCampaignToChannel invalid fallback buttonUrl] (campaign=${campaign.id}, channel=${channel.id}): "${fallbackReferralUrl}" is invalid; omitting inline button.`
-        );
-      }
-    }
-  }
-
-  const replyMarkup =
-    rawButtonText && resolvedButtonUrl
-      ? {
-          inline_keyboard: [
-            [
-              {
-                text: rawButtonText,
-                url: resolvedButtonUrl
-              }
-            ]
+  const replyMarkup = campaign.buttonText
+    ? {
+        inline_keyboard: [
+          [
+            {
+              text: campaign.buttonText,
+              url: campaign.buttonUrl || buildReferralLink(publisherId)
+            }
           ]
-        }
-      : undefined;
-
-  const hasValidMediaUrl = Boolean(campaign.mediaUrl && isValidMediaUrl(campaign.mediaUrl));
-  if (campaign.mediaUrl && !hasValidMediaUrl) {
-    console.warn(
-      `[TG-Ads publishCampaignToChannel invalid mediaUrl] (campaign=${campaign.id}, channel=${channel.id}): "${campaign.mediaUrl}" is invalid or unsafe; sending text post instead.`
-    );
-  }
+        ]
+      }
+    : undefined;
 
   let sentMessage;
   try {
-    if (campaign.mediaType === "photo" && hasValidMediaUrl) {
+    if (campaign.mediaType === "photo" && campaign.mediaUrl) {
       const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "photo");
       if (mediaInput.isBlob) {
         const formData = new FormData();
@@ -898,7 +773,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           ...(replyMarkup ? { reply_markup: replyMarkup } : {})
         });
       }
-    } else if (campaign.mediaType === "video" && hasValidMediaUrl) {
+    } else if (campaign.mediaType === "video" && campaign.mediaUrl) {
       const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "video");
       if (mediaInput.isBlob) {
         const formData = new FormData();
@@ -929,31 +804,16 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
       });
     }
   } catch (sendErr) {
-    const errMsg = sendErr?.message || String(sendErr);
-    console.error(
-      `[TG-Ads publishCampaignToChannel telegramApi error] (campaign=${campaign.id}, channel=${channel.id}, chat=${channel.chatId}):`,
-      errMsg
-    );
     const revertExtra = {
       ...baseExtra,
       publishingStartedAt: null,
-      lastPublishError: errMsg,
       updatedAt: Date.now()
     };
     await query(
       `UPDATE ${Tables.POST_LOGS} SET status = $2, extra = $3::jsonb, updated_at = NOW() WHERE id = $1`,
       [logId, prevStatus, JSON.stringify(revertExtra)]
-    ).catch((revertErr) => {
-      console.error(
-        `[TG-Ads publishCampaignToChannel revert error] (log=${logId}):`,
-        revertErr?.message || revertErr
-      );
-    });
-    return {
-      ok: false,
-      reason: "telegram_send_failed",
-      error: errMsg
-    };
+    ).catch(() => {});
+    throw sendErr;
   }
 
   const nowTs = Date.now();
@@ -969,7 +829,6 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     unbilledCostUsd: preservedUnbilledCostUsd,
     deletedFromChannel: false,
     publishingStartedAt: null,
-    lastPublishError: null,
     publishedAt: baseExtra.publishedAt || nowTs,
     lastCheckedAt: nowTs,
     lastViewSyncAt: nowTs,
@@ -1008,12 +867,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
       isRepublish ? "إعادة نشر إعلان في قناتك عبر TG-Ads" : "نشر إعلان جديد في قناتك عبر TG-Ads",
       `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع حماية المحتوى وربط الإحالة.`,
       "campaign"
-    ).catch((notifErr) => {
-      console.error(
-        `[TG-Ads publishCampaignToChannel notification error] (publisher=${publisherId}, campaign=${campaign.id}):`,
-        notifErr?.message || notifErr
-      );
-    });
+    );
   }
 
   return { ok: true, messageId: sentMessage.message_id };
@@ -1033,37 +887,7 @@ function matchesSpecificChannel(specificIds, ch) {
       .map(normalizeChannelIdentifier)
       .filter(Boolean)
   );
-  return specificIds.some((id) => {
-    const normId = normalizeChannelIdentifier(id);
-    return normId && candidateIdentifiers.has(normId);
-  });
-}
-
-function normalizePriceRange(rawMin, rawMax, defaultMin, defaultMax) {
-  let minVal = Number(rawMin);
-  let maxVal = Number(rawMax);
-  const hasMin = Number.isFinite(minVal);
-  const hasMax = Number.isFinite(maxVal);
-
-  if (!hasMin && !hasMax) {
-    return { minPrice: Number(defaultMin), maxPrice: Number(defaultMax), swapped: false };
-  }
-  if (!hasMin && hasMax) {
-    minVal = Number(defaultMin);
-    if (minVal > maxVal) {
-      minVal = Math.min(Number(defaultMin), maxVal);
-    }
-    return { minPrice: minVal, maxPrice: maxVal, swapped: false };
-  }
-  if (hasMin && !hasMax) {
-    maxVal = Math.max(Number(defaultMax), minVal);
-    return { minPrice: minVal, maxPrice: maxVal, swapped: false };
-  }
-
-  if (minVal > maxVal) {
-    return { minPrice: maxVal, maxPrice: minVal, swapped: true };
-  }
-  return { minPrice: minVal, maxPrice: maxVal, swapped: false };
+  return specificIds.some((id) => candidateIdentifiers.has(normalizeChannelIdentifier(id)));
 }
 
 export async function dispatchCampaign(campaignInput) {
@@ -1079,12 +903,7 @@ export async function dispatchCampaign(campaignInput) {
   }
 
   if (!campaign?.id) {
-    return {
-      eligibleChannelsCount: 0,
-      publishedChannelsCount: 0,
-      reason: "invalid_campaign",
-      failures: []
-    };
+    return { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
   }
 
   const statusLower = String(campaign.status || "").toLowerCase();
@@ -1094,24 +913,8 @@ export async function dispatchCampaign(campaignInput) {
     campaign.remainingBudgetUsd ?? Math.max(0, budgetUsd - spentUsd)
   );
 
-  if (statusLower !== "active") {
-    return {
-      eligibleChannelsCount: 0,
-      publishedChannelsCount: 0,
-      reason: "campaign_not_active",
-      error: `Campaign "${campaign.id}" status is "${campaign.status || "unknown"}"`,
-      failures: []
-    };
-  }
-
-  if (budgetUsd > 0 && remainingBudget <= 0) {
-    return {
-      eligibleChannelsCount: 0,
-      publishedChannelsCount: 0,
-      reason: "budget_exhausted",
-      error: `Campaign "${campaign.id}" remaining budget is ${remainingBudget}`,
-      failures: []
-    };
+  if (statusLower !== "active" || (budgetUsd > 0 && remainingBudget <= 0)) {
+    return { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
   }
 
   const t = campaign.targeting || {};
@@ -1133,36 +936,26 @@ export async function dispatchCampaign(campaignInput) {
     : Array.isArray(campaign.selectedChannelIds)
       ? campaign.selectedChannelIds
       : [];
-  const hasSpecificChannels = specificIds.length > 0;
-  const exclusiveSpecificOnly = Boolean(
-    t.specificChannelsOnly ?? campaign.specificChannelsOnly ?? false
-  );
   const hasOpenTargeting =
     Boolean(t.openTargeting || campaign.openTargeting) &&
     budgetUsd > CONFIG.OPEN_TARGETING_MIN_BUDGET;
 
-  const { minPrice, maxPrice, swapped } = normalizePriceRange(
-    t.minPrice ?? campaign.targetPriceMin,
-    t.maxPrice ?? campaign.targetPriceMax,
-    CONFIG.MIN_CPM_PRICE,
-    CONFIG.MAX_CPM_PRICE
-  );
-  if (swapped) {
-    console.warn(
-      `[TG-Ads dispatchCampaign price range swapped] (campaign=${campaign.id}): minPrice and maxPrice were inverted; normalized to [${minPrice}, ${maxPrice}].`
-    );
-  }
-
+  const minPrice = Number(t.minPrice ?? campaign.targetPriceMin ?? CONFIG.MIN_CPM_PRICE);
+  const maxPrice = Number(t.maxPrice ?? campaign.targetPriceMax ?? CONFIG.MAX_CPM_PRICE);
   const langs = Array.isArray(t.languages)
-    ? t.languages.map((l) => String(l || "").trim().toLowerCase()).filter(Boolean)
+    ? t.languages
     : campaign.targetLanguage && campaign.targetLanguage !== "ALL" && campaign.targetLanguage !== "all"
-      ? [String(campaign.targetLanguage).trim().toLowerCase()]
+      ? [campaign.targetLanguage]
       : [];
   const cats = Array.isArray(t.categories)
-    ? t.categories.map((c) => String(c || "").trim().toLowerCase()).filter(Boolean)
+    ? t.categories
     : campaign.targetCategory && campaign.targetCategory !== "ALL" && campaign.targetCategory !== "all"
-      ? [String(campaign.targetCategory).trim().toLowerCase()]
+      ? [campaign.targetCategory]
       : [];
+
+  if (specificIds.length === 0 && !hasOpenTargeting && minPrice > maxPrice) {
+    return { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
+  }
 
   const approvedRes = await query(
     `SELECT id, chat_id, username, title, status, bot_has_admin, bot_is_admin,
@@ -1174,109 +967,45 @@ export async function dispatchCampaign(campaignInput) {
   );
 
   if (approvedRes.rows.length === 0) {
-    const errMsg = "No approved channels found in database";
-    console.warn(`[TG-Ads dispatchCampaign] (campaign=${campaign.id}): ${errMsg}`);
-    return {
-      eligibleChannelsCount: 0,
-      publishedChannelsCount: 0,
-      reason: "no_approved_channels",
-      error: errMsg,
-      failures: []
-    };
+    return { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
   }
 
   let eligibleChannelsCount = 0;
   let publishedChannelsCount = 0;
-  const nonMatchingChannels = [];
-  const failures = [];
 
   for (const row of approvedRes.rows) {
     const ch = mapChannelRow(row);
     const hasAdmin = Boolean(ch.botHasAdmin ?? ch.botIsAdmin);
-    if (!hasAdmin || ch.status !== "approved") {
-      nonMatchingChannels.push({
-        channelId: ch.id,
-        reason: "channel_not_eligible",
-        detail: `status=${ch.status}, botHasAdmin=${hasAdmin}`
-      });
-      continue;
-    }
+    if (!hasAdmin || ch.status !== "approved") continue;
 
     const chCpm = Number(ch.cpmPrice || CONFIG.MIN_CPM_PRICE);
-    if (remainingBudget < chCpm) {
-      nonMatchingChannels.push({
-        channelId: ch.id,
-        reason: "insufficient_budget_for_channel",
-        detail: `remainingBudget=${remainingBudget}, chCpm=${chCpm}`
-      });
-      continue;
-    }
+    if (remainingBudget < chCpm) continue;
 
-    const matchesSpecific = hasSpecificChannels && matchesSpecificChannel(specificIds, ch);
-    const matchesOpen = !exclusiveSpecificOnly && hasOpenTargeting;
+    const matchesSpecific = matchesSpecificChannel(specificIds, ch);
+    const matchesOpen = hasOpenTargeting;
 
-    const chLang = String(ch.language || "").trim().toLowerCase();
-    const chCat = String(ch.category || "").trim().toLowerCase();
-    const priceInRange = chCpm >= minPrice && chCpm <= maxPrice;
-    const langMatches = !langs.length || langs.includes(chLang) || langs.includes("all");
-    const catMatches = !cats.length || cats.includes(chCat) || cats.includes("all");
-    const matchesGeneralCriteria = priceInRange && langMatches && catMatches;
+    const matchesCriteria =
+      specificIds.length === 0 &&
+      chCpm >= minPrice &&
+      chCpm <= maxPrice &&
+      (!langs.length || langs.includes(ch.language)) &&
+      (!cats.length || cats.includes(ch.category));
 
-    // لا نمنع مطابقة المعايير عند وجود specificChannelIds غير مطابقة إلا إذا كان المطلوب حصراً قنوات محددة فقط
-    const matchesCriteria = exclusiveSpecificOnly
-      ? matchesSpecific
-      : matchesSpecific || matchesOpen || matchesGeneralCriteria;
-
-    if (!matchesCriteria) {
-      const reasons = [];
-      if (exclusiveSpecificOnly) {
-        reasons.push("not_in_specific_channels_only");
-      } else {
-        if (hasSpecificChannels) reasons.push("not_in_specific_channels");
-        if (!hasOpenTargeting) {
-          if (!priceInRange) reasons.push(`cpm_out_of_range(${chCpm} not in [${minPrice},${maxPrice}])`);
-          if (!langMatches) reasons.push(`language_mismatch(${chLang || "none"})`);
-          if (!catMatches) reasons.push(`category_mismatch(${chCat || "none"})`);
-        }
-      }
-      nonMatchingChannels.push({
-        channelId: ch.id,
-        reason: reasons.join(",") || "criteria_not_matched"
-      });
-      continue;
-    }
-
-    eligibleChannelsCount += 1;
-    try {
-      const publishResult = await publishCampaignToChannel(campaign, ch, {
-        skipStatsSync: true
-      });
-      if (publishResult?.ok) {
-        publishedChannelsCount += 1;
-      } else {
-        const failReason = publishResult?.reason || "publish_failed";
-        const failError = publishResult?.error || failReason;
-        console.warn(
-          `[TG-Ads dispatchCampaign publish skipped/failed] (campaign=${campaign.id}, channel=${ch.id}, reason=${failReason}):`,
-          failError
-        );
-        failures.push({
-          channelId: ch.id,
-          reason: failReason,
-          error: failError
+    if (matchesSpecific || matchesOpen || matchesCriteria) {
+      eligibleChannelsCount += 1;
+      try {
+        const publishResult = await publishCampaignToChannel(campaign, ch, {
+          skipStatsSync: true
         });
+        if (publishResult?.ok) {
+          publishedChannelsCount += 1;
+        }
+      } catch (err) {
+        console.error(
+          `[TG-Ads dispatchCampaign publish error] (campaign=${campaign.id}, channel=${ch.id}):`,
+          err?.message || err
+        );
       }
-    } catch (err) {
-      const errMsg = err?.message || String(err);
-      console.error(
-        `[TG-Ads dispatchCampaign publish error] (campaign=${campaign.id}, channel=${ch.id}):`,
-        errMsg
-      );
-      failures.push({
-        channelId: ch.id,
-        reason: "unexpected_publish_error",
-        error: errMsg
-      });
     }
   }
 
@@ -1288,30 +1017,7 @@ export async function dispatchCampaign(campaignInput) {
     );
   }
 
-  let reason = "dispatched";
-  let error = undefined;
-  if (publishedChannelsCount === 0) {
-    if (eligibleChannelsCount === 0) {
-      reason = exclusiveSpecificOnly ? "no_matching_specific_channels" : "no_matching_channels";
-      error = `No approved eligible channels matched campaign "${campaign.id}" targeting criteria (${nonMatchingChannels.length} channels evaluated).`;
-      console.warn(`[TG-Ads dispatchCampaign] (campaign=${campaign.id}) ${reason}: ${error}`);
-    } else {
-      reason = failures[0]?.reason || "all_publishes_failed";
-      error =
-        failures[0]?.error ||
-        `Found ${eligibleChannelsCount} eligible channels for campaign "${campaign.id}" but 0 were published.`;
-      console.warn(`[TG-Ads dispatchCampaign] (campaign=${campaign.id}) ${reason}: ${error}`);
-    }
-  }
-
-  return {
-    eligibleChannelsCount,
-    publishedChannelsCount,
-    reason,
-    ...(error ? { error } : {}),
-    failures,
-    nonMatchingChannels
-  };
+  return { eligibleChannelsCount, publishedChannelsCount };
 }
 
 function isTelegramMessageMissingError(errorMessage) {
@@ -1362,12 +1068,7 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
       await telegramApi("deleteMessage", {
         chat_id: checkChatId,
         message_id: forwarded.message_id
-      }).catch((delErr) => {
-        console.warn(
-          `[TG-Ads fetchForwardedMessageViews cleanup deleteMessage error] (log=${logId}, msg=${forwarded.message_id}):`,
-          delErr?.message || delErr
-        );
-      });
+      }).catch(() => {});
     }
   }
 }
@@ -1501,18 +1202,8 @@ export async function syncViewsAndSettle() {
             updatedAt: Date.now()
           })
         ]
-      ).catch((delLogErr) => {
-        console.error(
-          `[TG-Ads syncViewsAndSettle deleted_by_publisher update error] (log=${log.id}):`,
-          delLogErr?.message || delLogErr
-        );
-      });
-      await syncCampaignPublishedStats(campaignId).catch((syncErr) => {
-        console.error(
-          `[TG-Ads syncViewsAndSettle syncCampaignPublishedStats error] (campaign=${campaignId}):`,
-          syncErr?.message || syncErr
-        );
-      });
+      ).catch(() => {});
+      await syncCampaignPublishedStats(campaignId).catch(() => {});
       continue;
     }
 
