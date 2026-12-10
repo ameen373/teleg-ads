@@ -1,7 +1,7 @@
 import express from "express";
-import { TRANSACTION_TYPES, createUserRecord } from "../models.js";
+import { TRANSACTION_TYPES, createUserRecord, mapUserRow, mapTransactionRow } from "../models.js";
 import { config } from "../config/envConfig.js";
-import { collections } from "../config/firebaseConfig.js";
+import { query, Tables } from "../config/neonConfig.js";
 import {
   telegramAuthMiddleware,
   roundMoney
@@ -21,9 +21,8 @@ router.get(
   "/referrals/invite",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await ensureUserDoc(req.uid);
-    const userSnap = await collections.users.doc(req.uid).get();
-    const userData = userSnap.data() || createUserRecord(req.uid);
+    const ensuredUser = await ensureUserDoc(req.uid);
+    const userData = ensuredUser || createUserRecord(req.uid);
     const refCode = userData.referralCode || req.uid;
     const lang = req.query?.lang || req.tgUser?.language_code || "ar";
 
@@ -38,17 +37,19 @@ router.get(
   "/referrals",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await ensureUserDoc(req.uid);
-    const userSnap = await collections.users.doc(req.uid).get();
-    const userData = userSnap.data() || createUserRecord(req.uid);
-
-    const [referredSnap, userTxSnap] = await Promise.all([
-      collections.users.where("referredBy", "==", req.uid).get(),
-      collections.transactions.where("userId", "==", req.uid).get()
+    const ensuredUser = await ensureUserDoc(req.uid);
+    const [refUsersRes, txRes] = await Promise.all([
+      query(`SELECT * FROM ${Tables.USERS} WHERE referred_by_publisher_id = $1`, [req.uid]),
+      query(
+        `SELECT * FROM ${Tables.TRANSACTIONS} WHERE user_id = $1 AND type = $2`,
+        [req.uid, TRANSACTION_TYPES.REFERRAL_COMMISSION]
+      )
     ]);
 
-    const referredUsers = referredSnap.docs.map((d) => {
-      const u = d.data() || {};
+    const userData = ensuredUser || createUserRecord(req.uid);
+
+    const referredUsers = refUsersRes.rows.map((r) => {
+      const u = mapUserRow(r);
       return {
         uid: u.uid,
         name: u.name,
@@ -58,9 +59,7 @@ router.get(
     });
 
     const commissionTransactions = sortByCreatedAtDesc(
-      userTxSnap.docs
-        .map((d) => d.data())
-        .filter((tx) => tx && tx.type === TRANSACTION_TYPES.REFERRAL_COMMISSION)
+      txRes.rows.map((r) => mapTransactionRow(r))
     ).slice(0, 25);
 
     const refCode = userData.referralCode || req.uid;
@@ -80,8 +79,3 @@ router.get(
 );
 
 export default router;
-
-// روابط الملف:
-// يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../services/walletService.js و../services/referralService.js.
-// يصدّر: router الافتراضي لمسارات دعوات الإحالة وإحصائيات وعمولات الإحالات.
-// يرتبط بـ: server.js تحت البادئة /api.
