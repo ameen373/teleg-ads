@@ -1,7 +1,7 @@
 import express from "express";
-import { CONFIG } from "../models.js";
+import { CONFIG, mapChannelRow } from "../models.js";
 import { BOT_TOKEN, BOT_USERNAME } from "../config/envConfig.js";
-import { collections } from "../config/firebaseConfig.js";
+import { query, Tables } from "../config/neonConfig.js";
 import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
 import { telegramApi } from "../bot/telegramBot.js";
 import { sendSystemNotification, notifyAdmins } from "../bot/botNotifications.js";
@@ -12,13 +12,69 @@ import {
   syncChannelFromTelegram,
   createChannelSchema
 } from "../services/channelService.js";
-import { toTimeMs } from "../services/walletService.js";
+import { toTimeMs, generateId } from "../services/walletService.js";
 import {
   isForceSyncRequested,
   triggerPassiveMonitoringIfDue
 } from "../jobs/releaseEarningsJob.js";
 
 const router = express.Router();
+
+const USER_CHANNELS_CACHE_TTL_MS = 60 * 1000;
+const VERIFIED_CHANNELS_CACHE_TTL_MS = 120 * 1000;
+
+const memoryCache = {
+  userChannels: new Map(),
+  verifiedChannels: null
+};
+
+export function clearChannelsCache(uid = "") {
+  const cleanUid = String(uid || "").trim();
+  if (cleanUid) {
+    memoryCache.userChannels.delete(cleanUid);
+  } else {
+    memoryCache.userChannels.clear();
+  }
+  memoryCache.verifiedChannels = null;
+}
+
+function getCachedUserChannels(uid) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return null;
+  const entry = memoryCache.userChannels.get(cleanUid);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    memoryCache.userChannels.delete(cleanUid);
+    return null;
+  }
+  return entry.data;
+}
+
+function setCachedUserChannels(uid, channels) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return;
+  memoryCache.userChannels.set(cleanUid, {
+    data: channels,
+    expiresAt: Date.now() + USER_CHANNELS_CACHE_TTL_MS
+  });
+}
+
+function getCachedVerifiedChannels() {
+  const entry = memoryCache.verifiedChannels;
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    memoryCache.verifiedChannels = null;
+    return null;
+  }
+  return entry.data;
+}
+
+function setCachedVerifiedChannels(channels) {
+  memoryCache.verifiedChannels = {
+    data: channels,
+    expiresAt: Date.now() + VERIFIED_CHANNELS_CACHE_TTL_MS
+  };
+}
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
@@ -35,29 +91,21 @@ router.get(
       "rejected"
     ]);
 
-    const [ownerSnap, awaitingSnap, discoveredSnap] = await Promise.all([
-      collections.channels.where("ownerId", "==", req.uid).get(),
-      collections.channels.where("status", "==", "awaiting_setup").get(),
-      collections.channels.where("status", "==", "discovered").get()
-    ]);
-
-    const docMap = new Map();
-    for (const d of ownerSnap.docs) {
-      docMap.set(d.id, d);
-    }
-    for (const d of [...awaitingSnap.docs, ...discoveredSnap.docs]) {
-      const data = d.data() || {};
-      const ownerId = String(data.ownerId || data.ownerTelegramId || "").trim();
-      if (!ownerId || ownerId === req.uid) {
-        docMap.set(d.id, d);
-      }
-    }
+    const candRes = await query(
+      `SELECT * FROM ${Tables.CHANNELS}
+       WHERE owner_id = $1 OR status IN ('awaiting_setup', 'discovered')`,
+      [req.uid]
+    );
 
     const botInfo = BOT_TOKEN ? await telegramApi("getMe").catch(() => null) : null;
     const detected = [];
 
-    for (const [docId, docSnap] of docMap.entries()) {
-      const data = docSnap.data() || {};
+    for (const row of candRes.rows) {
+      const data = mapChannelRow(row);
+      const ownerId = String(data.ownerId || data.ownerTelegramId || "").trim();
+      if (ownerId && ownerId !== req.uid) continue;
+
+      const docId = data.id;
       const currentStatus = String(data.status || "awaiting_setup").trim();
       const chatId = data.chatId || docId;
       let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
@@ -75,55 +123,61 @@ router.get(
           botHasAdmin = snapshot.botHasAdmin;
           photoUrl = snapshot.photoUrl || photoUrl;
 
-          const effectiveOwnerId =
-            String(data.ownerId || data.ownerTelegramId || "").trim() || req.uid;
-
-          const updates = {
-            ownerId: effectiveOwnerId,
-            ownerTelegramId: effectiveOwnerId,
-            title,
-            username,
-            photoUrl,
-            subscribers,
-            botHasAdmin,
-            botIsAdmin: botHasAdmin,
-            updatedAt: Date.now()
-          };
-
+          const effectiveOwnerId = ownerId || req.uid;
+          let nextStatus = currentStatus;
           if (
             !botHasAdmin &&
             !allowedUnconfiguredStatuses.has(currentStatus) &&
             currentStatus !== "permission_lost"
           ) {
-            updates.status = "permission_lost";
+            nextStatus = "permission_lost";
           }
 
-          await docSnap.ref.update(updates);
+          await query(
+            `UPDATE ${Tables.CHANNELS}
+             SET owner_id = $2,
+                 title = $3,
+                 username = $4,
+                 photo_url = $5,
+                 subscribers = $6,
+                 bot_has_admin = $7,
+                 permissions_verified = $7,
+                 status = $8,
+                 updated_at = $9
+             WHERE id = $1`,
+            [
+              docId,
+              effectiveOwnerId,
+              title,
+              username,
+              photoUrl,
+              subscribers,
+              botHasAdmin,
+              nextStatus,
+              Date.now()
+            ]
+          );
         } catch {
           if (
             !allowedUnconfiguredStatuses.has(currentStatus) &&
             currentStatus !== "permission_lost"
           ) {
-            await docSnap.ref
-              .update({
-                botHasAdmin: false,
-                botIsAdmin: false,
-                status: "permission_lost",
-                updatedAt: Date.now()
-              })
-              .catch(() => {});
+            await query(
+              `UPDATE ${Tables.CHANNELS}
+               SET bot_has_admin = FALSE,
+                   permissions_verified = FALSE,
+                   status = 'permission_lost',
+                   updated_at = $2
+               WHERE id = $1`,
+              [docId, Date.now()]
+            ).catch(() => {});
           }
           botHasAdmin = false;
         }
       }
 
-      if (excludedRegisteredStatuses.has(currentStatus)) {
-        continue;
-      }
-
-      if (!allowedUnconfiguredStatuses.has(currentStatus)) {
-        continue;
-      }
+      if (excludedRegisteredStatuses.has(currentStatus)) continue;
+      if (!allowedUnconfiguredStatuses.has(currentStatus)) continue;
 
       if (botHasAdmin === true) {
         detected.push({
@@ -151,14 +205,26 @@ router.get(
   "/channels",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
-    const snap = await collections.channels.where("ownerId", "==", req.uid).get();
-    const channels = snap.docs
-      .map((d) => {
-        const data = d.data();
+    triggerPassiveMonitoringIfDue({ force: false }).catch(() => {});
+
+    const forceSync = isForceSyncRequested(req);
+    if (!forceSync) {
+      const cachedChannels = getCachedUserChannels(req.uid);
+      if (cachedChannels) {
+        return res.json({ channels: cachedChannels });
+      }
+    }
+
+    const chRes = await query(
+      `SELECT * FROM ${Tables.CHANNELS} WHERE owner_id = $1`,
+      [req.uid]
+    );
+    const channels = chRes.rows
+      .map((r) => {
+        const data = mapChannelRow(r);
         return {
-          id: d.id,
-          chatId: data.chatId || d.id,
+          id: data.id,
+          chatId: data.chatId || data.id,
           username: data.username || "",
           title: data.title,
           photoUrl: String(data.photoUrl || ""),
@@ -179,6 +245,8 @@ router.get(
         (a, b) =>
           toTimeMs(b.createdAt || b.updatedAt) - toTimeMs(a.createdAt || a.updatedAt)
       );
+
+    setCachedUserChannels(req.uid, channels);
     res.json({ channels });
   })
 );
@@ -209,11 +277,14 @@ router.post(
 
         const initialPhotoUrl = await resolveTelegramChatPhotoUrl(chat, "");
         const docId = String(chat.id);
-        const docRef = collections.channels.doc(docId);
-        const existingSnap = await docRef.get();
+        const existingRes = await query(
+          `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+          [docId]
+        );
 
-        if (!existingSnap.exists) {
+        if (existingRes.rows.length === 0) {
           const channelData = createChannelSchema({
+            id: docId,
             chatId: docId,
             username: chat.username,
             title: chat.title,
@@ -224,46 +295,101 @@ router.post(
             language: language || "ar",
             category: category || "other"
           });
-          await docRef.set(channelData);
-        } else {
-          const existingData = existingSnap.data() || {};
-          const existingOwner = String(
-            existingData.ownerId || existingData.ownerTelegramId || ""
+
+          await query(
+            `INSERT INTO ${Tables.CHANNELS} (
+              id, chat_id, username, title, photo_url, subscribers, owner_id,
+              cpm_price, language, category, status, onboarding_step,
+              bot_has_admin, permissions_verified, discovered_via_event,
+              promo_post_sent, promo_message_id, total_views_delivered, total_earned,
+              created_at, updated_at
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $7,
+              $8, $9, $10, $11, $12,
+              $13, $14, $15,
+              $16, $17, $18, $19,
+              $20, $21
+            )`,
+            [
+              channelData.id,
+              channelData.chatId,
+              channelData.username,
+              channelData.title,
+              channelData.photoUrl,
+              channelData.subscribers,
+              channelData.ownerId,
+              channelData.cpmPrice,
+              channelData.language,
+              channelData.category,
+              channelData.status,
+              channelData.onboardingStep,
+              channelData.botHasAdmin,
+              channelData.permissionsVerified,
+              channelData.discoveredViaEvent,
+              channelData.promoPostSent,
+              channelData.promoMessageId,
+              channelData.totalViewsDelivered,
+              channelData.totalEarned,
+              channelData.createdAt,
+              channelData.updatedAt
+            ]
           );
+        } else {
+          const existingData = mapChannelRow(existingRes.rows[0]);
+          const existingOwner = String(existingData.ownerId || "");
           if (existingOwner && existingOwner !== req.uid && !req.isAdmin) {
             return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر" });
           }
-          await docRef.update({
-            ownerId: req.uid,
-            ownerTelegramId: req.uid,
-            photoUrl: initialPhotoUrl || existingData.photoUrl || "",
-            ...(cpmPrice !== undefined
-              ? {
-                  cpmPrice: Math.min(
-                    CONFIG.MAX_CPM_PRICE,
-                    Math.max(CONFIG.MIN_CPM_PRICE, Number(cpmPrice))
-                  )
-                }
-              : {}),
-            ...(language ? { language } : {}),
-            ...(category ? { category } : {}),
-            updatedAt: Date.now()
-          });
+
+          const nextCpm =
+            cpmPrice !== undefined
+              ? Math.min(
+                  CONFIG.MAX_CPM_PRICE,
+                  Math.max(CONFIG.MIN_CPM_PRICE, Number(cpmPrice))
+                )
+              : existingData.cpmPrice;
+
+          await query(
+            `UPDATE ${Tables.CHANNELS}
+             SET owner_id = $2,
+                 photo_url = $3,
+                 cpm_price = $4,
+                 language = $5,
+                 category = $6,
+                 updated_at = $7
+             WHERE id = $1`,
+            [
+              docId,
+              req.uid,
+              initialPhotoUrl || existingData.photoUrl || "",
+              nextCpm,
+              language || existingData.language || "ar",
+              category || existingData.category || "other",
+              Date.now()
+            ]
+          );
         }
 
-        const freshSnap = await docRef.get();
-        const syncResult = await syncChannelFromTelegram(docId, freshSnap.data());
+        const freshRes = await query(
+          `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+          [docId]
+        );
+        const syncResult = await syncChannelFromTelegram(
+          docId,
+          mapChannelRow(freshRes.rows[0])
+        );
         if (!syncResult.valid) {
           return res.status(400).json({ error: "القناة غير مؤهلة أو ليست عامة" });
         }
 
         if (syncResult.channel.status === "pending_admin") {
           await notifyAdmins(
-            "قناة بانتظار المراجعة الإدارية في TG Ads",
+            "قناة بانتظار المراجعة الإدارية في TG-Ads",
             `القناة @${syncResult.channel.username} (${syncResult.channel.subscribers} مشترك) بانتظار قرار الإدارة.`
           );
         }
 
+        clearChannelsCache(req.uid);
         return res.json({ success: true, id: docId, channel: syncResult.channel });
       } catch (err) {
         return res.status(400).json({ error: err.message });
@@ -273,24 +399,19 @@ router.post(
     const cleanUsername = formattedChatId.startsWith("@")
       ? formattedChatId
       : `@${formattedChatId}`;
-    const docRef = await collections.channels.add({
-      ownerId: req.uid,
-      ownerTelegramId: req.uid,
-      username: cleanUsername,
-      title: cleanUsername,
-      photoUrl: "",
-      subscribers: 0,
-      cpmPrice: CONFIG.MIN_CPM_PRICE,
-      language: "ar",
-      category: "other",
-      botHasAdmin: false,
-      botIsAdmin: false,
-      status: "pending_admin",
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    });
+    const newId = generateId("ch");
+    const nowTs = Date.now();
+    await query(
+      `INSERT INTO ${Tables.CHANNELS} (
+        id, chat_id, username, title, photo_url, subscribers, owner_id,
+        cpm_price, language, category, status, bot_has_admin, permissions_verified,
+        created_at, updated_at
+      ) VALUES ($1, $1, $2, $2, '', 0, $3, $4, 'ar', 'other', 'pending_admin', FALSE, FALSE, $5, $5)`,
+      [newId, cleanUsername, req.uid, CONFIG.MIN_CPM_PRICE, nowTs]
+    );
 
-    res.json({ success: true, id: docRef.id });
+    clearChannelsCache(req.uid);
+    res.json({ success: true, id: newId });
   })
 );
 
@@ -312,15 +433,17 @@ router.post(
       return res.status(400).json({ error: "السعر يجب أن يكون بين 1$ و 3$" });
     }
 
-    const channelRef = collections.channels.doc(String(channelId));
-    const snap = await channelRef.get();
-    if (!snap.exists) {
+    const chRes = await query(
+      `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+      [String(channelId)]
+    );
+    if (chRes.rows.length === 0) {
       return res
         .status(404)
         .json({ error: "القناة غير موجودة؛ تأكد أولاً من إضافة البوت كمسؤول في قناة عامة" });
     }
 
-    const data = snap.data();
+    const data = mapChannelRow(chRes.rows[0]);
     const ownerId = String(data.ownerId || data.ownerTelegramId || "");
     if (ownerId && ownerId !== req.uid && !req.isAdmin) {
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه القناة" });
@@ -345,40 +468,57 @@ router.post(
       } catch {}
     }
 
+    const effectiveOwner = ownerId || req.uid;
+    const nowTs = Date.now();
+
     if (chatType !== "channel" || !username) {
-      await channelRef.update({
-        ownerId: ownerId || req.uid,
-        ownerTelegramId: ownerId || req.uid,
-        title,
-        username: "",
-        photoUrl,
-        subscribers,
-        botHasAdmin: false,
-        botIsAdmin: false,
-        status: "rejected",
-        rejectionReason: "private_or_non_public_channel",
-        updatedAt: Date.now()
-      });
+      await query(
+        `UPDATE ${Tables.CHANNELS}
+         SET owner_id = $2,
+             title = $3,
+             username = '',
+             photo_url = $4,
+             subscribers = $5,
+             bot_has_admin = FALSE,
+             permissions_verified = FALSE,
+             status = 'rejected',
+             rejection_reason = 'private_or_non_public_channel',
+             updated_at = $6
+         WHERE id = $1`,
+        [data.id, effectiveOwner, title, photoUrl, subscribers, nowTs]
+      );
       return res.status(400).json({
         error: "يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username)"
       });
     }
 
     if (!botHasAdmin) {
-      await channelRef.update({
-        ownerId: ownerId || req.uid,
-        ownerTelegramId: ownerId || req.uid,
-        username,
-        photoUrl,
-        cpmPrice: priceNum,
-        language,
-        category,
-        subscribers,
-        botHasAdmin: false,
-        botIsAdmin: false,
-        status: "permission_lost",
-        updatedAt: Date.now()
-      });
+      await query(
+        `UPDATE ${Tables.CHANNELS}
+         SET owner_id = $2,
+             username = $3,
+             photo_url = $4,
+             cpm_price = $5,
+             language = $6,
+             category = $7,
+             subscribers = $8,
+             bot_has_admin = FALSE,
+             permissions_verified = FALSE,
+             status = 'permission_lost',
+             updated_at = $9
+         WHERE id = $1`,
+        [
+          data.id,
+          effectiveOwner,
+          username,
+          photoUrl,
+          priceNum,
+          language,
+          category,
+          subscribers,
+          nowTs
+        ]
+      );
       return res.status(400).json({
         error: `يجب إضافة البوت @${BOT_USERNAME} كمسؤول بصلاحية النشر في القناة العامة أولاً`
       });
@@ -387,26 +527,40 @@ router.post(
     const nextStatus =
       subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
 
-    await channelRef.update({
-      ownerId: ownerId || req.uid,
-      ownerTelegramId: ownerId || req.uid,
-      title,
-      username,
-      photoUrl,
-      subscribers,
-      cpmPrice: priceNum,
-      language,
-      category,
-      botHasAdmin: true,
-      botIsAdmin: true,
-      status: nextStatus,
-      updatedAt: Date.now()
-    });
+    await query(
+      `UPDATE ${Tables.CHANNELS}
+       SET owner_id = $2,
+           title = $3,
+           username = $4,
+           photo_url = $5,
+           subscribers = $6,
+           cpm_price = $7,
+           language = $8,
+           category = $9,
+           bot_has_admin = TRUE,
+           permissions_verified = TRUE,
+           status = $10,
+           updated_at = $11
+       WHERE id = $1`,
+      [
+        data.id,
+        effectiveOwner,
+        title,
+        username,
+        photoUrl,
+        subscribers,
+        priceNum,
+        language,
+        category,
+        nextStatus,
+        nowTs
+      ]
+    );
 
     const updatedData = {
       ...data,
-      ownerId: ownerId || req.uid,
-      ownerTelegramId: ownerId || req.uid,
+      ownerId: effectiveOwner,
+      ownerTelegramId: effectiveOwner,
       title,
       username,
       photoUrl,
@@ -419,26 +573,27 @@ router.post(
     };
 
     if (nextStatus === "approved") {
-      await publishPlatformFreePromo(channelRef, updatedData);
+      await publishPlatformFreePromo(data.id, updatedData);
       await sendSystemNotification(
         req.uid,
-        "تم قبول القناة تلقائياً في TG Ads",
-        `تمت الموافقة التلقائية على قناة "${title}" لأن عدد المشتركين (${subscribers}) أكبر من 1000، وتم نشر إعلان TG Ads المجاني.`,
+        "تم قبول القناة تلقائياً في TG-Ads",
+        `تمت الموافقة التلقائية على قناة "${title}" لأن عدد المشتركين (${subscribers}) أكبر من 1000، وتم نشر إعلان TG-Ads المجاني.`,
         "channel_approved"
       );
     } else {
       await sendSystemNotification(
         req.uid,
-        "القناة بانتظار مراجعة إدارة TG Ads",
+        "القناة بانتظار مراجعة إدارة TG-Ads",
         `تم استلام طلب قناة "${title}" (${subscribers} مشترك) وهي بانتظار موافقة أو رفض الإدارة.`,
         "channel_pending"
       );
       await notifyAdmins(
-        "قناة جديدة بانتظار المراجعة الإدارية في TG Ads",
+        "قناة جديدة بانتظار المراجعة الإدارية في TG-Ads",
         `القناة @${username || title} (${subscribers} مشترك) بانتظار قرار الإدارة.`
       );
     }
 
+    clearChannelsCache(req.uid);
     res.json({ success: true, channel: updatedData });
   })
 );
@@ -449,33 +604,43 @@ router.patch(
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const { cpmPrice, language, category } = req.body || {};
-    const ref = collections.channels.doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return res.status(404).json({ error: "Channel not found" });
+    const chRes = await query(
+      `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+      [String(id)]
+    );
+    if (chRes.rows.length === 0) {
+      return res.status(404).json({ error: "Channel not found" });
+    }
 
-    const data = snap.data();
+    const data = mapChannelRow(chRes.rows[0]);
     const ownerId = String(data.ownerId || data.ownerTelegramId || "");
     if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه القناة" });
     }
 
-    const updates = { updatedAt: Date.now() };
-    if (cpmPrice !== undefined) {
-      updates.cpmPrice = Math.min(
-        CONFIG.MAX_CPM_PRICE,
-        Math.max(CONFIG.MIN_CPM_PRICE, Number(cpmPrice))
-      );
-    }
-    if (language) updates.language = String(language);
-    if (category) updates.category = String(category);
+    const nextCpm =
+      cpmPrice !== undefined
+        ? Math.min(CONFIG.MAX_CPM_PRICE, Math.max(CONFIG.MIN_CPM_PRICE, Number(cpmPrice)))
+        : data.cpmPrice;
+    const nextLang = language ? String(language) : data.language;
+    const nextCat = category ? String(category) : data.category;
 
-    await ref.update(updates);
-    const updated = await ref.get();
-    return res.json({ channel: { id: updated.id, ...updated.data() } });
+    const updRes = await query(
+      `UPDATE ${Tables.CHANNELS}
+       SET cpm_price = $2,
+           language = $3,
+           category = $4,
+           updated_at = $5
+       WHERE id = $1
+       RETURNING *`,
+      [data.id, nextCpm, nextLang, nextCat, Date.now()]
+    );
+
+    clearChannelsCache(req.uid);
+    return res.json({ channel: mapChannelRow(updRes.rows[0]) });
   })
 );
 
-// مسار جلب القنوات المعتمدة لقسم الترويج في TG Ads مع ضمان وجود photoUrl لكل قناة
 router.get(
   "/channels/verified",
   telegramAuthMiddleware,
@@ -486,44 +651,43 @@ router.get(
     const minPrice = Number(req.query.minPrice || CONFIG.MIN_CPM_PRICE);
     const maxPrice = Number(req.query.maxPrice || CONFIG.MAX_CPM_PRICE);
 
-    const snap = await collections.channels
-      .where("status", "==", "approved")
-      .get();
+    let verifiedBase = getCachedVerifiedChannels();
+    if (!verifiedBase) {
+      const chRes = await query(
+        `SELECT * FROM ${Tables.CHANNELS} WHERE status = 'approved'`
+      );
 
-    const list = snap.docs
-      .map((d) => {
-        const c = d.data();
-        const photoUrl = String(c.photoUrl || "").trim();
+      verifiedBase = chRes.rows.map((r) => {
+        const c = mapChannelRow(r);
         return {
-          id: d.id,
+          id: c.id,
           username: c.username || "",
           title: c.title,
-          photoUrl,
+          photoUrl: String(c.photoUrl || "").trim(),
           subscribers: c.subscribers || 0,
           cpmPrice: c.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: c.language || "ar",
           category: c.category || "other",
           botHasAdmin: Boolean(c.botHasAdmin ?? c.botIsAdmin)
         };
-      })
-      .filter((c) => {
-        if (!c.botHasAdmin) return false;
-        if (search && !c.title.toLowerCase().includes(search)) return false;
-        if (language && language !== "all" && language !== "ALL" && c.language !== language)
-          return false;
-        if (category && category !== "all" && category !== "ALL" && c.category !== category)
-          return false;
-        if (c.cpmPrice < minPrice || c.cpmPrice > maxPrice) return false;
-        return true;
       });
+
+      setCachedVerifiedChannels(verifiedBase);
+    }
+
+    const list = verifiedBase.filter((c) => {
+      if (!c.botHasAdmin) return false;
+      if (search && !String(c.title || "").toLowerCase().includes(search)) return false;
+      if (language && language !== "all" && language !== "ALL" && c.language !== language)
+        return false;
+      if (category && category !== "all" && category !== "ALL" && c.category !== category)
+        return false;
+      if (c.cpmPrice < minPrice || c.cpmPrice > maxPrice) return false;
+      return true;
+    });
 
     res.json({ channels: list });
   })
 );
 
 export default router;
-
-// روابط الملف:
-// يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../bot/telegramBot.js و../bot/botNotifications.js و../services/channelService.js و../services/walletService.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات القنوات المكتشفة والمملوكة وإعدادها وتعديلها والقنوات المعتمدة.
-// يرتبط بـ: server.js تحت البادئة /api.
