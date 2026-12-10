@@ -13,6 +13,8 @@ import {
 const LIVE_STATS_INTERVAL_MS = 15 * 1000;
 const MAX_MEDIA_SIZE_BYTES = 20 * 1024 * 1024;
 const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
+const DEFAULT_MIN_CPM = 1;
+const DEFAULT_MAX_CPM = 100;
 
 let activeUserId = null;
 let campaignsCache = [];
@@ -51,6 +53,23 @@ function safeTranslate(key, fallback = "", params = null) {
     );
   }
   return fallback;
+}
+
+export function isValidOptionalButtonUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) return true;
+  if (/^tg:\/\/\S+$/i.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return false;
+    }
+    return Boolean(parsed.hostname && parsed.hostname.includes("."));
+  } catch {
+    return false;
+  }
 }
 
 function isSafeMediaUrl(rawUrl) {
@@ -608,6 +627,41 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
   const panelsGroupSelector = "#section-campaigns .collapsible-panel";
 
+  function getNormalizedCpmBounds() {
+    const rawMin = Number(minPriceInput?.value);
+    const rawMax = Number(maxPriceInput?.value);
+    const hasMin = minPriceInput?.value !== "" && minPriceInput?.value !== undefined && Number.isFinite(rawMin);
+    const hasMax = maxPriceInput?.value !== "" && maxPriceInput?.value !== undefined && Number.isFinite(rawMax);
+
+    let minCpm = hasMin ? Math.max(0, rawMin) : DEFAULT_MIN_CPM;
+    let maxCpm = hasMax ? Math.max(0, rawMax) : Math.max(DEFAULT_MAX_CPM, minCpm);
+
+    if (hasMin && hasMax && minCpm > maxCpm) {
+      const temp = minCpm;
+      minCpm = maxCpm;
+      maxCpm = temp;
+    }
+
+    return { minCpm, maxCpm, hasExplicitMax: hasMax };
+  }
+
+  function validateButtonUrlInput(focusOnError = false) {
+    const rawUrl = String(btnUrl?.value ?? "").trim();
+    if (isValidOptionalButtonUrl(rawUrl)) {
+      return true;
+    }
+    showToast(
+      safeTranslate(
+        "invalidButtonUrlWarning",
+        "Invalid button link — leave blank for automatic referral link or enter a valid https://, http://, or tg:// URL"
+      )
+    );
+    if (focusOnError) {
+      btnUrl?.focus();
+    }
+    return false;
+  }
+
   function setMediaFileNameDisplay(fileNameText = "No file chosen") {
     if (!mediaFileNameEl) return;
     const clean = String(fileNameText || "").trim();
@@ -685,16 +739,13 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
     const selectedLang = String(targetLangSelect?.value || "all").trim().toLowerCase();
     const selectedCat = String(targetCatSelect?.value || "all").trim().toLowerCase();
-
-    const rawMin = Number(minPriceInput?.value);
-    const rawMax = Number(maxPriceInput?.value);
-    const minCpm = Number.isFinite(rawMin) && minPriceInput?.value !== "" ? rawMin : 0;
-    const maxCpm = Number.isFinite(rawMax) && maxPriceInput?.value !== "" ? rawMax : Infinity;
+    const { minCpm, maxCpm, hasExplicitMax } = getNormalizedCpmBounds();
+    const effectiveMaxCpm = hasExplicitMax ? maxCpm : Infinity;
 
     return verifiedChannelsCache.filter((ch) => {
       const chLang = String(ch?.language || "").trim().toLowerCase();
       const chCat = String(ch?.category || "").trim().toLowerCase();
-      const chPrice = Number(ch?.cpmPrice ?? 1);
+      const chPrice = Number(ch?.cpmPrice ?? DEFAULT_MIN_CPM);
 
       if (selectedLang && selectedLang !== "all" && chLang !== selectedLang) {
         return false;
@@ -702,7 +753,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       if (selectedCat && selectedCat !== "all" && chCat !== selectedCat) {
         return false;
       }
-      if (Number.isFinite(chPrice) && (chPrice < minCpm || chPrice > maxCpm)) {
+      if (Number.isFinite(chPrice) && (chPrice < minCpm || chPrice > effectiveMaxCpm)) {
         return false;
       }
       return true;
@@ -818,7 +869,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
               <div style="min-width:0;">
                 <strong style="font-size:0.9rem;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayTitle)}</strong>
                 <div class="hint-text" style="font-size:0.78rem;">
-                  ${Number(ch.subscribers || 0).toLocaleString()} ${escapeHtml(subscribersWord)} • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
+                  ${Number(ch.subscribers || 0).toLocaleString()} ${escapeHtml(subscribersWord)} • $${Number(ch.cpmPrice || DEFAULT_MIN_CPM).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
                 </div>
               </div>
             </div>
@@ -839,12 +890,14 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const budget = Number(budgetInput?.value || 0);
     const rewardInfo = resolveBudgetRewardSummary({}, budget, 0, budget);
     const btnLabel = getSelectedButtonLabel();
-    const btnLink =
-      btnUrl?.value?.trim() ||
-      safeTranslate("autoPublisherReferralLink", "Automatic publisher referral link");
+    const rawBtnLink = btnUrl?.value?.trim() || "";
+    const btnLink = rawBtnLink
+      ? rawBtnLink
+      : safeTranslate("autoPublisherReferralLink", "Automatic publisher referral link");
     const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
-    const minCpm = Number(minPriceInput?.value || 1).toFixed(2);
-    const maxCpm = Number(maxPriceInput?.value || 3).toFixed(2);
+    const { minCpm, maxCpm } = getNormalizedCpmBounds();
+    const minCpmFormatted = minCpm.toFixed(2);
+    const maxCpmFormatted = maxCpm.toFixed(2);
     const langText =
       targetLangSelect?.options[targetLangSelect.selectedIndex]?.text ||
       safeTranslate("allLanguages", "All Languages");
@@ -877,7 +930,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
               `🎯 ${selectedCount} channels selected manually`,
               { count: selectedCount }
             )
-          : `CPM ($${minCpm} - $${maxCpm}) • ${escapeHtml(langText)} • ${escapeHtml(catText)}`;
+          : `CPM ($${minCpmFormatted} - $${maxCpmFormatted}) • ${escapeHtml(langText)} • ${escapeHtml(catText)}`;
 
       const summaryTitle = escapeHtml(
         safeTranslate("campaignSummaryTitle", "📋 Campaign Summary Before Launch")
@@ -951,6 +1004,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
         contentInput?.focus();
         return false;
       }
+      if (!validateButtonUrlInput(true)) {
+        return false;
+      }
       return true;
     }
 
@@ -963,12 +1019,15 @@ export function initCampaignsModule(apiServiceOrCtx) {
         budgetInput?.focus();
         return false;
       }
-      const minP = Number(minPriceInput?.value || 1);
-      const maxP = Number(maxPriceInput?.value || 3);
-      if (!openTargetCheckbox?.checked && minP > maxP) {
+      const rawMin = Number(minPriceInput?.value);
+      const rawMax = Number(maxPriceInput?.value);
+      const hasMin = minPriceInput?.value !== "" && minPriceInput?.value !== undefined && Number.isFinite(rawMin);
+      const hasMax = maxPriceInput?.value !== "" && maxPriceInput?.value !== undefined && Number.isFinite(rawMax);
+      if (!openTargetCheckbox?.checked && hasMin && hasMax && rawMin > rawMax) {
         showToast(
           safeTranslate("minCpmLessThanMaxCpm", "Minimum CPM price must be less than or equal to maximum")
         );
+        minPriceInput?.focus();
         return false;
       }
       return true;
@@ -1028,12 +1087,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const adText = contentInput?.value?.trim() || "";
     const budget = Number(budgetInput?.value || 0);
     const openTargeting = Boolean(openTargetCheckbox?.checked && budget > 1000);
-    const minPrice = Number(minPriceInput?.value || 1);
-    const maxPrice = Number(maxPriceInput?.value || 3);
+    const { minCpm: minPrice, maxCpm: maxPrice } = getNormalizedCpmBounds();
     const langVal = targetLangSelect?.value || "all";
     const catVal = targetCatSelect?.value || "all";
     const buttonText = getSelectedButtonLabel();
-    const buttonUrl = btnUrl?.value?.trim() || "";
+    const rawButtonUrl = btnUrl?.value?.trim() || "";
+    const buttonUrl = isValidOptionalButtonUrl(rawButtonUrl) ? rawButtonUrl : "";
     const scheduleType = scheduleSelect?.value || "immediate";
     const scheduledAt =
       scheduleType === "custom_date" && scheduleAtInput?.value
@@ -1088,6 +1147,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (titleInput) titleInput.value = "";
     if (contentInput) contentInput.value = "";
     if (budgetInput) budgetInput.value = "";
+    if (minPriceInput) minPriceInput.value = String(DEFAULT_MIN_CPM);
+    if (maxPriceInput) maxPriceInput.value = String(DEFAULT_MAX_CPM);
     if (btnPreset) btnPreset.value = "Open";
     if (btnCustom) {
       btnCustom.value = "";
@@ -1147,11 +1208,13 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (openTargetCheckbox) {
       openTargetCheckbox.checked = Boolean(t.openTargeting ?? campaign.openTargeting);
     }
-    if (minPriceInput && (t.minPrice !== undefined || campaign.targetPriceMin !== undefined)) {
-      minPriceInput.value = String(t.minPrice ?? campaign.targetPriceMin ?? 1);
+    if (minPriceInput) {
+      const minVal = t.minPrice ?? campaign.targetPriceMin ?? DEFAULT_MIN_CPM;
+      minPriceInput.value = String(Number.isFinite(Number(minVal)) ? Number(minVal) : DEFAULT_MIN_CPM);
     }
-    if (maxPriceInput && (t.maxPrice !== undefined || campaign.targetPriceMax !== undefined)) {
-      maxPriceInput.value = String(t.maxPrice ?? campaign.targetPriceMax ?? 3);
+    if (maxPriceInput) {
+      const maxVal = t.maxPrice ?? campaign.targetPriceMax ?? DEFAULT_MAX_CPM;
+      maxPriceInput.value = String(Number.isFinite(Number(maxVal)) ? Number(maxVal) : DEFAULT_MAX_CPM);
     }
 
     const langFromArray =
@@ -1227,6 +1290,49 @@ export function initCampaignsModule(apiServiceOrCtx) {
     );
   }
 
+  function resolveNoPublishReasonHint(reason, failures = []) {
+    const firstFailureReason = String(failures?.[0]?.reason || reason || "").toLowerCase();
+    if (
+      firstFailureReason.includes("insufficient_budget") ||
+      firstFailureReason.includes("budget_exhausted")
+    ) {
+      return safeTranslate(
+        "noPublishReasonBudget",
+        "Remaining budget may be lower than channel CPM price"
+      );
+    }
+    if (
+      firstFailureReason.includes("no_approved_channels") ||
+      firstFailureReason.includes("no_matching_channels") ||
+      firstFailureReason.includes("no_matching_specific_channels")
+    ) {
+      return safeTranslate(
+        "noPublishReasonCriteria",
+        "No approved channels with bot admin permissions matched your targeting filters or selected channels"
+      );
+    }
+    if (
+      firstFailureReason.includes("bot_not_configured") ||
+      firstFailureReason.includes("telegram_send_failed") ||
+      firstFailureReason.includes("dispatch_error")
+    ) {
+      return safeTranslate(
+        "noPublishReasonBotOrDelivery",
+        "Delivery error occurred while sending through Telegram bot"
+      );
+    }
+    if (firstFailureReason.startsWith("status_scheduled")) {
+      return safeTranslate(
+        "noPublishReasonScheduled",
+        "Campaign is scheduled and will publish when its scheduled time arrives"
+      );
+    }
+    return safeTranslate(
+      "noPublishReasonGeneral",
+      "No matching active channel was available at the moment"
+    );
+  }
+
   function formatDispatchToastMessage(baseMessage, responseData, isDraft = false) {
     const summary =
       responseData?.dispatchSummary ||
@@ -1234,7 +1340,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
       responseData?.eligibleChannelsCount !== undefined
         ? {
             publishedChannelsCount: responseData.publishedChannelsCount ?? 0,
-            eligibleChannelsCount: responseData.eligibleChannelsCount ?? 0
+            eligibleChannelsCount: responseData.eligibleChannelsCount ?? 0,
+            reason: responseData.dispatchReason ?? responseData.reason ?? "",
+            error: responseData.dispatchError ?? responseData.error ?? "",
+            failures: responseData.failures ?? []
           }
         : null);
 
@@ -1248,23 +1357,33 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (isDraft) {
       return safeTranslate(
         "draftEligibleChannelsInfo",
-        `${baseMessage} (Available matching channels: ${eligibleCount})`,
-        { message: baseMessage, eligible: eligibleCount }
+        `${baseMessage} (Eligible channels: ${eligibleCount}, Published: ${publishedCount})`,
+        { message: baseMessage, eligible: eligibleCount, published: publishedCount }
       );
     }
 
     if (publishedCount > 0) {
       return safeTranslate(
         "publishedChannelsSummary",
-        `${baseMessage} — Published to ${publishedCount} of ${eligibleCount} eligible channels`,
+        `${baseMessage} — Eligible: ${eligibleCount}, Published: ${publishedCount}`,
         { message: baseMessage, published: publishedCount, eligible: eligibleCount }
       );
     }
 
+    const reasonHint = resolveNoPublishReasonHint(
+      summary.reason || summary.error,
+      summary.failures
+    );
+
     return safeTranslate(
       "waitingMatchingChannelSummary",
-      `${baseMessage} — Waiting for a matching channel (Eligible: ${eligibleCount})`,
-      { message: baseMessage, eligible: eligibleCount }
+      `${baseMessage} — Eligible: ${eligibleCount}, Published: 0 (${reasonHint})`,
+      {
+        message: baseMessage,
+        eligible: eligibleCount,
+        published: 0,
+        reason: reasonHint
+      }
     );
   }
 
@@ -1273,6 +1392,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
       showToast(
         safeTranslate("waitMediaUploadComplete", "Please wait until media upload finishes first")
       );
+      return;
+    }
+    if (!validateButtonUrlInput(true)) {
       return;
     }
 
@@ -1801,7 +1923,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
         const safeLang = escapeHtml(ch?.language || "");
         const subscribers = Number(ch?.subscribers || 0);
-        const cpmPrice = Number(ch?.cpmPrice || 1);
+        const cpmPrice = Number(ch?.cpmPrice || DEFAULT_MIN_CPM);
 
         return `
           <div class="item-card">
@@ -2039,6 +2161,16 @@ export function initCampaignsModule(apiServiceOrCtx) {
     btnPreset.addEventListener("change", () => {
       btnCustom?.classList.toggle("hidden", btnPreset.value !== "custom");
       renderStep3SummaryAndPreview();
+    });
+  }
+
+  if (btnUrl && !btnUrl.dataset.urlBlurBound) {
+    btnUrl.dataset.urlBlurBound = "true";
+    btnUrl.addEventListener("blur", () => {
+      const rawUrl = String(btnUrl.value ?? "").trim();
+      if (rawUrl && !isValidOptionalButtonUrl(rawUrl)) {
+        validateButtonUrlInput(false);
+      }
     });
   }
 
