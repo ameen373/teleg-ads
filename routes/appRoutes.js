@@ -6,7 +6,7 @@ import {
   USER_ROLES,
   SUPPORTED_LANGUAGES,
   CHANNEL_CATEGORIES,
-  upsertTelegramUser
+  mapUserRow
 } from "../models.js";
 import {
   BOT_TOKEN,
@@ -14,10 +14,11 @@ import {
   config,
   isUserAdmin
 } from "../config/envConfig.js";
-import { collections, db } from "../config/firebaseConfig.js";
+import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import { mimeTypesByExt } from "../middlewares/errorMiddleware.js";
 import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
 import { ensureUserDoc, releaseMatureEarningsForUser } from "../services/walletService.js";
+import { upsertTelegramUser } from "../services/userStoreService.js";
 import { buildReferralInvitePayload } from "../services/referralService.js";
 import { triggerPassiveMonitoringIfDue } from "../jobs/releaseEarningsJob.js";
 
@@ -26,7 +27,6 @@ const router = express.Router();
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-// منع التخزين المؤقت نهائياً لجميع مسارات API لمنع تسرب حالة المالك عبر Vercel Edge Cache
 router.use((_req, res, next) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.setHeader("Pragma", "no-cache");
@@ -35,7 +35,6 @@ router.use((_req, res, next) => {
   next();
 });
 
-// بروكسي آمن لملفات تيليجرام بدون تسريب التوكن
 router.get(
   "/telegram/file",
   asyncHandler(async (req, res) => {
@@ -71,7 +70,7 @@ router.get(
 router.get("/health", (_req, res) => {
   res.json({
     ok: true,
-    service: "TG Ads",
+    service: "TG-Ads",
     botUsername: BOT_USERNAME,
     timestamp: new Date().toISOString(),
     config: {
@@ -89,7 +88,7 @@ router.get("/health", (_req, res) => {
 
 router.get("/meta", (_req, res) => {
   res.json({
-    platformName: "TG Ads",
+    platformName: "TG-Ads",
     botUsername: BOT_USERNAME,
     botLink: `https://t.me/${BOT_USERNAME}`,
     minPrice: CONFIG.MIN_CPM_PRICE,
@@ -131,7 +130,7 @@ router.post(
 
     res.json({
       success: true,
-      platformName: "TG Ads",
+      platformName: "TG-Ads",
       role: ownerFlag ? USER_ROLES.ADMIN : USER_ROLES.USER,
       isOwner: ownerFlag,
       isAdmin: ownerFlag,
@@ -163,8 +162,7 @@ router.post(
       referredBy: req.body?.referredBy || req.body?.startParam
     });
     await releaseMatureEarningsForUser(req.uid);
-    const freshSnap = await collections.users.doc(req.uid).get();
-    const userData = freshSnap.data() || user;
+    const userData = user || {};
     const ownerFlag = Boolean(req.isAdmin && isUserAdmin(req.uid));
     const safeUser = {
       ...userData,
@@ -193,28 +191,36 @@ router.post(
     const channelId = String(req.body?.channelId || "").trim();
     if (!channelId) return res.status(400).json({ error: "channelId required" });
 
-    const userRef = collections.users.doc(req.uid);
     try {
-      const nextFavs = await db.runTransaction(async (tx) => {
-        const snap = await tx.get(userRef);
-        if (!snap.exists) {
+      const nextFavs = await withTransaction(async (client) => {
+        const uRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [req.uid],
+          client
+        );
+        if (uRes.rows.length === 0) {
           const err = new Error("User not found");
           err.statusCode = 404;
           throw err;
         }
 
-        const currentFavs = Array.isArray(snap.data().favoriteChannels)
-          ? snap.data().favoriteChannels.map((id) => String(id))
+        const user = mapUserRow(uRes.rows[0]);
+        const currentFavs = Array.isArray(user.favoriteChannels)
+          ? user.favoriteChannels.map((id) => String(id))
           : [];
         const exists = currentFavs.includes(channelId);
         const updatedFavs = exists
           ? currentFavs.filter((id) => id !== channelId)
           : [...currentFavs, channelId];
 
-        tx.update(userRef, {
-          favoriteChannels: updatedFavs,
-          updatedAt: new Date().toISOString()
-        });
+        await query(
+          `UPDATE ${Tables.USERS}
+           SET favorite_channels = $2::jsonb,
+               updated_at = NOW()
+           WHERE telegram_user_id = $1`,
+          [req.uid, JSON.stringify(updatedFavs)],
+          client
+        );
         return updatedFavs;
       });
 
@@ -229,8 +235,3 @@ router.post(
 );
 
 export default router;
-
-// روابط الملف:
-// يستورد من: path وexpress و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/errorMiddleware.js و../middlewares/authMiddleware.js و../services/walletService.js و../services/referralService.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات التطبيق العامة والمصادقة والمستخدم والمفضلة وبروكسي ملفات تيليجرام.
-// يرتبط بـ: server.js تحت البادئة /api.
