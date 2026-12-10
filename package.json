@@ -1,11 +1,11 @@
 {
   "name": "tg-ads",
   "version": "1.0.0",
-  "description": "TG Ads Telegram Mini App for channel advertising and publisher monetization",
+  "description": "TG Ads Telegram Mini App for channel advertising and monetization",
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node --max-old-space-size=1024 server.js",
+    "start": "node server.js",
     "dev": "node --watch server.js",
     "dev:nodemon": "nodemon server.js",
     "vercel-build": "echo 'Ready for Vercel deployment'"
@@ -14,11 +14,11 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.21.1",
-    "firebase-admin": "^12.7.0",
     "helmet": "^8.0.0",
     "multer": "^1.4.5-lts.1",
     "node-cron": "^3.0.3",
-    "node-telegram-bot-api": "^0.66.0"
+    "node-telegram-bot-api": "^0.66.0",
+    "pg": "^8.13.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.0"
