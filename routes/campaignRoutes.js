@@ -4,13 +4,16 @@ import {
   TRANSACTION_STATUS,
   BUDGET_REWARD_STATUS,
   createCampaignSchema,
-  createTransactionRecord
+  createTransactionRecord,
+  mapCampaignRow,
+  mapPostLogRow,
+  mapUserRow
 } from "../models.js";
 import {
   BOT_TOKEN,
   MEDIA_STORAGE_CHAT_ID
 } from "../config/envConfig.js";
-import { collections, db } from "../config/firebaseConfig.js";
+import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import {
   telegramAuthMiddleware,
   roundMoney
@@ -38,9 +41,96 @@ import {
 } from "../jobs/releaseEarningsJob.js";
 
 const router = express.Router();
+const CAMPAIGNS_LIST_LIMIT = 50;
+const POST_LOGS_PER_CAMPAIGN_LIMIT = 50;
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+function normalizeDispatchSummary(rawSummary, fallbackReason = "not_dispatched", fallbackError = undefined) {
+  const eligibleChannelsCount = Number(rawSummary?.eligibleChannelsCount ?? 0);
+  const publishedChannelsCount = Number(rawSummary?.publishedChannelsCount ?? 0);
+  const failures = Array.isArray(rawSummary?.failures) ? rawSummary.failures : [];
+  const nonMatchingChannels = Array.isArray(rawSummary?.nonMatchingChannels)
+    ? rawSummary.nonMatchingChannels
+    : [];
+  const reason =
+    rawSummary?.reason ||
+    (publishedChannelsCount > 0 ? "dispatched" : fallbackReason);
+  const error =
+    rawSummary?.error ||
+    (publishedChannelsCount === 0 ? fallbackError : undefined);
+
+  return {
+    eligibleChannelsCount,
+    publishedChannelsCount,
+    reason,
+    ...(error ? { error } : {}),
+    failures,
+    nonMatchingChannels
+  };
+}
+
+async function runCampaignDispatchSafely(campaignId, routeTag) {
+  try {
+    const cRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+      [campaignId]
+    );
+    if (cRes.rows.length === 0) {
+      const errMsg = `Campaign "${campaignId}" not found before dispatch`;
+      console.warn(`[${routeTag}] ${errMsg}`);
+      return normalizeDispatchSummary(null, "campaign_not_found", errMsg);
+    }
+
+    const latestCamp = mapCampaignRow(cRes.rows[0]);
+    const rawSummary = await dispatchCampaign(latestCamp);
+    return normalizeDispatchSummary(rawSummary, "no_channels_published");
+  } catch (dispatchErr) {
+    const errMsg = dispatchErr?.message || String(dispatchErr);
+    console.error(`[${routeTag} dispatchCampaign Error] (${campaignId}):`, errMsg);
+    return normalizeDispatchSummary(
+      {
+        eligibleChannelsCount: 0,
+        publishedChannelsCount: 0,
+        reason: "dispatch_error",
+        error: errMsg
+      },
+      "dispatch_error",
+      errMsg
+    );
+  }
+}
+
+async function insertTransactionInClient(txRec, nowIso, client) {
+  await query(
+    `INSERT INTO ${Tables.TRANSACTIONS} (
+      id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+      network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+      created_at, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
+    [
+      txRec.id,
+      txRec.userId,
+      txRec.walletType,
+      txRec.type,
+      txRec.status,
+      txRec.amountUsd,
+      txRec.feeUsd,
+      txRec.netAmountUsd,
+      txRec.network,
+      txRec.address,
+      txRec.txid,
+      txRec.campaignId,
+      txRec.rewardClaimId,
+      txRec.fromUserId,
+      txRec.notes,
+      nowIso,
+      nowIso
+    ],
+    client
+  );
+}
 
 router.post(
   "/media/upload",
@@ -83,7 +173,9 @@ router.get(
   "/campaigns/budget-rewards",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
+    if (isForceSyncRequested(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
 
     const requestedStatus = String(req.query?.status || "")
       .trim()
@@ -122,17 +214,20 @@ router.get(
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
     }
 
-    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
+    if (isForceSyncRequested(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
 
-    const campaignSnap = await collections.campaigns.doc(campaignId).get();
-    if (!campaignSnap.exists) {
+    const campRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+      [campaignId]
+    );
+    if (campRes.rows.length === 0) {
       return res.status(404).json({ error: "الحملة غير موجودة" });
     }
 
-    const campaignData = campaignSnap.data() || {};
-    const ownerId = String(
-      campaignData.advertiserId || campaignData.advertiserTelegramId || ""
-    ).trim();
+    const campaignData = mapCampaignRow(campRes.rows[0]);
+    const ownerId = String(campaignData.advertiserId || "").trim();
 
     if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بالاطلاع على مكافأة هذه الحملة" });
@@ -159,37 +254,64 @@ router.get(
   "/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
-    const snap = await collections.campaigns.where("advertiserId", "==", req.uid).get();
+    if (isForceSyncRequested(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
+
+    const includeLogs =
+      String(req.query?.includeLogs ?? req.query?.withLogs ?? "")
+        .trim()
+        .toLowerCase() === "1" ||
+      String(req.query?.includeLogs ?? req.query?.withLogs ?? "")
+        .trim()
+        .toLowerCase() === "true";
+
+    const campRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE advertiser_id = $1 LIMIT $2`,
+      [req.uid, CAMPAIGNS_LIST_LIMIT]
+    );
+
+    if (campRes.rows.length === 0) {
+      return res.json({ campaigns: [] });
+    }
 
     const campaigns = await Promise.all(
-      snap.docs.map(async (doc) => {
-        const logsSnap = await collections.postLogs.where("campaignId", "==", doc.id).get();
-        const postLogs = logsSnap.docs.map((l) => ({
-          id: l.id,
-          channelId: l.data().channelId,
-          countedViews: l.data().countedViews ?? l.data().trackedViews ?? 0,
-          settledAmount: l.data().settledAmount ?? 0,
-          status: l.data().status || "published",
-          publishedAt: l.data().publishedAt
-        }));
+      campRes.rows.map(async (row) => {
+        const docData = mapCampaignRow(row);
+        const storedStats = docData.stats || {};
+
+        if (!includeLogs) {
+          return {
+            ...docData,
+            stats: {
+              ...storedStats,
+              channelsPublished: Number(storedStats.channelsPublished ?? 0)
+            }
+          };
+        }
+
+        const logsRes = await query(
+          `SELECT * FROM ${Tables.POST_LOGS} WHERE campaign_id = $1 LIMIT $2`,
+          [docData.id, POST_LOGS_PER_CAMPAIGN_LIMIT]
+        );
+
+        const postLogs = logsRes.rows.map((lRow) => {
+          const logData = mapPostLogRow(lRow);
+          return {
+            id: logData.id,
+            channelId: logData.channelId,
+            countedViews: logData.countedViews ?? logData.trackedViews ?? 0,
+            settledAmount: logData.settledAmount ?? 0,
+            status: logData.status || "published",
+            publishedAt: logData.publishedAt
+          };
+        });
 
         const actualPublishedCount = postLogs.filter(
           (l) => String(l.status || "").toLowerCase() === "published"
         ).length;
 
-        const docData = doc.data() || {};
-        const storedStats = docData.stats || {};
-        if (Number(storedStats.channelsPublished ?? -1) !== actualPublishedCount) {
-          await doc.ref
-            .update({
-              "stats.channelsPublished": actualPublishedCount
-            })
-            .catch(() => {});
-        }
-
         return {
-          id: doc.id,
           ...docData,
           stats: {
             ...storedStats,
@@ -285,17 +407,25 @@ router.post(
     const txId = generateId("tx");
     const nowIso = new Date().toISOString();
 
-    const baseSchema = createCampaignSchema({
+    const campaignRecord = createCampaignSchema({
+      id: campaignId,
       advertiserId: req.uid,
       advertiserTelegramId: req.uid,
       title: title.slice(0, 100),
       adText: adText.slice(0, 1000),
       postText: adText.slice(0, 1000),
+      content: adText.slice(0, 1000),
       mediaUrl,
       mediaType: resolvedMediaType,
       buttonText: payload.buttonText || "Open",
       buttonUrl: payload.buttonUrl || "",
       budget: budgetUsd,
+      budgetUsd,
+      spentUsd: 0,
+      remainingBudgetUsd: budgetUsd,
+      settled: false,
+      settledRefundUsd: 0,
+      endedAt: null,
       targeting: payload.targeting,
       selectedChannelIds: payload.selectedChannelIds,
       targetPriceMin: payload.targetPriceMin,
@@ -308,33 +438,21 @@ router.post(
       status
     });
 
-    const campaignRecord = {
-      ...baseSchema,
-      id: campaignId,
-      content: adText.slice(0, 1000),
-      budgetUsd,
-      spentUsd: 0,
-      remainingBudgetUsd: budgetUsd,
-      settled: false,
-      settledRefundUsd: 0,
-      endedAt: null
-    };
-
     try {
-      const created = await db.runTransaction(async (tx) => {
-        const campaignRef = collections.campaigns.doc(campaignId);
+      const created = await withTransaction(async (client) => {
         let spendTx = null;
 
         if (!isDraft && budgetUsd > 0) {
-          const userRef = collections.users.doc(req.uid);
-          const userSnap = await tx.get(userRef);
-          if (!userSnap.exists) {
+          const uRes = await query(
+            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            [req.uid],
+            client
+          );
+          if (uRes.rows.length === 0) {
             throw new Error("حساب المعلن غير موجود");
           }
-          const userData = userSnap.data() || {};
-          const currentBalance = roundMoney(
-            userData.balanceUsd ?? userData.advertiserBalance ?? 0
-          );
+          const userData = mapUserRow(uRes.rows[0]);
+          const currentBalance = roundMoney(userData.balanceUsd ?? 0);
 
           if (currentBalance < budgetUsd) {
             throw new Error("رصيد المحفظة غير كافٍ لتغطية ميزانية الحملة");
@@ -357,16 +475,72 @@ router.post(
             updatedAt: nowIso
           });
 
-          tx.update(userRef, {
-            balanceUsd: nextBalance,
-            advertiserBalance: nextBalance,
-            totalSpentUsd: roundMoney((userData.totalSpentUsd || 0) + budgetUsd),
-            updatedAt: nowIso
-          });
-          tx.set(collections.transactions.doc(txId), spendTx);
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET balance_usd = $2,
+                 total_spent_usd = $3,
+                 updated_at = $4::timestamptz
+             WHERE telegram_user_id = $1`,
+            [
+              req.uid,
+              nextBalance,
+              roundMoney((userData.totalSpentUsd || 0) + budgetUsd),
+              nowIso
+            ],
+            client
+          );
+          await insertTransactionInClient(spendTx, nowIso, client);
         }
 
-        tx.set(campaignRef, campaignRecord);
+        await query(
+          `INSERT INTO ${Tables.CAMPAIGNS} (
+            id, advertiser_id, title, ad_text, media_url, media_type, button_text, button_url,
+            budget_usd, remaining_budget_usd, spent_budget_usd, settled, settled_refund_usd, ended_at,
+            budget_reward_tier_id, budget_reward_rate, budget_reward_percentage, budget_reward_amount_usd,
+            budget_reward_status, budget_reward_claimed, budget_reward_claimed_at, budget_reward_claim_id,
+            targeting, schedule_type, scheduled_at, status, total_views, stats, created_at, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8,
+            $9, $10, $11, $12, $13, $14,
+            $15, $16, $17, $18,
+            $19, $20, $21, $22,
+            $23::jsonb, $24, $25, $26, $27, $28::jsonb, $29, $30
+          )`,
+          [
+            campaignRecord.id,
+            campaignRecord.advertiserId,
+            campaignRecord.title,
+            campaignRecord.adText,
+            campaignRecord.mediaUrl,
+            campaignRecord.mediaType,
+            campaignRecord.buttonText,
+            campaignRecord.buttonUrl,
+            campaignRecord.budgetUsd,
+            campaignRecord.remainingBudgetUsd,
+            campaignRecord.spentUsd,
+            campaignRecord.settled,
+            campaignRecord.settledRefundUsd,
+            campaignRecord.endedAt,
+            campaignRecord.budgetRewardTierId,
+            campaignRecord.budgetRewardRate,
+            campaignRecord.budgetRewardPercentage,
+            campaignRecord.budgetRewardAmountUsd,
+            campaignRecord.budgetRewardStatus,
+            campaignRecord.budgetRewardClaimed,
+            campaignRecord.budgetRewardClaimedAt,
+            campaignRecord.budgetRewardClaimId,
+            JSON.stringify(campaignRecord.targeting || {}),
+            campaignRecord.scheduleType,
+            campaignRecord.scheduledAt,
+            campaignRecord.status,
+            campaignRecord.totalViews,
+            JSON.stringify(campaignRecord.stats || {}),
+            campaignRecord.createdAt,
+            campaignRecord.updatedAt
+          ],
+          client
+        );
+
         return { id: campaignId, campaign: campaignRecord, transaction: spendTx };
       });
 
@@ -379,28 +553,35 @@ router.post(
         });
       }
 
-      let dispatchSummary = {
-        eligibleChannelsCount: 0,
-        publishedChannelsCount: 0
-      };
-
-      if (status === "active") {
-        const campaignSnap = await collections.campaigns.doc(campaignId).get();
-        dispatchSummary = await dispatchCampaign(campaignSnap);
+      let dispatchSummary = normalizeDispatchSummary(null, `status_${status}`);
+      if (String(status).toLowerCase() === "active") {
+        dispatchSummary = await runCampaignDispatchSafely(campaignId, "POST /campaigns");
       }
 
-      const freshCampaignSnap = await collections.campaigns.doc(campaignId).get();
-      const latestCampaign = freshCampaignSnap.exists
-        ? { id: freshCampaignSnap.id, ...freshCampaignSnap.data() }
+      const freshRes = await query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+        [campaignId]
+      );
+      const publishedCount = await syncCampaignPublishedStats(campaignId).catch(() => 0);
+      const latestCampaign = freshRes.rows[0]
+        ? mapCampaignRow(freshRes.rows[0])
         : created.campaign;
 
       return res.status(201).json({
         success: true,
         id: created.id,
-        campaign: latestCampaign,
+        campaign: {
+          ...latestCampaign,
+          stats: {
+            ...(latestCampaign.stats || {}),
+            channelsPublished: publishedCount
+          }
+        },
         transaction: created.transaction,
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
+        dispatchReason: dispatchSummary.reason,
+        ...(dispatchSummary.error ? { dispatchError: dispatchSummary.error } : {}),
         dispatchSummary
       });
     } catch (err) {
@@ -416,14 +597,16 @@ router.patch(
     const campaignId = (req.params.id || "").toString().trim();
     const body = req.body || {};
 
-    const campaignRef = collections.campaigns.doc(campaignId);
-    const snap = await campaignRef.get();
-    if (!snap.exists) {
+    const campRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+      [campaignId]
+    );
+    if (campRes.rows.length === 0) {
       return res.status(404).json({ error: "الحملة غير موجودة" });
     }
 
-    const existingCampaign = snap.data() || {};
-    const ownerId = String(existingCampaign.advertiserId || existingCampaign.advertiserTelegramId || "");
+    const existingCampaign = mapCampaignRow(campRes.rows[0]);
+    const ownerId = String(existingCampaign.advertiserId || "");
     if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة" });
     }
@@ -459,55 +642,67 @@ router.patch(
     const budgetTxId = generateId("tx");
 
     try {
-      await db.runTransaction(async (tx) => {
-        const freshSnap = await tx.get(campaignRef);
-        if (!freshSnap.exists) {
+      await withTransaction(async (client) => {
+        const freshRes = await query(
+          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+          [campaignId],
+          client
+        );
+        if (freshRes.rows.length === 0) {
           throw new Error("الحملة غير موجودة");
         }
-        const curr = freshSnap.data() || {};
+        const curr = mapCampaignRow(freshRes.rows[0]);
         if (curr.settled) {
           throw new Error("لا يمكن تعديل حملة تمت تسويتها وإنهاؤها");
         }
         const currStatusLower = String(curr.status || "").toLowerCase();
         const nextStatusLower = String(nextStatus).toLowerCase();
 
-        const currBudget = roundMoney(curr.budgetUsd ?? curr.totalBudget ?? curr.budget ?? 0);
-        const currSpent = roundMoney(curr.spentUsd ?? curr.spentBudget ?? curr.spentAmount ?? 0);
+        const currBudget = roundMoney(curr.budgetUsd ?? 0);
+        const currSpent = roundMoney(curr.spentUsd ?? 0);
         const currRemaining = roundMoney(
-          curr.remainingBudgetUsd ?? curr.remainingBudget ?? Math.max(0, currBudget - currSpent)
+          curr.remainingBudgetUsd ?? Math.max(0, currBudget - currSpent)
         );
 
         let nextBudget = currBudget;
         let nextRemaining = currRemaining;
 
-        const targetOwnerId = String(curr.advertiserId || curr.advertiserTelegramId || req.uid);
-        const userRef = collections.users.doc(targetOwnerId);
-        const userSnap = await tx.get(userRef);
+        const targetOwnerId = String(curr.advertiserId || req.uid);
+        const uRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [targetOwnerId],
+          client
+        );
+        const userData = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : null;
 
         if (hasBudgetUpdate && requestedBudget !== currBudget) {
           const diff = roundMoney(requestedBudget - currBudget);
 
           if (diff > 0) {
             if (nextStatusLower !== "draft") {
-              if (!userSnap.exists) {
+              if (!userData) {
                 throw new Error("حساب المعلن غير موجود");
               }
-              const userData = userSnap.data() || {};
-              const currentBalance = roundMoney(
-                userData.balanceUsd ?? userData.advertiserBalance ?? 0
-              );
+              const currentBalance = roundMoney(userData.balanceUsd ?? 0);
               if (currentBalance < diff) {
                 throw new Error("رصيد المحفظة غير كافٍ لتغطية الزيادة في ميزانية الحملة");
               }
               const nextBalance = roundMoney(currentBalance - diff);
-              tx.update(userRef, {
-                balanceUsd: nextBalance,
-                advertiserBalance: nextBalance,
-                totalSpentUsd: roundMoney((userData.totalSpentUsd || 0) + diff),
-                updatedAt: nowIso
-              });
-              tx.set(
-                collections.transactions.doc(budgetTxId),
+              await query(
+                `UPDATE ${Tables.USERS}
+                 SET balance_usd = $2,
+                     total_spent_usd = $3,
+                     updated_at = $4::timestamptz
+                 WHERE telegram_user_id = $1`,
+                [
+                  targetOwnerId,
+                  nextBalance,
+                  roundMoney((userData.totalSpentUsd || 0) + diff),
+                  nowIso
+                ],
+                client
+              );
+              await insertTransactionInClient(
                 createTransactionRecord({
                   id: budgetTxId,
                   userId: targetOwnerId,
@@ -522,7 +717,9 @@ router.patch(
                   notes: `زيادة ميزانية الحملة الإعلانية: ${curr.title || campaignId}`,
                   createdAt: nowIso,
                   updatedAt: nowIso
-                })
+                }),
+                nowIso,
+                client
               );
             }
             nextBudget = requestedBudget;
@@ -536,23 +733,25 @@ router.patch(
             if (
               maxReducible > 0 &&
               (currStatusLower === "draft" || currStatusLower === "paused") &&
-              userSnap.exists
+              userData
             ) {
-              const userData = userSnap.data() || {};
-              const currentBalance = roundMoney(
-                userData.balanceUsd ?? userData.advertiserBalance ?? 0
-              );
+              const currentBalance = roundMoney(userData.balanceUsd ?? 0);
               const nextBalance = roundMoney(currentBalance + maxReducible);
-              tx.update(userRef, {
-                balanceUsd: nextBalance,
-                advertiserBalance: nextBalance,
-                totalSpentUsd: roundMoney(
-                  Math.max(0, (userData.totalSpentUsd || 0) - maxReducible)
-                ),
-                updatedAt: nowIso
-              });
-              tx.set(
-                collections.transactions.doc(budgetTxId),
+              await query(
+                `UPDATE ${Tables.USERS}
+                 SET balance_usd = $2,
+                     total_spent_usd = $3,
+                     updated_at = $4::timestamptz
+                 WHERE telegram_user_id = $1`,
+                [
+                  targetOwnerId,
+                  nextBalance,
+                  roundMoney(Math.max(0, (userData.totalSpentUsd || 0) - maxReducible)),
+                  nowIso
+                ],
+                client
+              );
+              await insertTransactionInClient(
                 createTransactionRecord({
                   id: budgetTxId,
                   userId: targetOwnerId,
@@ -567,56 +766,45 @@ router.patch(
                   notes: `استرداد فرق تقليل ميزانية الحملة: ${curr.title || campaignId}`,
                   createdAt: nowIso,
                   updatedAt: nowIso
-                })
+                }),
+                nowIso,
+                client
               );
             }
           }
         }
 
-        const updates = {
-          status: nextStatus,
-          budgetUsd: nextBudget,
-          totalBudget: nextBudget,
-          budget: nextBudget,
-          remainingBudgetUsd: nextRemaining,
-          remainingBudget: nextRemaining,
-          updatedAt: Date.now()
-        };
-
-        if (body.title !== undefined) {
-          updates.title = String(body.title || "").trim().slice(0, 100);
-        }
+        const nextTitle =
+          body.title !== undefined
+            ? String(body.title || "").trim().slice(0, 100)
+            : curr.title;
 
         const rawText = body.adText ?? body.postText ?? body.content;
-        if (rawText !== undefined) {
-          const cleanText = String(rawText || "").trim().slice(0, 1000);
-          updates.adText = cleanText;
-          updates.postText = cleanText;
-          updates.content = cleanText;
-        }
+        const nextAdText =
+          rawText !== undefined
+            ? String(rawText || "").trim().slice(0, 1000)
+            : curr.adText;
 
-        if (body.mediaUrl !== undefined) {
-          updates.mediaUrl = String(body.mediaUrl || "").trim();
-        }
-        if (body.mediaType !== undefined) {
-          updates.mediaType = String(body.mediaType || "none").trim().toLowerCase() || "none";
-        }
-        if (body.buttonText !== undefined) {
-          updates.buttonText = String(body.buttonText || "").trim();
-        }
-        if (body.buttonUrl !== undefined) {
-          updates.buttonUrl = String(body.buttonUrl || "").trim();
-        }
+        const nextMediaUrl =
+          body.mediaUrl !== undefined ? String(body.mediaUrl || "").trim() : curr.mediaUrl;
+        const nextMediaType =
+          body.mediaType !== undefined
+            ? String(body.mediaType || "none").trim().toLowerCase() || "none"
+            : curr.mediaType;
+        const nextButtonText =
+          body.buttonText !== undefined
+            ? String(body.buttonText || "").trim()
+            : curr.buttonText;
+        const nextButtonUrl =
+          body.buttonUrl !== undefined
+            ? String(body.buttonUrl || "").trim()
+            : curr.buttonUrl;
 
+        const mergedTargeting = { ...(curr.targeting || {}) };
         if (body.targeting !== undefined && body.targeting && typeof body.targeting === "object") {
-          const prevTargeting = curr.targeting || {};
-          const mergedTargeting = {
-            ...prevTargeting,
-            ...body.targeting
-          };
+          Object.assign(mergedTargeting, body.targeting);
           if (Array.isArray(body.targeting.specificChannelIds)) {
             mergedTargeting.specificChannelIds = body.targeting.specificChannelIds;
-            updates.selectedChannelIds = body.targeting.specificChannelIds;
           }
           if (Array.isArray(body.targeting.languages)) {
             mergedTargeting.languages = body.targeting.languages;
@@ -626,31 +814,81 @@ router.patch(
           }
           if (body.targeting.minPrice !== undefined) {
             mergedTargeting.minPrice = Number(body.targeting.minPrice);
-            updates.targetPriceMin = Number(body.targeting.minPrice);
           }
           if (body.targeting.maxPrice !== undefined) {
             mergedTargeting.maxPrice = Number(body.targeting.maxPrice);
-            updates.targetPriceMax = Number(body.targeting.maxPrice);
           }
           if (body.targeting.openTargeting !== undefined) {
             mergedTargeting.openTargeting = Boolean(body.targeting.openTargeting);
-            updates.openTargeting = Boolean(body.targeting.openTargeting);
           }
-          updates.targeting = mergedTargeting;
+        }
+        if (Array.isArray(body.selectedChannelIds)) {
+          mergedTargeting.specificChannelIds = body.selectedChannelIds;
+        }
+        if (body.targetPriceMin !== undefined) {
+          mergedTargeting.minPrice = Number(body.targetPriceMin);
+        }
+        if (body.targetPriceMax !== undefined) {
+          mergedTargeting.maxPrice = Number(body.targetPriceMax);
+        }
+        if (body.openTargeting !== undefined) {
+          mergedTargeting.openTargeting = Boolean(body.openTargeting);
         }
 
-        if (body.scheduleType !== undefined) {
-          updates.scheduleType = String(body.scheduleType || "immediate").trim();
-        }
-        if (body.scheduledAt !== undefined) {
-          updates.scheduledAt = body.scheduledAt || null;
-        }
+        const nextScheduleType =
+          body.scheduleType !== undefined
+            ? String(body.scheduleType || "immediate").trim()
+            : curr.scheduleType;
+        const nextScheduledAt =
+          body.scheduledAt !== undefined ? body.scheduledAt || null : curr.scheduledAt;
 
-        tx.update(campaignRef, updates);
+        await query(
+          `UPDATE ${Tables.CAMPAIGNS}
+           SET status = $2,
+               budget_usd = $3,
+               remaining_budget_usd = $4,
+               title = $5,
+               ad_text = $6,
+               media_url = $7,
+               media_type = $8,
+               button_text = $9,
+               button_url = $10,
+               targeting = $11::jsonb,
+               schedule_type = $12,
+               scheduled_at = $13,
+               updated_at = $14
+           WHERE id = $1`,
+          [
+            campaignId,
+            nextStatus,
+            nextBudget,
+            nextRemaining,
+            nextTitle,
+            nextAdText,
+            nextMediaUrl,
+            nextMediaType,
+            nextButtonText,
+            nextButtonUrl,
+            JSON.stringify(mergedTargeting),
+            nextScheduleType,
+            nextScheduledAt,
+            Date.now()
+          ],
+          client
+        );
       });
 
-      if (hasBudgetUpdate) {
-        await initializeCampaignBudgetReward(campaignId, requestedBudget).catch((err) => {
+      const updatedRes = await query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+        [campaignId]
+      );
+      const updatedCamp = mapCampaignRow(updatedRes.rows[0]);
+
+      if (hasBudgetUpdate || Number(updatedCamp.budgetUsd ?? 0) > 0) {
+        await initializeCampaignBudgetReward(
+          campaignId,
+          hasBudgetUpdate ? requestedBudget : Number(updatedCamp.budgetUsd ?? 0)
+        ).catch((err) => {
           console.error(
             `[PATCH /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
             err?.message || err
@@ -658,25 +896,22 @@ router.patch(
         });
       }
 
-      const updatedSnap = await campaignRef.get();
-      let dispatchSummary = {
-        eligibleChannelsCount: 0,
-        publishedChannelsCount: 0
-      };
-
+      let dispatchSummary = normalizeDispatchSummary(null, `status_${nextStatus}`);
       if (String(nextStatus).toLowerCase() === "active") {
-        dispatchSummary = await dispatchCampaign(updatedSnap);
+        dispatchSummary = await runCampaignDispatchSafely(campaignId, "PATCH /campaigns/:id");
       }
 
-      const finalSnap = await campaignRef.get();
-      const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const finalData = finalSnap.data() || {};
+      const finalRes = await query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+        [campaignId]
+      );
+      const publishedCount = await syncCampaignPublishedStats(campaignId).catch(() => 0);
+      const finalData = mapCampaignRow(finalRes.rows[0]);
 
       return res.json({
         success: true,
         id: campaignId,
         campaign: {
-          id: campaignId,
           ...finalData,
           stats: {
             ...(finalData.stats || {}),
@@ -685,6 +920,8 @@ router.patch(
         },
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
+        dispatchReason: dispatchSummary.reason,
+        ...(dispatchSummary.error ? { dispatchError: dispatchSummary.error } : {}),
         dispatchSummary
       });
     } catch (err) {
@@ -704,47 +941,53 @@ router.post(
       return res.status(400).json({ error: "قيمة الميزانية المضافة غير صالحة" });
     }
 
-    const campaignRef = collections.campaigns.doc(campaignId);
-    const campaignSnap = await campaignRef.get();
-    if (!campaignSnap.exists) return res.status(404).json({ error: "الحملة غير موجودة" });
-
-    const initialCampaign = campaignSnap.data() || {};
-    const ownerId = String(
-      initialCampaign.advertiserId || initialCampaign.advertiserTelegramId || ""
+    const campRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+      [campaignId]
     );
+    if (campRes.rows.length === 0) {
+      return res.status(404).json({ error: "الحملة غير موجودة" });
+    }
+
+    const initialCampaign = mapCampaignRow(campRes.rows[0]);
+    const ownerId = String(initialCampaign.advertiserId || "");
     if (ownerId !== req.uid && !req.isAdmin) {
       return res.status(403).json({ error: "غير مصرح لك باستئناف هذه الحملة" });
     }
 
     const nowIso = new Date().toISOString();
     const txId = generateId("tx");
+
     try {
-      const resumeResult = await db.runTransaction(async (tx) => {
-        const freshCampSnap = await tx.get(campaignRef);
-        if (!freshCampSnap.exists) {
+      const resumeResult = await withTransaction(async (client) => {
+        const freshRes = await query(
+          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+          [campaignId],
+          client
+        );
+        if (freshRes.rows.length === 0) {
           throw new Error("الحملة غير موجودة");
         }
-        const camp = freshCampSnap.data() || {};
+        const camp = mapCampaignRow(freshRes.rows[0]);
         if (camp.settled) {
           throw new Error("لا يمكن استئناف حملة تمت تسويتها وإنهاؤها");
         }
 
-        const targetOwnerId = String(camp.advertiserId || camp.advertiserTelegramId || req.uid);
-        const currBudget = roundMoney(camp.budgetUsd ?? camp.totalBudget ?? camp.budget ?? 0);
-        const currRemaining = roundMoney(
-          camp.remainingBudgetUsd ?? camp.remainingBudget ?? 0
-        );
+        const targetOwnerId = String(camp.advertiserId || req.uid);
+        const currBudget = roundMoney(camp.budgetUsd ?? 0);
+        const currRemaining = roundMoney(camp.remainingBudgetUsd ?? 0);
 
         if (addBudget > 0) {
-          const userRef = collections.users.doc(targetOwnerId);
-          const userSnap = await tx.get(userRef);
-          if (!userSnap.exists) {
+          const uRes = await query(
+            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            [targetOwnerId],
+            client
+          );
+          if (uRes.rows.length === 0) {
             throw new Error("حساب المعلن غير موجود");
           }
-          const userData = userSnap.data() || {};
-          const currentBal = roundMoney(
-            userData.balanceUsd ?? userData.advertiserBalance ?? 0
-          );
+          const userData = mapUserRow(uRes.rows[0]);
+          const currentBal = roundMoney(userData.balanceUsd ?? 0);
           if (currentBal < addBudget) {
             throw new Error("رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
           }
@@ -769,22 +1012,31 @@ router.post(
             updatedAt: nowIso
           });
 
-          tx.update(userRef, {
-            balanceUsd: nextBal,
-            advertiserBalance: nextBal,
-            totalSpentUsd: roundMoney((userData.totalSpentUsd || 0) + addBudget),
-            updatedAt: nowIso
-          });
-          tx.set(collections.transactions.doc(txId), spendTx);
-          tx.update(campaignRef, {
-            budgetUsd: nextBudget,
-            totalBudget: nextBudget,
-            budget: nextBudget,
-            remainingBudgetUsd: nextRemaining,
-            remainingBudget: nextRemaining,
-            status: "active",
-            updatedAt: Date.now()
-          });
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET balance_usd = $2,
+                 total_spent_usd = $3,
+                 updated_at = $4::timestamptz
+             WHERE telegram_user_id = $1`,
+            [
+              targetOwnerId,
+              nextBal,
+              roundMoney((userData.totalSpentUsd || 0) + addBudget),
+              nowIso
+            ],
+            client
+          );
+          await insertTransactionInClient(spendTx, nowIso, client);
+          await query(
+            `UPDATE ${Tables.CAMPAIGNS}
+             SET budget_usd = $2,
+                 remaining_budget_usd = $3,
+                 status = 'active',
+                 updated_at = $4
+             WHERE id = $1`,
+            [campaignId, nextBudget, nextRemaining, Date.now()],
+            client
+          );
 
           return { nextTotalBudget: nextBudget };
         }
@@ -793,7 +1045,11 @@ router.post(
           throw new Error("ميزانية الحملة مستهلكة بالكامل؛ يرجى إضافة ميزانية للاستئناف");
         }
 
-        tx.update(campaignRef, { status: "active", updatedAt: Date.now() });
+        await query(
+          `UPDATE ${Tables.CAMPAIGNS} SET status = 'active', updated_at = $2 WHERE id = $1`,
+          [campaignId, Date.now()],
+          client
+        );
         return { nextTotalBudget: currBudget };
       });
 
@@ -809,17 +1065,22 @@ router.post(
         });
       }
 
-      const refreshedSnap = await campaignRef.get();
-      const dispatchSummary = await dispatchCampaign(refreshedSnap);
+      const dispatchSummary = await runCampaignDispatchSafely(
+        campaignId,
+        "POST /campaigns/:id/resume"
+      );
 
-      const updatedSnap = await campaignRef.get();
-      const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const updatedData = updatedSnap.data() || {};
+      const updatedRes = await query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+        [campaignId]
+      );
+      const publishedCount = await syncCampaignPublishedStats(campaignId).catch(() => 0);
+      const updatedData = mapCampaignRow(updatedRes.rows[0]);
+
       res.json({
         success: true,
         id: campaignId,
         campaign: {
-          id: campaignId,
           ...updatedData,
           stats: {
             ...(updatedData.stats || {}),
@@ -828,6 +1089,8 @@ router.post(
         },
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
+        dispatchReason: dispatchSummary.reason,
+        ...(dispatchSummary.error ? { dispatchError: dispatchSummary.error } : {}),
         dispatchSummary
       });
     } catch (err) {
@@ -848,12 +1111,14 @@ router.post(
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
     }
 
-    const preCheckRef = collections.campaigns.doc(campaignId);
-    const preCheckSnap = await preCheckRef.get();
-    if (!preCheckSnap.exists) {
+    const preRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+      [campaignId]
+    );
+    if (preRes.rows.length === 0) {
       return res.status(404).json({ error: "الحملة غير موجودة" });
     }
-    const preCheckData = preCheckSnap.data() || {};
+    const preCheckData = mapCampaignRow(preRes.rows[0]);
     if (!req.isAdmin && preCheckData.advertiserId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتسوية هذه الحملة" });
     }
@@ -868,14 +1133,17 @@ router.post(
     const refundTxId = generateId("tx");
 
     try {
-      const settlementResult = await db.runTransaction(async (tx) => {
-        const campaignRef = collections.campaigns.doc(campaignId);
-        const campaignSnap = await tx.get(campaignRef);
-        if (!campaignSnap.exists) {
+      const settlementResult = await withTransaction(async (client) => {
+        const cRes = await query(
+          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+          [campaignId],
+          client
+        );
+        if (cRes.rows.length === 0) {
           throw new Error("الحملة غير موجودة");
         }
 
-        const campaignData = campaignSnap.data() || {};
+        const campaignData = mapCampaignRow(cRes.rows[0]);
         if (!req.isAdmin && campaignData.advertiserId !== req.uid) {
           throw new Error("غير مصرح لك بتسوية هذه الحملة");
         }
@@ -883,54 +1151,53 @@ router.post(
           throw new Error("تمت تسوية هذه الحملة مسبقاً");
         }
 
-        const budgetUsd = roundMoney(
-          campaignData.budgetUsd ?? campaignData.totalBudget ?? campaignData.budget ?? 0
-        );
+        const budgetUsd = roundMoney(campaignData.budgetUsd ?? 0);
         const spentUsd =
           providedSpentUsd !== null
             ? Math.min(budgetUsd, Math.max(0, providedSpentUsd))
-            : roundMoney(
-                campaignData.spentUsd ??
-                  campaignData.spentBudget ??
-                  campaignData.spentAmount ??
-                  0
-              );
+            : roundMoney(campaignData.spentUsd ?? 0);
 
         const refundAmount = roundMoney(Math.max(0, budgetUsd - spentUsd));
-        const advertiserRef = collections.users.doc(campaignData.advertiserId);
-        const advertiserSnap = await tx.get(advertiserRef);
+        const uRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [campaignData.advertiserId],
+          client
+        );
 
-        if (!advertiserSnap.exists) {
+        if (uRes.rows.length === 0) {
           throw new Error("حساب المعلن غير موجود");
         }
 
-        const advertiserData = advertiserSnap.data() || {};
-        const currentBal = roundMoney(
-          advertiserData.balanceUsd ?? advertiserData.advertiserBalance ?? 0
-        );
+        const advertiserData = mapUserRow(uRes.rows[0]);
+        const currentBal = roundMoney(advertiserData.balanceUsd ?? 0);
         const nextBalance = roundMoney(currentBal + refundAmount);
         const nextTotalSpent = roundMoney(
           Math.max(0, (advertiserData.totalSpentUsd || 0) - refundAmount)
         );
 
-        tx.update(campaignRef, {
-          spentUsd,
-          spentAmount: spentUsd,
-          remainingBudgetUsd: 0,
-          remainingBudget: 0,
-          status: "ended",
-          settled: true,
-          settledRefundUsd: refundAmount,
-          endedAt: nowIso,
-          updatedAt: nowIso
-        });
+        await query(
+          `UPDATE ${Tables.CAMPAIGNS}
+           SET spent_budget_usd = $2,
+               remaining_budget_usd = 0,
+               status = 'ended',
+               settled = TRUE,
+               settled_refund_usd = $3,
+               ended_at = $4,
+               updated_at = $5
+           WHERE id = $1`,
+          [campaignId, spentUsd, refundAmount, nowIso, Date.now()],
+          client
+        );
 
-        tx.update(advertiserRef, {
-          balanceUsd: nextBalance,
-          advertiserBalance: nextBalance,
-          totalSpentUsd: nextTotalSpent,
-          updatedAt: nowIso
-        });
+        await query(
+          `UPDATE ${Tables.USERS}
+           SET balance_usd = $2,
+               total_spent_usd = $3,
+               updated_at = $4::timestamptz
+           WHERE telegram_user_id = $1`,
+          [campaignData.advertiserId, nextBalance, nextTotalSpent, nowIso],
+          client
+        );
 
         let refundTx = null;
         if (refundAmount > 0) {
@@ -949,19 +1216,21 @@ router.post(
             createdAt: nowIso,
             updatedAt: nowIso
           });
-          tx.set(collections.transactions.doc(refundTxId), refundTx);
+          await insertTransactionInClient(refundTx, nowIso, client);
         }
 
         return {
           campaign: {
             ...campaignData,
             spentUsd,
+            spentBudget: spentUsd,
+            spentAmount: spentUsd,
             remainingBudgetUsd: 0,
+            remainingBudget: 0,
             status: "ended",
             settled: true,
             settledRefundUsd: refundAmount,
-            endedAt: nowIso,
-            updatedAt: nowIso
+            endedAt: nowIso
           },
           refundAmountUsd: refundAmount,
           refundTransaction: refundTx
@@ -987,75 +1256,80 @@ router.delete(
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
     }
 
-    const campaignRef = collections.campaigns.doc(campaignId);
-    const snap = await campaignRef.get();
-    if (!snap.exists) {
+    const campRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+      [campaignId]
+    );
+    if (campRes.rows.length === 0) {
       return res.status(404).json({ error: "الحملة غير موجودة" });
     }
 
-    const campaign = snap.data() || {};
-    const ownerId = String(campaign.advertiserId || campaign.advertiserTelegramId || "");
+    const campaign = mapCampaignRow(campRes.rows[0]);
+    const ownerId = String(campaign.advertiserId || "");
     if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بحذف هذه الحملة" });
     }
 
     const statusLower = String(campaign.status || "").toLowerCase();
-    const isPublishedOrPaused =
-      statusLower === "active" ||
-      statusLower === "published" ||
-      statusLower === "paused" ||
-      statusLower === "scheduled";
+    const isPublishedOrPaused = [
+      "active",
+      "published",
+      "paused",
+      "scheduled"
+    ].includes(statusLower);
 
     if (isPublishedOrPaused) {
       await syncViewsAndSettle().catch(() => {});
-      await removeCampaignPostsFromChannels(campaignId, "deleted", true);
-    } else {
-      await removeCampaignPostsFromChannels(campaignId, "deleted", true);
     }
+    await removeCampaignPostsFromChannels(campaignId, "deleted", true);
 
     const nowIso = new Date().toISOString();
     const refundTxId = generateId("tx");
 
     try {
-      const deleteResult = await db.runTransaction(async (tx) => {
-        const freshSnap = await tx.get(campaignRef);
-        if (!freshSnap.exists) {
+      const deleteResult = await withTransaction(async (client) => {
+        const freshRes = await query(
+          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+          [campaignId],
+          client
+        );
+        if (freshRes.rows.length === 0) {
           throw new Error("الحملة غير موجودة");
         }
-        const freshCampaign = freshSnap.data() || {};
+        const freshCampaign = mapCampaignRow(freshRes.rows[0]);
         const freshStatusLower = String(freshCampaign.status || "").toLowerCase();
         const freshIsDraft = freshStatusLower === "draft";
-        const remainingBudgetUsd = roundMoney(
-          freshCampaign.remainingBudgetUsd ?? freshCampaign.remainingBudget ?? 0
-        );
+        const remainingBudgetUsd = roundMoney(freshCampaign.remainingBudgetUsd ?? 0);
         const notSettled = !freshCampaign.settled;
 
         let refundedAmountUsd = 0;
         let refundTransaction = null;
 
         if (!freshIsDraft && notSettled && remainingBudgetUsd > 0) {
-          const targetOwnerId = String(
-            freshCampaign.advertiserId || freshCampaign.advertiserTelegramId || req.uid
+          const targetOwnerId = String(freshCampaign.advertiserId || req.uid);
+          const uRes = await query(
+            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            [targetOwnerId],
+            client
           );
-          const userRef = collections.users.doc(targetOwnerId);
-          const userSnap = await tx.get(userRef);
 
-          if (userSnap.exists) {
-            const userData = userSnap.data() || {};
-            const currentBal = roundMoney(
-              userData.balanceUsd ?? userData.advertiserBalance ?? 0
-            );
+          if (uRes.rows.length > 0) {
+            const userData = mapUserRow(uRes.rows[0]);
+            const currentBal = roundMoney(userData.balanceUsd ?? 0);
             const nextBal = roundMoney(currentBal + remainingBudgetUsd);
             const nextTotalSpent = roundMoney(
               Math.max(0, (userData.totalSpentUsd || 0) - remainingBudgetUsd)
             );
 
-            tx.update(userRef, {
-              balanceUsd: nextBal,
-              advertiserBalance: nextBal,
-              totalSpentUsd: nextTotalSpent,
-              updatedAt: nowIso
-            });
+            await query(
+              `UPDATE ${Tables.USERS}
+               SET balance_usd = $2,
+                   total_spent_usd = $3,
+                   updated_at = $4::timestamptz
+               WHERE telegram_user_id = $1`,
+              [targetOwnerId, nextBal, nextTotalSpent, nowIso],
+              client
+            );
 
             refundedAmountUsd = remainingBudgetUsd;
             refundTransaction = createTransactionRecord({
@@ -1074,15 +1348,12 @@ router.delete(
               updatedAt: nowIso
             });
 
-            tx.set(collections.transactions.doc(refundTxId), refundTransaction);
+            await insertTransactionInClient(refundTransaction, nowIso, client);
           }
         }
 
-        tx.delete(campaignRef);
-        return {
-          refundedAmountUsd,
-          refundTransaction
-        };
+        await query(`DELETE FROM ${Tables.CAMPAIGNS} WHERE id = $1`, [campaignId], client);
+        return { refundedAmountUsd, refundTransaction };
       });
 
       return res.json({
@@ -1098,8 +1369,3 @@ router.delete(
 );
 
 export default router;
-
-// روابط الملف:
-// يستورد من: express و../models.js و../config/envConfig.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../middlewares/uploadMiddleware.js و../services/walletService.js و../services/campaignService.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات رفع الوسائط والحملات الإعلانية ومكافآت الميزانية وإنشائها وتعديلها واستئنافها وتسويتها وحذفها.
-// يرتبط بـ: server.js تحت البادئة /api.
