@@ -63,11 +63,12 @@ export function spaFallbackHandler(req, res, next) {
 }
 
 export function globalErrorHandler(err, _req, res, _next) {
-  console.error("[Server Error]:", err);
-  res.status(500).json({ error: "Internal Server Error" });
+  console.error("[TG-Ads Server Error]:", err?.message || err);
+  const statusCode =
+    Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : 500;
+  const message =
+    statusCode < 500 && err?.message ? err.message : "Internal Server Error";
+  res.status(statusCode).json({ error: message });
 }
-
-// روابط الملف:
-// يستورد من: path وfs وurl.
-// يصدّر: publicDir, mimeTypesByExt, applyStaticContentType, apiNotFoundHandler, spaFallbackHandler, globalErrorHandler.
-// يرتبط بـ: server.js لتقديم الملفات الثابتة، وتحديد أنواع MIME، ومعالجة المسارات غير الموجودة والأخطاء العامة.
