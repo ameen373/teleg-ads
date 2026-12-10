@@ -50,6 +50,415 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
+function normalizeChatIdStr(rawChatId) {
+  if (rawChatId === null || rawChatId === undefined) return "";
+  return String(rawChatId).trim();
+}
+
+function normalizeMessageIdStr(rawMessageId) {
+  if (rawMessageId === null || rawMessageId === undefined) return "";
+  return String(rawMessageId).trim();
+}
+
+function buildBotAdSnapshotKey(chatId, messageId) {
+  const cId = normalizeChatIdStr(chatId);
+  const mId = normalizeMessageIdStr(messageId);
+  if (!cId || !mId) return "";
+  return `${cId}:${mId}`;
+}
+
+export function extractOriginalBotAdSnapshot(sentMessage, fallback = {}) {
+  const safeMsg = sentMessage && typeof sentMessage === "object" ? sentMessage : {};
+  const chatId = normalizeChatIdStr(safeMsg?.chat?.id ?? fallback.chatId);
+  const messageId = normalizeMessageIdStr(safeMsg?.message_id ?? fallback.messageId);
+  const hasCaption = Object.prototype.hasOwnProperty.call(safeMsg, "caption");
+  const hasText = Object.prototype.hasOwnProperty.call(safeMsg, "text");
+
+  const originalTextOrCaption = hasCaption
+    ? String(safeMsg.caption ?? "")
+    : hasText
+      ? String(safeMsg.text ?? "")
+      : String(
+          fallback.originalText ??
+            fallback.originalCaption ??
+            fallback.formattedText ??
+            ""
+        );
+
+  const protectionStatus =
+    typeof safeMsg.has_protected_content === "boolean"
+      ? safeMsg.has_protected_content
+        ? "protected"
+        : "unprotected"
+      : String(fallback.protectionStatus || fallback.contentProtectionStatus || "unprotected");
+
+  const hasProtectedContent =
+    typeof safeMsg.has_protected_content === "boolean"
+      ? safeMsg.has_protected_content
+      : protectionStatus === "protected";
+
+  const nowTs = Number(fallback.capturedAt || Date.now());
+
+  return {
+    snapshotKey: buildBotAdSnapshotKey(chatId, messageId),
+    logId: String(fallback.logId || "").trim() || null,
+    campaignId: String(fallback.campaignId || "").trim() || null,
+    channelId: String(fallback.channelId || "").trim() || null,
+    advertiserId: String(fallback.advertiserId || "").trim() || null,
+    publisherId: String(fallback.publisherId || "").trim() || null,
+    chatId,
+    messageId,
+    originalText: hasText ? String(safeMsg.text ?? "") : originalTextOrCaption,
+    originalCaption: hasCaption ? String(safeMsg.caption ?? "") : originalTextOrCaption,
+    originalTextOrCaption,
+    protectionStatus,
+    hasProtectedContent,
+    sentByBot: true,
+    capturedAt: nowTs
+  };
+}
+
+export function saveOriginalBotAdSnapshot(snapshotInput, extraMeta = {}) {
+  const snapshot = extractOriginalBotAdSnapshot(snapshotInput, {
+    ...extraMeta,
+    ...(snapshotInput && typeof snapshotInput === "object" ? snapshotInput : {})
+  });
+
+  if (!snapshot.chatId || !snapshot.messageId) {
+    return null;
+  }
+
+  return snapshot;
+}
+
+export async function isBotSentAdMessage(chatId, messageId) {
+  const normChatId = normalizeChatIdStr(chatId);
+  const normMessageId = normalizeMessageIdStr(messageId);
+  if (!normChatId || !normMessageId) {
+    return {
+      isBotAd: false,
+      chatId: normChatId,
+      messageId: normMessageId,
+      logId: null,
+      campaignId: null,
+      channelId: null,
+      snapshot: null,
+      row: null
+    };
+  }
+
+  const res = await query(
+    `SELECT *
+     FROM ${Tables.POST_LOGS}
+     WHERE chat_id = $1 AND message_id = $2
+     ORDER BY updated_at DESC NULLS LAST
+     LIMIT 5`,
+    [normChatId, normMessageId]
+  );
+
+  for (const rawRow of res.rows) {
+    const log = mapPostLogRow(rawRow);
+    const extra = parseJsonSafe(rawRow.extra, {});
+    const rawSnapshot =
+      extra.originalBotAd && typeof extra.originalBotAd === "object"
+        ? extra.originalBotAd
+        : extra.botAdSnapshot && typeof extra.botAdSnapshot === "object"
+          ? extra.botAdSnapshot
+          : null;
+
+    const sentByBot =
+      rawSnapshot?.sentByBot === true ||
+      extra.sentByBot === true ||
+      Boolean(rawSnapshot) ||
+      Boolean(log.campaignId && log.channelId && log.messageId);
+
+    if (sentByBot) {
+      const normalizedSnapshot = extractOriginalBotAdSnapshot(
+        {},
+        {
+          ...(rawSnapshot || {}),
+          logId: log.id,
+          campaignId: log.campaignId,
+          channelId: log.channelId,
+          advertiserId: rawSnapshot?.advertiserId ?? extra.advertiserId ?? null,
+          publisherId: rawSnapshot?.publisherId ?? extra.publisherId ?? null,
+          chatId: normChatId,
+          messageId: normMessageId,
+          originalTextOrCaption:
+            rawSnapshot?.originalTextOrCaption ??
+            rawSnapshot?.originalCaption ??
+            rawSnapshot?.originalText ??
+            extra.originalTextOrCaption ??
+            extra.originalCaption ??
+            extra.originalText ??
+            ""
+        }
+      );
+
+      return {
+        isBotAd: true,
+        chatId: normChatId,
+        messageId: normMessageId,
+        logId: log.id,
+        campaignId: log.campaignId,
+        channelId: log.channelId,
+        status: log.status,
+        snapshot: normalizedSnapshot,
+        log,
+        rawRow,
+        extra
+      };
+    }
+  }
+
+  return {
+    isBotAd: false,
+    chatId: normChatId,
+    messageId: normMessageId,
+    logId: null,
+    campaignId: null,
+    channelId: null,
+    snapshot: null,
+    log: null,
+    rawRow: null,
+    extra: {}
+  };
+}
+
+export async function handleEditedChannelPost(editedChannelPost, options = {}) {
+  const post =
+    editedChannelPost && typeof editedChannelPost === "object"
+      ? editedChannelPost
+      : {};
+  const chatId = normalizeChatIdStr(post?.chat?.id ?? options.chatId);
+  const messageId = normalizeMessageIdStr(post?.message_id ?? options.messageId);
+
+  if (!chatId || !messageId) {
+    return {
+      handled: false,
+      matchedBotAd: false,
+      violationRecorded: false,
+      earningsBlocked: false,
+      originalSnapshot: null,
+      reason: "missing_chat_or_message_id"
+    };
+  }
+
+  const matchResult = await isBotSentAdMessage(chatId, messageId);
+  if (!matchResult.isBotAd || !matchResult.logId) {
+    return {
+      handled: false,
+      matchedBotAd: false,
+      violationRecorded: false,
+      earningsBlocked: false,
+      originalSnapshot: null,
+      reason: "not_a_bot_sent_ad"
+    };
+  }
+
+  const editedHasCaption = Object.prototype.hasOwnProperty.call(post, "caption");
+  const editedHasText = Object.prototype.hasOwnProperty.call(post, "text");
+  const editedContent = editedHasCaption
+    ? String(post.caption ?? "")
+    : editedHasText
+      ? String(post.text ?? "")
+      : "";
+  const editDateUnix = Number(post.edit_date || 0) || null;
+  const nowTs = Date.now();
+  const nowIso = new Date(nowTs).toISOString();
+
+  const txResult = await withTransaction(async (client) => {
+    const logRes = await query(
+      `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
+      [matchResult.logId],
+      client
+    );
+
+    if (logRes.rows.length === 0) {
+      return {
+        violationRecorded: false,
+        earningsBlocked: false,
+        originalSnapshot: matchResult.snapshot,
+        logId: matchResult.logId,
+        campaignId: matchResult.campaignId,
+        channelId: matchResult.channelId
+      };
+    }
+
+    const freshRawRow = logRes.rows[0];
+    const freshLog = mapPostLogRow(freshRawRow);
+    const prevExtra = parseJsonSafe(freshRawRow.extra, {});
+
+    let campData = null;
+    if (freshLog.campaignId) {
+      const campRes = await query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+        [freshLog.campaignId],
+        client
+      );
+      if (campRes.rows.length > 0) {
+        campData = mapCampaignRow(campRes.rows[0]);
+      }
+    }
+
+    let chData = null;
+    if (freshLog.channelId) {
+      const chRes = await query(
+        `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 FOR UPDATE`,
+        [freshLog.channelId],
+        client
+      );
+      if (chRes.rows.length > 0) {
+        chData = mapChannelRow(chRes.rows[0]);
+      }
+    }
+
+    const storedSnapshot =
+      prevExtra.originalBotAd && typeof prevExtra.originalBotAd === "object"
+        ? prevExtra.originalBotAd
+        : matchResult.snapshot || {};
+
+    const rebuiltFormattedText =
+      campData && chData
+        ? formatAdvertiserPost(
+            campData,
+            String(chData.ownerId || chData.ownerTelegramId || "")
+          )
+        : "";
+
+    const resolvedOriginalContent = String(
+      storedSnapshot.originalTextOrCaption ??
+        storedSnapshot.originalCaption ??
+        storedSnapshot.originalText ??
+        prevExtra.originalTextOrCaption ??
+        prevExtra.originalCaption ??
+        prevExtra.originalText ??
+        rebuiltFormattedText ??
+        ""
+    );
+
+    const resolvedProtectionStatus = String(
+      storedSnapshot.protectionStatus ??
+        prevExtra.protectionStatus ??
+        prevExtra.contentProtectionStatus ??
+        "unprotected"
+    );
+
+    const originalSnapshot = {
+      ...storedSnapshot,
+      snapshotKey: buildBotAdSnapshotKey(chatId, messageId),
+      logId: freshLog.id,
+      campaignId: freshLog.campaignId,
+      channelId: freshLog.channelId,
+      advertiserId:
+        storedSnapshot.advertiserId ??
+        prevExtra.advertiserId ??
+        campData?.advertiserId ??
+        null,
+      publisherId:
+        storedSnapshot.publisherId ??
+        prevExtra.publisherId ??
+        chData?.ownerId ??
+        chData?.ownerTelegramId ??
+        null,
+      chatId,
+      messageId,
+      originalText: String(
+        storedSnapshot.originalText ?? resolvedOriginalContent
+      ),
+      originalCaption: String(
+        storedSnapshot.originalCaption ?? resolvedOriginalContent
+      ),
+      originalTextOrCaption: resolvedOriginalContent,
+      protectionStatus: resolvedProtectionStatus,
+      hasProtectedContent:
+        typeof storedSnapshot.hasProtectedContent === "boolean"
+          ? storedSnapshot.hasProtectedContent
+          : resolvedProtectionStatus === "protected",
+      sentByBot: true,
+      capturedAt: storedSnapshot.capturedAt || nowTs
+    };
+
+    const existingViolations = Array.isArray(prevExtra.editViolations)
+      ? prevExtra.editViolations
+      : [];
+
+    const violationEntry = {
+      violationId: generateId("edit_viol"),
+      detectedAt: nowTs,
+      detectedAtIso: nowIso,
+      editDateUnix,
+      editedText: editedHasText ? String(post.text ?? "") : null,
+      editedCaption: editedHasCaption ? String(post.caption ?? "") : null,
+      editedContent,
+      originalTextOrCaption: resolvedOriginalContent,
+      protectionStatus: resolvedProtectionStatus,
+      earningsBlocked: true
+    };
+
+    const nextViolations = [...existingViolations, violationEntry];
+    const nextExtra = {
+      ...prevExtra,
+      originalBotAd: originalSnapshot,
+      originalTextOrCaption: resolvedOriginalContent,
+      protectionStatus: resolvedProtectionStatus,
+      earningsBlocked: true,
+      earningsBlockedReason: "edited_channel_post_violation",
+      earningsBlockedAt: nowTs,
+      violationStatus: "rejected_violation",
+      editViolationCount: nextViolations.length,
+      lastEditViolationAt: nowTs,
+      lastEditedContent: editedContent,
+      editViolations: nextViolations,
+      updatedAt: nowTs
+    };
+
+    await query(
+      `UPDATE ${Tables.POST_LOGS}
+       SET status = 'rejected_violation',
+           extra = $2::jsonb,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [freshLog.id, JSON.stringify(nextExtra)],
+      client
+    );
+
+    return {
+      violationRecorded: true,
+      earningsBlocked: true,
+      violation: violationEntry,
+      violationCount: nextViolations.length,
+      originalSnapshot,
+      logId: freshLog.id,
+      campaignId: freshLog.campaignId,
+      channelId: freshLog.channelId
+    };
+  });
+
+  if (txResult.violationRecorded && txResult.campaignId) {
+    await syncCampaignPublishedStats(txResult.campaignId).catch((syncErr) => {
+      console.error(
+        `[TG-Ads handleEditedChannelPost syncCampaignPublishedStats error] (campaign=${txResult.campaignId}):`,
+        syncErr?.message || syncErr
+      );
+    });
+  }
+
+  return {
+    handled: true,
+    matchedBotAd: true,
+    violationRecorded: txResult.violationRecorded,
+    earningsBlocked: txResult.earningsBlocked,
+    status: "rejected_violation",
+    logId: txResult.logId,
+    campaignId: txResult.campaignId,
+    channelId: txResult.channelId,
+    violation: txResult.violation || null,
+    violationCount: txResult.violationCount || 0,
+    originalSnapshot: txResult.originalSnapshot
+  };
+}
+
 export function isValidTelegramButtonUrl(rawUrl) {
   const value = String(rawUrl || "").trim();
   if (!value) return false;
@@ -957,6 +1366,24 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   }
 
   const nowTs = Date.now();
+  const originalBotAdSnapshot = saveOriginalBotAdSnapshot(sentMessage, {
+    logId,
+    campaignId: campaign.id,
+    channelId: channel.id,
+    advertiserId,
+    publisherId,
+    chatId: String(channel.chatId),
+    messageId: String(sentMessage?.message_id ?? ""),
+    formattedText,
+    protectionStatus:
+      typeof sentMessage?.has_protected_content === "boolean"
+        ? sentMessage.has_protected_content
+          ? "protected"
+          : "unprotected"
+        : "protected",
+    capturedAt: nowTs
+  });
+
   const publishedExtra = {
     ...baseExtra,
     advertiserId,
@@ -968,6 +1395,13 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     settledAmount: preservedSettledAmount,
     unbilledCostUsd: preservedUnbilledCostUsd,
     deletedFromChannel: false,
+    earningsBlocked: false,
+    earningsBlockedReason: null,
+    violationStatus: null,
+    originalBotAd: originalBotAdSnapshot,
+    originalTextOrCaption: originalBotAdSnapshot?.originalTextOrCaption ?? formattedText,
+    protectionStatus: originalBotAdSnapshot?.protectionStatus ?? "protected",
+    sentByBot: true,
     publishingStartedAt: null,
     lastPublishError: null,
     publishedAt: baseExtra.publishedAt || nowTs,
@@ -1016,7 +1450,11 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     });
   }
 
-  return { ok: true, messageId: sentMessage.message_id };
+  return {
+    ok: true,
+    messageId: sentMessage.message_id,
+    originalBotAd: originalBotAdSnapshot
+  };
 }
 
 function normalizeChannelIdentifier(rawVal) {
@@ -1399,9 +1837,16 @@ export async function syncViewsAndSettle() {
 
   const eligibleLogs = logsRes.rows
     .map((row) => ({ rawRow: row, data: mapPostLogRow(row) }))
-    .filter(({ data }) => {
+    .filter(({ rawRow, data }) => {
       if (!data.messageId || !data.campaignId || !data.channelId) return false;
       if (data.deletedFromChannel === true) return false;
+      const extra = parseJsonSafe(rawRow.extra, {});
+      if (
+        extra.earningsBlocked === true ||
+        String(data.status || "").toLowerCase() === "rejected_violation"
+      ) {
+        return false;
+      }
       return true;
     })
     .sort((a, b) => {
@@ -1548,6 +1993,14 @@ export async function syncViewsAndSettle() {
 
       const freshLogRaw = logTxRes.rows[0];
       const freshLogData = mapPostLogRow(freshLogRaw);
+      const freshLogExtra = parseJsonSafe(freshLogRaw.extra, {});
+      if (
+        freshLogExtra.earningsBlocked === true ||
+        String(freshLogData.status || "").toLowerCase() === "rejected_violation"
+      ) {
+        return;
+      }
+
       const latestCountedViews = Number(
         freshLogData.countedViews ?? freshLogData.trackedViews ?? previousRunViews
       );
