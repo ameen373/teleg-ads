@@ -253,12 +253,6 @@ router.post(
         ...data,
         status: "approved"
       });
-      await sendSystemNotification(
-        ownerId,
-        "تمت الموافقة على قناتك في TG-Ads",
-        `وافقت إدارة TG-Ads على قناة "${data.title}" وتم نشر منشور المنصة المجاني.`,
-        "channel_approved"
-      );
     } else {
       await sendSystemNotification(
         ownerId,
