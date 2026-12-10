@@ -7,15 +7,19 @@ try {
     storage: multer.memoryStorage(),
     limits: { fileSize: 25 * 1024 * 1024 }
   });
-  uploadMiddleware = upload.single("media");
+  const singleUpload = upload.single("media");
+  uploadMiddleware = (req, res, next) => {
+    singleUpload(req, res, (err) => {
+      if (!err) return next();
+      if (err?.code === "LIMIT_FILE_SIZE") {
+        return res.status(400).json({ error: "حجم الملف يتجاوز الحد المسموح (25MB)" });
+      }
+      return res.status(400).json({ error: err?.message || "تعذر معالجة الملف المرفوع" });
+    });
+  };
 } catch {
   uploadMiddleware = (_req, res) =>
     res.status(503).json({ error: "حزمة رفع الملفات غير مثبتة على الخادم" });
 }
 
 export { uploadMiddleware };
-
-// روابط الملف:
-// يستورد من: multer (عبر import ديناميكي مع fallback آمن).
-// يصدّر: uploadMiddleware.
-// يرتبط بـ: routes/campaignRoutes.js لمعالجة رفع ملفات الوسائط في مسار /api/media/upload.
