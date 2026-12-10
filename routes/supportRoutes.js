@@ -1,9 +1,12 @@
+import crypto from "crypto";
 import express from "express";
 import {
   SUPPORT_TICKET_STATUS,
-  createSupportTicketSchema
+  createSupportTicketSchema,
+  mapPostLogRow,
+  mapSupportTicketRow
 } from "../models.js";
-import { collections } from "../config/firebaseConfig.js";
+import { query, Tables } from "../config/neonConfig.js";
 import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
 import {
   toTimeMs,
@@ -17,15 +20,29 @@ const router = express.Router();
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
+function parseJsonSafe(rawValue, fallback = {}) {
+  if (!rawValue) return fallback;
+  if (typeof rawValue === "object") return rawValue;
+  if (typeof rawValue !== "string") return fallback;
+  try {
+    return JSON.parse(rawValue);
+  } catch {
+    return fallback;
+  }
+}
+
 router.get(
   "/logs/publications",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     await triggerPassiveMonitoringIfDue();
-    const snap = await collections.postLogs.orderBy("publishedAt", "desc").limit(50).get();
-    const logs = snap.docs
-      .map((d) => d.data())
-      .filter((l) => l.advertiserId === req.uid || l.publisherId === req.uid);
+    const logsRes = await query(
+      `SELECT * FROM ${Tables.POST_LOGS} ORDER BY created_at DESC LIMIT 100`
+    );
+    const logs = logsRes.rows
+      .map((r) => mapPostLogRow(r))
+      .filter((l) => l.advertiserId === req.uid || l.publisherId === req.uid)
+      .slice(0, 50);
     res.json({ logs });
   })
 );
@@ -34,14 +51,45 @@ router.get(
   "/notifications",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const snap = await collections.notifications.where("userId", "==", req.uid).get();
-    let notifications = snap.docs.map((d) => d.data());
+    const userRes = await query(
+      `SELECT * FROM ${Tables.NOTIFICATIONS} WHERE user_id = $1`,
+      [req.uid]
+    );
+    let notifications = userRes.rows.map((r) => {
+      const p = parseJsonSafe(r.payload, {});
+      return {
+        id: r.id,
+        userId: r.user_id,
+        targetTelegramId: r.target_telegram_id,
+        title: r.title,
+        message: r.message,
+        type: r.type,
+        read: Boolean(r.read),
+        createdAt: p.createdAt || (r.created_at instanceof Date ? r.created_at.getTime() : Date.now())
+      };
+    });
 
     if (req.isAdmin) {
-      const adminSnap = await collections.notifications
-        .where("targetTelegramId", "==", "ADMIN")
-        .get();
-      notifications = [...notifications, ...adminSnap.docs.map((d) => d.data())];
+      const adminRes = await query(
+        `SELECT * FROM ${Tables.NOTIFICATIONS} WHERE target_telegram_id = 'ADMIN'`
+      );
+      notifications = [
+        ...notifications,
+        ...adminRes.rows.map((r) => {
+          const p = parseJsonSafe(r.payload, {});
+          return {
+            id: r.id,
+            userId: r.user_id,
+            targetTelegramId: r.target_telegram_id,
+            title: r.title,
+            message: r.message,
+            type: r.type,
+            read: Boolean(r.read),
+            createdAt:
+              p.createdAt || (r.created_at instanceof Date ? r.created_at.getTime() : Date.now())
+          };
+        })
+      ];
     }
 
     notifications.sort((a, b) => toTimeMs(b.createdAt) - toTimeMs(a.createdAt));
@@ -53,9 +101,12 @@ router.get(
   "/support",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const snap = await collections.tickets.where("userId", "==", req.uid).get();
+    const tRes = await query(
+      `SELECT * FROM ${Tables.TICKETS} WHERE user_id = $1`,
+      [req.uid]
+    );
     const tickets = sortByCreatedAtDesc(
-      snap.docs.map((d) => createSupportTicketSchema({ id: d.id, ...d.data() }))
+      tRes.rows.map((r) => mapSupportTicketRow(r))
     );
     return res.json({ tickets });
   })
@@ -71,7 +122,7 @@ router.post(
     }
 
     const nowIso = new Date().toISOString();
-    const ticketRef = collections.tickets.doc();
+    const ticketId = `tkt_${crypto.randomBytes(6).toString("hex")}`;
     const fullName =
       [req.tgUser?.first_name, req.tgUser?.last_name].filter(Boolean).join(" ").trim() ||
       req.userRecord?.name ||
@@ -79,7 +130,7 @@ router.post(
       req.uid;
 
     const ticket = createSupportTicketSchema({
-      id: ticketRef.id,
+      id: ticketId,
       userId: req.uid,
       username: req.tgUser?.username || req.userRecord?.username || "",
       name: fullName,
@@ -91,11 +142,27 @@ router.post(
       updatedAt: nowIso
     });
 
-    await ticketRef.set(ticket);
+    await query(
+      `INSERT INTO ${Tables.TICKETS} (
+        id, user_id, username, name, message, status, admin_reply, replies, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::timestamptz, $10::timestamptz)`,
+      [
+        ticket.id,
+        ticket.userId,
+        ticket.username,
+        ticket.name,
+        ticket.message,
+        ticket.status,
+        ticket.adminReply,
+        JSON.stringify(ticket.replies || []),
+        nowIso,
+        nowIso
+      ]
+    );
 
     const displayUser = ticket.username ? `@${ticket.username} (${req.uid})` : req.uid;
     await notifyAdmins(
-      "رسالة دعم جديدة في TG Ads",
+      "رسالة دعم جديدة في TG-Ads",
       `المستخدم ${displayUser} (${ticket.name}) أرسل رسالة دعم:\n"${ticket.message}"`
     );
 
@@ -108,8 +175,3 @@ router.post(
 );
 
 export default router;
-
-// روابط الملف:
-// يستورد من: express و../models.js و../config/firebaseConfig.js و../middlewares/authMiddleware.js و../services/walletService.js و../bot/botNotifications.js و../jobs/releaseEarningsJob.js.
-// يصدّر: router الافتراضي لمسارات سجلات النشر والإشعارات والدعم الفني.
-// يرتبط بـ: server.js تحت البادئة /api.
