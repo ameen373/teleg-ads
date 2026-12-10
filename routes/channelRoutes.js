@@ -574,12 +574,6 @@ router.post(
 
     if (nextStatus === "approved") {
       await publishPlatformFreePromo(data.id, updatedData);
-      await sendSystemNotification(
-        req.uid,
-        "تم قبول القناة تلقائياً في TG-Ads",
-        `تمت الموافقة التلقائية على قناة "${title}" لأن عدد المشتركين (${subscribers}) أكبر من 1000، وتم نشر إعلان TG-Ads المجاني.`,
-        "channel_approved"
-      );
     } else {
       await sendSystemNotification(
         req.uid,
