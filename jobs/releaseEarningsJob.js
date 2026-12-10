@@ -7,6 +7,7 @@ import {
   calculateBudgetReward,
   mapChannelRow,
   mapCampaignRow,
+  mapPostLogRow,
   mapUserRow
 } from "../models.js";
 import {
@@ -21,7 +22,8 @@ import { sendSystemNotification } from "../bot/botNotifications.js";
 import { fetchTelegramChannelSnapshot } from "../services/channelService.js";
 import {
   dispatchCampaign,
-  syncViewsAndSettle
+  syncViewsAndSettle,
+  isBotSentAdMessage
 } from "../services/campaignService.js";
 import { releaseMatureEarningsForUser } from "../services/walletService.js";
 
@@ -46,6 +48,129 @@ function parseJsonSafe(rawValue, fallback = {}) {
   } catch {
     return fallback;
   }
+}
+
+function hasEditViolationFlag(extra = {}, status = "") {
+  const safeExtra = parseJsonSafe(extra, {});
+  const statusLower = String(status || "").trim().toLowerCase();
+  const violationCount = Number(safeExtra.editViolationCount || 0);
+  const violationsArrLen = Array.isArray(safeExtra.editViolations)
+    ? safeExtra.editViolations.length
+    : 0;
+
+  return Boolean(
+    safeExtra.earningsBlocked === true ||
+      safeExtra.earningsBlockedReason === "edited_channel_post_violation" ||
+      safeExtra.violationStatus === "rejected_violation" ||
+      statusLower === "rejected_violation" ||
+      statusLower === "violated" ||
+      violationCount > 0 ||
+      violationsArrLen > 0
+  );
+}
+
+export async function checkBotAdEditViolationForSource(sourceId, userId = "") {
+  const safeSourceId = String(sourceId || "").trim();
+  const safeUserId = String(userId || "").trim();
+
+  if (!safeSourceId) {
+    return { blocked: false, reason: null, details: null };
+  }
+
+  const logRes = await query(
+    `SELECT id, campaign_id, channel_id, chat_id, message_id, status, extra
+     FROM ${Tables.POST_LOGS}
+     WHERE id = $1
+     LIMIT 1`,
+    [safeSourceId]
+  );
+
+  if (logRes.rows.length > 0) {
+    const rawRow = logRes.rows[0];
+    const logData = mapPostLogRow(rawRow);
+    const extra = parseJsonSafe(rawRow.extra, {});
+
+    if (hasEditViolationFlag(extra, logData.status)) {
+      return {
+        blocked: true,
+        reason: "edited_channel_post_violation",
+        details: {
+          logId: logData.id,
+          campaignId: logData.campaignId,
+          channelId: logData.channelId,
+          chatId: logData.chatId,
+          messageId: logData.messageId,
+          status: logData.status,
+          violationCount:
+            Number(extra.editViolationCount || 0) ||
+            (Array.isArray(extra.editViolations) ? extra.editViolations.length : 1)
+        }
+      };
+    }
+
+    if (logData.chatId && logData.messageId && typeof isBotSentAdMessage === "function") {
+      const botAdCheck = await isBotSentAdMessage(logData.chatId, logData.messageId);
+      const checkExtra = botAdCheck?.extra || {};
+      if (
+        botAdCheck?.isBotAd &&
+        hasEditViolationFlag(checkExtra, botAdCheck?.status || botAdCheck?.log?.status)
+      ) {
+        return {
+          blocked: true,
+          reason: "edited_channel_post_violation",
+          details: {
+            logId: logData.id,
+            campaignId: logData.campaignId,
+            channelId: logData.channelId,
+            chatId: logData.chatId,
+            messageId: logData.messageId,
+            status: botAdCheck?.status || botAdCheck?.log?.status || "rejected_violation"
+          }
+        };
+      }
+    }
+  }
+
+  const campaignCandidateId =
+    logRes.rows[0]?.campaign_id ||
+    (safeSourceId.includes("_") ? safeSourceId.split("_")[0] : safeSourceId);
+
+  if (campaignCandidateId) {
+    const campLogsRes = await query(
+      `SELECT id, campaign_id, channel_id, chat_id, message_id, status, extra
+       FROM ${Tables.POST_LOGS}
+       WHERE campaign_id = $1
+       LIMIT 200`,
+      [String(campaignCandidateId).trim()]
+    );
+
+    for (const row of campLogsRes.rows) {
+      const logData = mapPostLogRow(row);
+      const extra = parseJsonSafe(row.extra, {});
+      const publisherId = String(
+        extra.publisherId || extra.ownerId || extra.ownerTelegramId || ""
+      ).trim();
+
+      if (hasEditViolationFlag(extra, logData.status)) {
+        if (!safeUserId || !publisherId || publisherId === safeUserId) {
+          return {
+            blocked: true,
+            reason: "campaign_ad_edit_violation",
+            details: {
+              logId: logData.id,
+              campaignId: logData.campaignId,
+              channelId: logData.channelId,
+              chatId: logData.chatId,
+              messageId: logData.messageId,
+              status: logData.status
+            }
+          };
+        }
+      }
+    }
+  }
+
+  return { blocked: false, reason: null, details: null };
 }
 
 export function getLastSyncTimestamp() {
@@ -333,12 +458,45 @@ export async function releaseAllDueMatureEarnings() {
     [nowIso]
   );
 
-  if (dueRes.rows.length === 0) return { releasedUsersCount: 0 };
+  if (dueRes.rows.length === 0) {
+    return { releasedUsersCount: 0, skippedViolatedHoldsCount: 0 };
+  }
 
   let releasedUsersCount = 0;
+  let skippedViolatedHoldsCount = 0;
+
   for (const row of dueRes.rows) {
     const uid = String(row.user_id || "").trim();
     if (!uid) continue;
+
+    const dueHoldsRes = await query(
+      `SELECT id, source_id, source_type
+       FROM ${Tables.EARNING_HOLDS}
+       WHERE user_id = $1 AND released = FALSE AND release_at <= $2::timestamptz
+       LIMIT 200`,
+      [uid, nowIso]
+    );
+
+    let hasEligibleHoldForUser = false;
+    for (const holdRow of dueHoldsRes.rows) {
+      const violationCheck = await checkBotAdEditViolationForSource(
+        holdRow.source_id,
+        uid
+      );
+      if (violationCheck.blocked) {
+        skippedViolatedHoldsCount += 1;
+        console.warn(
+          `[TG-Ads releaseAllDueMatureEarnings skipped violated hold] (user=${uid}, hold=${holdRow.id}, source=${holdRow.source_id}, reason=${violationCheck.reason})`
+        );
+      } else {
+        hasEligibleHoldForUser = true;
+      }
+    }
+
+    if (!hasEligibleHoldForUser) {
+      continue;
+    }
+
     try {
       const res = await releaseMatureEarningsForUser(uid);
       if (res?.releasedHoldsCount > 0) {
@@ -352,7 +510,7 @@ export async function releaseAllDueMatureEarnings() {
     }
   }
 
-  return { releasedUsersCount };
+  return { releasedUsersCount, skippedViolatedHoldsCount };
 }
 
 export async function unlockExhaustedCampaignBudgetRewards() {
@@ -580,6 +738,7 @@ export async function runFullMonitoringCycle() {
     activatedCampaignsCount: schedResult?.activatedCount || 0,
     dispatchedCampaignsCount: schedResult?.dispatchedCount || 0,
     releasedUsersCount: releaseResult?.releasedUsersCount || 0,
+    skippedViolatedHoldsCount: releaseResult?.skippedViolatedHoldsCount || 0,
     unlockedRewardsCount: rewardResult?.unlockedCount || 0
   };
 }
@@ -678,6 +837,7 @@ export async function triggerPassiveMonitoringIfDue({
       dispatchedCampaignsCount: schedResult?.dispatchedCount || 0,
       syncedLogs: settleResult?.syncedLogs || 0,
       releasedUsersCount: releaseResult?.releasedUsersCount || 0,
+      skippedViolatedHoldsCount: releaseResult?.skippedViolatedHoldsCount || 0,
       unlockedRewardsCount: rewardResult?.unlockedCount || 0
     };
   } catch (err) {
@@ -706,6 +866,7 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
     activatedCampaignsCount: viewSync.activatedCampaignsCount,
     dispatchedCampaignsCount: viewSync.dispatchedCampaignsCount,
     releasedUsersCount: viewSync.releasedUsersCount,
+    skippedViolatedHoldsCount: viewSync.skippedViolatedHoldsCount,
     unlockedRewardsCount: viewSync.unlockedRewardsCount,
     timestamp: Date.now()
   });
