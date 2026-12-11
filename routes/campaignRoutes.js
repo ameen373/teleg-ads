@@ -47,61 +47,6 @@ const POST_LOGS_PER_CAMPAIGN_LIMIT = 50;
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-function normalizeDispatchSummary(rawSummary, fallbackReason = "not_dispatched", fallbackError = undefined) {
-  const eligibleChannelsCount = Number(rawSummary?.eligibleChannelsCount ?? 0);
-  const publishedChannelsCount = Number(rawSummary?.publishedChannelsCount ?? 0);
-  const failures = Array.isArray(rawSummary?.failures) ? rawSummary.failures : [];
-  const nonMatchingChannels = Array.isArray(rawSummary?.nonMatchingChannels)
-    ? rawSummary.nonMatchingChannels
-    : [];
-  const reason =
-    rawSummary?.reason ||
-    (publishedChannelsCount > 0 ? "dispatched" : fallbackReason);
-  const error =
-    rawSummary?.error ||
-    (publishedChannelsCount === 0 ? fallbackError : undefined);
-
-  return {
-    eligibleChannelsCount,
-    publishedChannelsCount,
-    reason,
-    ...(error ? { error } : {}),
-    failures,
-    nonMatchingChannels
-  };
-}
-
-async function runCampaignDispatchSafely(campaignId, routeTag) {
-  try {
-    const cRes = await query(
-      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-      [campaignId]
-    );
-    if (cRes.rows.length === 0) {
-      const errMsg = `Campaign "${campaignId}" not found before dispatch`;
-      console.warn(`[${routeTag}] ${errMsg}`);
-      return normalizeDispatchSummary(null, "campaign_not_found", errMsg);
-    }
-
-    const latestCamp = mapCampaignRow(cRes.rows[0]);
-    const rawSummary = await dispatchCampaign(latestCamp);
-    return normalizeDispatchSummary(rawSummary, "no_channels_published");
-  } catch (dispatchErr) {
-    const errMsg = dispatchErr?.message || String(dispatchErr);
-    console.error(`[${routeTag} dispatchCampaign Error] (${campaignId}):`, errMsg);
-    return normalizeDispatchSummary(
-      {
-        eligibleChannelsCount: 0,
-        publishedChannelsCount: 0,
-        reason: "dispatch_error",
-        error: errMsg
-      },
-      "dispatch_error",
-      errMsg
-    );
-  }
-}
-
 async function insertTransactionInClient(txRec, nowIso, client) {
   await query(
     `INSERT INTO ${Tables.TRANSACTIONS} (
@@ -553,16 +498,21 @@ router.post(
         });
       }
 
-      let dispatchSummary = normalizeDispatchSummary(null, `status_${status}`);
-      if (String(status).toLowerCase() === "active") {
-        dispatchSummary = await runCampaignDispatchSafely(campaignId, "POST /campaigns");
+      let dispatchSummary = { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
+      if (status === "active") {
+        const cRes = await query(
+          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+          [campaignId]
+        );
+        if (cRes.rows.length > 0) {
+          dispatchSummary = await dispatchCampaign(mapCampaignRow(cRes.rows[0]));
+        }
       }
 
       const freshRes = await query(
         `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
         [campaignId]
       );
-      const publishedCount = await syncCampaignPublishedStats(campaignId).catch(() => 0);
       const latestCampaign = freshRes.rows[0]
         ? mapCampaignRow(freshRes.rows[0])
         : created.campaign;
@@ -570,18 +520,10 @@ router.post(
       return res.status(201).json({
         success: true,
         id: created.id,
-        campaign: {
-          ...latestCampaign,
-          stats: {
-            ...(latestCampaign.stats || {}),
-            channelsPublished: publishedCount
-          }
-        },
+        campaign: latestCampaign,
         transaction: created.transaction,
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
-        dispatchReason: dispatchSummary.reason,
-        ...(dispatchSummary.error ? { dispatchError: dispatchSummary.error } : {}),
         dispatchSummary
       });
     } catch (err) {
@@ -822,18 +764,6 @@ router.patch(
             mergedTargeting.openTargeting = Boolean(body.targeting.openTargeting);
           }
         }
-        if (Array.isArray(body.selectedChannelIds)) {
-          mergedTargeting.specificChannelIds = body.selectedChannelIds;
-        }
-        if (body.targetPriceMin !== undefined) {
-          mergedTargeting.minPrice = Number(body.targetPriceMin);
-        }
-        if (body.targetPriceMax !== undefined) {
-          mergedTargeting.maxPrice = Number(body.targetPriceMax);
-        }
-        if (body.openTargeting !== undefined) {
-          mergedTargeting.openTargeting = Boolean(body.openTargeting);
-        }
 
         const nextScheduleType =
           body.scheduleType !== undefined
@@ -878,17 +808,8 @@ router.patch(
         );
       });
 
-      const updatedRes = await query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-        [campaignId]
-      );
-      const updatedCamp = mapCampaignRow(updatedRes.rows[0]);
-
-      if (hasBudgetUpdate || Number(updatedCamp.budgetUsd ?? 0) > 0) {
-        await initializeCampaignBudgetReward(
-          campaignId,
-          hasBudgetUpdate ? requestedBudget : Number(updatedCamp.budgetUsd ?? 0)
-        ).catch((err) => {
+      if (hasBudgetUpdate) {
+        await initializeCampaignBudgetReward(campaignId, requestedBudget).catch((err) => {
           console.error(
             `[PATCH /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
             err?.message || err
@@ -896,16 +817,22 @@ router.patch(
         });
       }
 
-      let dispatchSummary = normalizeDispatchSummary(null, `status_${nextStatus}`);
+      const updatedRes = await query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+        [campaignId]
+      );
+      const updatedCamp = mapCampaignRow(updatedRes.rows[0]);
+      let dispatchSummary = { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
+
       if (String(nextStatus).toLowerCase() === "active") {
-        dispatchSummary = await runCampaignDispatchSafely(campaignId, "PATCH /campaigns/:id");
+        dispatchSummary = await dispatchCampaign(updatedCamp);
       }
 
       const finalRes = await query(
         `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
         [campaignId]
       );
-      const publishedCount = await syncCampaignPublishedStats(campaignId).catch(() => 0);
+      const publishedCount = await syncCampaignPublishedStats(campaignId);
       const finalData = mapCampaignRow(finalRes.rows[0]);
 
       return res.json({
@@ -920,8 +847,6 @@ router.patch(
         },
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
-        dispatchReason: dispatchSummary.reason,
-        ...(dispatchSummary.error ? { dispatchError: dispatchSummary.error } : {}),
         dispatchSummary
       });
     } catch (err) {
@@ -1065,16 +990,17 @@ router.post(
         });
       }
 
-      const dispatchSummary = await runCampaignDispatchSafely(
-        campaignId,
-        "POST /campaigns/:id/resume"
+      const refreshedRes = await query(
+        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+        [campaignId]
       );
+      const dispatchSummary = await dispatchCampaign(mapCampaignRow(refreshedRes.rows[0]));
 
       const updatedRes = await query(
         `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
         [campaignId]
       );
-      const publishedCount = await syncCampaignPublishedStats(campaignId).catch(() => 0);
+      const publishedCount = await syncCampaignPublishedStats(campaignId);
       const updatedData = mapCampaignRow(updatedRes.rows[0]);
 
       res.json({
@@ -1089,8 +1015,6 @@ router.post(
         },
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
-        dispatchReason: dispatchSummary.reason,
-        ...(dispatchSummary.error ? { dispatchError: dispatchSummary.error } : {}),
         dispatchSummary
       });
     } catch (err) {
