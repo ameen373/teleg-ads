@@ -172,6 +172,29 @@ export async function handleBotMyChatMemberUpdate(update) {
     const actorOwnerId = actor?.id ? String(actor.id).trim() : "";
     const ownerId = existingOwnerId || actorOwnerId;
     const hasAdmin = isAdminNow && canPostMessages;
+    const prevStatus = String(prev.status || "").trim();
+    const unverifiedOrRemovedStatuses = new Set([
+      "awaiting_setup",
+      "discovered",
+      "permission_lost",
+      "bot_removed"
+    ]);
+    const isAlreadyVerifiedAndRegistered =
+      Boolean(prevStatus) && !unverifiedOrRemovedStatuses.has(prevStatus);
+    const prevStillHasAdmin = Boolean(prev.botHasAdmin ?? prev.botIsAdmin);
+
+    if (isAlreadyVerifiedAndRegistered && prevStillHasAdmin && hasAdmin) {
+      if (actorOwnerId) {
+        await sendSystemNotification(
+          actorOwnerId,
+          "القناة مسجلة ومُتحقق منها مسبقاً في TG-Ads",
+          `القناة "${prev.title || chatInfo.title || chat.title}" مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
+          "warning"
+        );
+      }
+      return;
+    }
+
     const nowTs = Date.now();
 
     let nextStatus = prev.status;
