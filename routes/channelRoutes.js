@@ -23,6 +23,12 @@ const router = express.Router();
 const USER_CHANNELS_CACHE_TTL_MS = 60 * 1000;
 const VERIFIED_CHANNELS_CACHE_TTL_MS = 120 * 1000;
 
+const ALREADY_VERIFIED_STATUSES = new Set([
+  "approved",
+  "pending_admin",
+  "pending_review"
+]);
+
 const memoryCache = {
   userChannels: new Map(),
   verifiedChannels: null
@@ -275,23 +281,17 @@ router.post(
             .json({ error: "يتم قبول القنوات العامة ذات المعرف (@username) فقط" });
         }
 
-        const initialPhotoUrl = await resolveTelegramChatPhotoUrl(chat, "");
         const docId = String(chat.id);
         const existingRes = await query(
-          `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+          `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 OR chat_id = $1 LIMIT 1`,
           [docId]
         );
 
         if (existingRes.rows.length > 0) {
           const existingData = mapChannelRow(existingRes.rows[0]);
           const existingStatus = String(existingData.status || "").trim();
-          const alreadyVerifiedStatuses = new Set([
-            "approved",
-            "pending_admin",
-            "pending_review"
-          ]);
 
-          if (alreadyVerifiedStatuses.has(existingStatus)) {
+          if (ALREADY_VERIFIED_STATUSES.has(existingStatus)) {
             let isBotCurrentlyAdmin = Boolean(
               existingData.botHasAdmin ?? existingData.botIsAdmin
             );
@@ -307,11 +307,13 @@ router.post(
             if (isBotCurrentlyAdmin) {
               return res.status(409).json({
                 error:
-                  "هذه القناة مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها؛ لا يمكن إضافة البوت أو القناة مرة أخرى إلا بعد إزالة البوت من القناة أولاً."
+                  "هذه القناة مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها؛ لا يمكن إعادة تسجيلها أو إضافتها إلا بعد إزالة البوت من القناة أولاً."
               });
             }
           }
         }
+
+        const initialPhotoUrl = await resolveTelegramChatPhotoUrl(chat, "");
 
         if (existingRes.rows.length === 0) {
           const channelData = createChannelSchema({
