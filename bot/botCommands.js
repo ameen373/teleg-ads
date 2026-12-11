@@ -172,33 +172,37 @@ export async function handleBotMyChatMemberUpdate(update) {
     const actorOwnerId = actor?.id ? String(actor.id).trim() : "";
     const ownerId = existingOwnerId || actorOwnerId;
     const hasAdmin = isAdminNow && canPostMessages;
-    const nowTs = Date.now();
+    const prevStatus = String(prev.status || "").trim();
+    const unverifiedOrRemovedStatuses = new Set([
+      "awaiting_setup",
+      "discovered",
+      "permission_lost",
+      "bot_removed"
+    ]);
+    const isAlreadyVerifiedAndRegistered =
+      Boolean(prevStatus) && !unverifiedOrRemovedStatuses.has(prevStatus);
+    const prevStillHasAdmin = Boolean(prev.botHasAdmin ?? prev.botIsAdmin);
 
-    const wasAlreadyRegisteredAndActive =
-      Boolean(prev.botHasAdmin) &&
-      !["awaiting_setup", "discovered", "permission_lost", "bot_removed"].includes(
-        String(prev.status || "")
-      );
-
-    // إذا كانت القناة مُتحقق منها/مسجلة مسبقاً والبوت ما زال مسؤولاً، لا يُسمح بإعادة إضافته حتى يُزال من القناة أولاً
-    if (wasAlreadyRegisteredAndActive && hasAdmin) {
-      if (actorOwnerId && existingOwnerId && actorOwnerId !== existingOwnerId) {
+    if (isAlreadyVerifiedAndRegistered && prevStillHasAdmin && hasAdmin) {
+      if (actorOwnerId) {
         await sendSystemNotification(
           actorOwnerId,
-          "القناة مسجلة ومفعّلة مسبقاً في TG-Ads",
-          `البوت @${BOT_USERNAME} مضاف كمسؤول في القناة "${chatInfo.title || prev.title}" بالفعل ولا يمكن إعادة إضافته أو تسجيله إلا بعد إزالته من القناة أولاً.`,
+          "القناة مسجلة ومُتحقق منها مسبقاً في TG-Ads",
+          `القناة "${prev.title || chatInfo.title || chat.title}" مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
           "warning"
-        ).catch(() => {});
+        );
       }
       return;
     }
 
+    const nowTs = Date.now();
+
     let nextStatus = prev.status;
     if (!hasAdmin) {
       if (prev.status !== "awaiting_setup" && prev.status !== "discovered") {
-        nextStatus = newStatus === "left" || newStatus === "kicked" ? "bot_removed" : "permission_lost";
+        nextStatus = "permission_lost";
       }
-    } else if (prev.status === "permission_lost" || prev.status === "bot_removed") {
+    } else if (prev.status === "permission_lost") {
       nextStatus =
         subscribersCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
     }
