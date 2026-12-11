@@ -21,6 +21,12 @@ import {
 } from "../services/channelService.js";
 import { triggerPassiveMonitoringIfDue } from "../jobs/releaseEarningsJob.js";
 
+const VERIFIED_OR_REGISTERED_STATUSES = new Set([
+  "approved",
+  "pending_admin",
+  "pending_review"
+]);
+
 export async function handleBotMyChatMemberUpdate(update) {
   try {
     if (!BOT_TOKEN || !update || !update.chat) return;
@@ -49,6 +55,7 @@ export async function handleBotMyChatMemberUpdate(update) {
     const isAdminNow = newStatus === "administrator" || newStatus === "creator";
     const canPostMessages =
       newStatus === "creator" || Boolean(update.new_chat_member?.can_post_messages);
+    const hasAdmin = isAdminNow && canPostMessages;
 
     if (!chat.username) {
       if (isSystemChannel) return;
@@ -62,6 +69,27 @@ export async function handleBotMyChatMemberUpdate(update) {
         await telegramApi("leaveChat", { chat_id: chat.id }).catch(() => {});
       }
       return;
+    }
+
+    if (prev) {
+      const existingOwnerId = String(prev.ownerId || prev.ownerTelegramId || "").trim();
+      const actorOwnerId = actor?.id ? String(actor.id).trim() : "";
+      const prevStatus = String(prev.status || "").trim();
+      const prevStillHasAdmin = Boolean(prev.botHasAdmin ?? prev.botIsAdmin);
+      const isAlreadyVerified = VERIFIED_OR_REGISTERED_STATUSES.has(prevStatus);
+
+      if (isAlreadyVerified && prevStillHasAdmin && hasAdmin) {
+        const notifyTargetId = actorOwnerId || existingOwnerId;
+        if (notifyTargetId) {
+          await sendSystemNotification(
+            notifyTargetId,
+            "القناة مسجلة ومُتحقق منها مسبقاً في TG-Ads",
+            `القناة "${prev.title || chat.title}" مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
+            "warning"
+          );
+        }
+        return;
+      }
     }
 
     let chatInfo = chat;
@@ -110,7 +138,7 @@ export async function handleBotMyChatMemberUpdate(update) {
         cpmPrice: CONFIG.MIN_CPM_PRICE,
         language: "ar",
         category: "other",
-        botHasAdmin: isAdminNow && canPostMessages,
+        botHasAdmin: hasAdmin,
         status: "awaiting_setup"
       });
 
@@ -171,30 +199,6 @@ export async function handleBotMyChatMemberUpdate(update) {
     const existingOwnerId = String(prev.ownerId || prev.ownerTelegramId || "").trim();
     const actorOwnerId = actor?.id ? String(actor.id).trim() : "";
     const ownerId = existingOwnerId || actorOwnerId;
-    const hasAdmin = isAdminNow && canPostMessages;
-    const prevStatus = String(prev.status || "").trim();
-    const unverifiedOrRemovedStatuses = new Set([
-      "awaiting_setup",
-      "discovered",
-      "permission_lost",
-      "bot_removed"
-    ]);
-    const isAlreadyVerifiedAndRegistered =
-      Boolean(prevStatus) && !unverifiedOrRemovedStatuses.has(prevStatus);
-    const prevStillHasAdmin = Boolean(prev.botHasAdmin ?? prev.botIsAdmin);
-
-    if (isAlreadyVerifiedAndRegistered && prevStillHasAdmin && hasAdmin) {
-      if (actorOwnerId) {
-        await sendSystemNotification(
-          actorOwnerId,
-          "القناة مسجلة ومُتحقق منها مسبقاً في TG-Ads",
-          `القناة "${prev.title || chatInfo.title || chat.title}" مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
-          "warning"
-        );
-      }
-      return;
-    }
-
     const nowTs = Date.now();
 
     let nextStatus = prev.status;
