@@ -50,310 +50,6 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
-function normalizeIdString(val) {
-  if (val === null || val === undefined) return "";
-  return String(val).trim();
-}
-
-function extractPostTextOrCaption(msg = {}) {
-  if (!msg || typeof msg !== "object") return "";
-  if (typeof msg.text === "string" && msg.text.length > 0) return msg.text;
-  if (typeof msg.caption === "string" && msg.caption.length > 0) return msg.caption;
-  return "";
-}
-
-function isPostLogViolatedOrDisqualified(logData = {}) {
-  const statusLower = String(logData?.status || "").trim().toLowerCase();
-  const extra = logData?.extra && typeof logData.extra === "object" ? logData.extra : {};
-  return (
-    statusLower === "violated" ||
-    statusLower === "rejected" ||
-    statusLower === "edited_violation" ||
-    Boolean(logData?.earningsBlocked ?? extra?.earningsBlocked) ||
-    Boolean(logData?.editViolationDetected ?? extra?.editViolationDetected)
-  );
-}
-
-export async function isBotSentCampaignPost(chatId, messageId) {
-  const safeChatId = normalizeIdString(chatId);
-  const safeMessageId = normalizeIdString(messageId);
-  if (!safeChatId || !safeMessageId) {
-    return { matched: false, logId: null, postLog: null };
-  }
-
-  const res = await query(
-    `SELECT * FROM ${Tables.POST_LOGS}
-     WHERE chat_id = $1 AND message_id = $2
-     ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST
-     LIMIT 1`,
-    [safeChatId, safeMessageId]
-  );
-
-  if (!res.rows || res.rows.length === 0) {
-    return { matched: false, logId: null, postLog: null };
-  }
-
-  const rawRow = res.rows[0];
-  const mapped = mapPostLogRow(rawRow);
-  const extra = parseJsonSafe(rawRow.extra, {});
-  const sentByBot =
-    extra?.sentByBot === true ||
-    mapped?.sentByBot === true ||
-    Boolean(extra?.originalPostSnapshot) ||
-    Boolean(mapped?.originalPostSnapshot);
-
-  if (!sentByBot) {
-    return { matched: false, logId: mapped.id || null, postLog: mapped };
-  }
-
-  return {
-    matched: true,
-    logId: mapped.id,
-    postLog: {
-      ...mapped,
-      originalPostSnapshot: extra?.originalPostSnapshot || mapped?.originalPostSnapshot || null
-    }
-  };
-}
-
-export async function handleEditedChannelPost(editedPost) {
-  if (!editedPost || typeof editedPost !== "object") {
-    return {
-      handled: false,
-      matched: false,
-      reason: "invalid_edited_post",
-      originalContent: null,
-      restored: false
-    };
-  }
-
-  const chatId = normalizeIdString(editedPost?.chat?.id ?? editedPost?.chat_id);
-  const messageId = normalizeIdString(editedPost?.message_id);
-
-  if (!chatId || !messageId) {
-    return {
-      handled: false,
-      matched: false,
-      reason: "missing_chat_or_message_id",
-      originalContent: null,
-      restored: false
-    };
-  }
-
-  const matchCheck = await isBotSentCampaignPost(chatId, messageId);
-  if (!matchCheck.matched || !matchCheck.logId) {
-    return {
-      handled: false,
-      matched: false,
-      reason: "not_a_bot_sent_campaign_post",
-      originalContent: null,
-      restored: false
-    };
-  }
-
-  const attemptedText = extractPostTextOrCaption(editedPost);
-  const nowTs = Date.now();
-  const nowIso = new Date(nowTs).toISOString();
-
-  const txOutcome = await withTransaction(async (client) => {
-    const logRes = await query(
-      `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
-      [matchCheck.logId],
-      client
-    );
-
-    if (!logRes.rows || logRes.rows.length === 0) {
-      return {
-        found: false,
-        originalContent: null,
-        violationCount: 0,
-        logData: null
-      };
-    }
-
-    const rawRow = logRes.rows[0];
-    const logData = mapPostLogRow(rawRow);
-    const prevExtra = parseJsonSafe(rawRow.extra, {});
-    const snapshot =
-      prevExtra.originalPostSnapshot ||
-      logData.originalPostSnapshot ||
-      {
-        chatId,
-        messageId,
-        text: prevExtra.originalText ?? logData.originalText ?? "",
-        caption: prevExtra.originalCaption ?? logData.originalCaption ?? "",
-        protectedContent: Boolean(
-          prevExtra.originalProtectedContent ??
-            prevExtra.protectContent ??
-            logData.protectContent ??
-            false
-        ),
-        mediaType: prevExtra.originalMediaType ?? logData.mediaType ?? null,
-        mediaUrl: prevExtra.originalMediaUrl ?? logData.mediaUrl ?? null,
-        buttonText: prevExtra.originalButtonText ?? logData.buttonText ?? null,
-        buttonUrl: prevExtra.originalButtonUrl ?? logData.buttonUrl ?? null,
-        capturedAt: prevExtra.originalCapturedAt || nowTs
-      };
-
-    const originalText = String(snapshot.text ?? snapshot.caption ?? "");
-    const originalProtected = Boolean(
-      snapshot.protectedContent ?? snapshot.protectContent ?? false
-    );
-    const prevViolations = Array.isArray(prevExtra.editViolations)
-      ? prevExtra.editViolations
-      : [];
-
-    const violationEntry = {
-      detectedAt: nowTs,
-      detectedAtIso: nowIso,
-      editedMessageId: messageId,
-      chatId,
-      attemptedText,
-      originalText,
-      protectedContent: originalProtected,
-      editDate: editedPost?.edit_date || null
-    };
-
-    const nextViolations = [...prevViolations, violationEntry];
-    const nextExtra = {
-      ...prevExtra,
-      sentByBot: true,
-      originalPostSnapshot: snapshot,
-      originalText,
-      originalCaption: originalText,
-      originalProtectedContent: originalProtected,
-      protectContent: originalProtected,
-      editViolationDetected: true,
-      earningsBlocked: true,
-      earningsBlockedReason: "channel_post_edited_violation",
-      violationStatus: "violated_rejected",
-      lastViolationAt: nowTs,
-      violationCount: nextViolations.length,
-      editViolations: nextViolations,
-      updatedAt: nowTs
-    };
-
-    await query(
-      `UPDATE ${Tables.POST_LOGS}
-       SET status = 'violated',
-           extra = $2::jsonb,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [matchCheck.logId, JSON.stringify(nextExtra)],
-      client
-    );
-
-    return {
-      found: true,
-      originalContent: {
-        chatId: snapshot.chatId || chatId,
-        messageId: snapshot.messageId || messageId,
-        text: originalText,
-        caption: originalText,
-        protectedContent: originalProtected,
-        mediaType: snapshot.mediaType ?? null,
-        mediaUrl: snapshot.mediaUrl ?? null,
-        buttonText: snapshot.buttonText ?? null,
-        buttonUrl: snapshot.buttonUrl ?? null,
-        capturedAt: snapshot.capturedAt || null
-      },
-      violationCount: nextViolations.length,
-      logData: {
-        ...logData,
-        status: "violated",
-        extra: nextExtra
-      }
-    };
-  });
-
-  if (!txOutcome.found) {
-    return {
-      handled: false,
-      matched: true,
-      logId: matchCheck.logId,
-      reason: "post_log_not_found",
-      originalContent: null,
-      restored: false
-    };
-  }
-
-  let restored = false;
-  let restoreError = null;
-  const orig = txOutcome.originalContent;
-
-  if (BOT_TOKEN && orig && typeof orig.text === "string" && orig.text.length > 0) {
-    try {
-      const hasMedia = Boolean(orig.mediaType && orig.mediaUrl);
-      if (hasMedia) {
-        await telegramApi("editMessageCaption", {
-          chat_id: chatId,
-          message_id: Number(messageId) || messageId,
-          caption: orig.text,
-          parse_mode: "HTML"
-        });
-      } else {
-        await telegramApi("editMessageText", {
-          chat_id: chatId,
-          message_id: Number(messageId) || messageId,
-          text: orig.text,
-          parse_mode: "HTML",
-          disable_web_page_preview: false
-        });
-      }
-      restored = true;
-
-      const afterRestoreExtra = parseJsonSafe(txOutcome.logData?.extra, {});
-      await query(
-        `UPDATE ${Tables.POST_LOGS}
-         SET extra = $2::jsonb,
-             updated_at = NOW()
-         WHERE id = $1`,
-        [
-          matchCheck.logId,
-          JSON.stringify({
-            ...afterRestoreExtra,
-            originalRestored: true,
-            lastRestoredAt: Date.now(),
-            updatedAt: Date.now()
-          })
-        ]
-      ).catch(() => {});
-    } catch (err) {
-      restoreError = err?.message || String(err);
-      console.warn(
-        `[TG-Ads handleEditedChannelPost restore warning] (log=${matchCheck.logId}, chat=${chatId}, msg=${messageId}):`,
-        restoreError
-      );
-    }
-  }
-
-  const publisherId = normalizeIdString(
-    txOutcome.logData?.publisherId ||
-      txOutcome.logData?.extra?.publisherId ||
-      ""
-  );
-  if (publisherId) {
-    await sendSystemNotification(
-      publisherId,
-      "تنبيه مخالفة: تعديل منشور إعلاني في القناة ⚠️",
-      `تم رصد تعديل على المنشور الإعلاني (الرسالة #${messageId}) في القناة (${chatId}). تم رفض المنشور وإيقاف احتساب الأرباح عليه تلقائياً${restored ? "، وتمت إعادة ضبط النص الأصلي المعتمد" : ""}.`,
-      "violation"
-    ).catch(() => {});
-  }
-
-  return {
-    handled: true,
-    matched: true,
-    logId: matchCheck.logId,
-    status: "violated",
-    earningsBlocked: true,
-    violationCount: txOutcome.violationCount,
-    originalContent: txOutcome.originalContent,
-    restored,
-    restoreError
-  };
-}
-
 export function detectMediaKind(mimeType = "", fileName = "") {
   const cleanMime = String(mimeType || "").trim().toLowerCase();
   const cleanName = String(fileName || "").trim().toLowerCase();
@@ -1041,13 +737,6 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   } = lockOutcome;
 
   const formattedText = formatAdvertiserPost(campaign, publisherId);
-  const protectContent = Boolean(
-    campaign?.protectContent ??
-      campaign?.protectedContent ??
-      campaign?.contentProtected ??
-      options?.protectContent ??
-      false
-  );
   const replyMarkup = campaign.buttonText
     ? {
         inline_keyboard: [
@@ -1071,7 +760,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         formData.append("photo", mediaInput.blob, mediaInput.fileName);
         formData.append("caption", formattedText);
         formData.append("parse_mode", "HTML");
-        formData.append("protect_content", protectContent ? "true" : "false");
+        formData.append("protect_content", "true");
         if (replyMarkup) {
           formData.append("reply_markup", JSON.stringify(replyMarkup));
         }
@@ -1082,7 +771,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           photo: mediaInput.value,
           caption: formattedText,
           parse_mode: "HTML",
-          protect_content: protectContent,
+          protect_content: true,
           ...(replyMarkup ? { reply_markup: replyMarkup } : {})
         });
       }
@@ -1094,7 +783,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         formData.append("video", mediaInput.blob, mediaInput.fileName);
         formData.append("caption", formattedText);
         formData.append("parse_mode", "HTML");
-        formData.append("protect_content", protectContent ? "true" : "false");
+        formData.append("protect_content", "true");
         if (replyMarkup) {
           formData.append("reply_markup", JSON.stringify(replyMarkup));
         }
@@ -1105,7 +794,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           video: mediaInput.value,
           caption: formattedText,
           parse_mode: "HTML",
-          protect_content: protectContent,
+          protect_content: true,
           ...(replyMarkup ? { reply_markup: replyMarkup } : {})
         });
       }
@@ -1115,7 +804,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         text: formattedText,
         parse_mode: "HTML",
         disable_web_page_preview: false,
-        protect_content: protectContent,
+        protect_content: true,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
@@ -1133,30 +822,8 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   }
 
   const nowTs = Date.now();
-  const publishedChatId = normalizeIdString(sentMessage?.chat?.id ?? channel.chatId);
-  const publishedMessageId = normalizeIdString(sentMessage?.message_id);
-  const originalTextOrCaption = extractPostTextOrCaption(sentMessage) || formattedText;
-  const originalPostSnapshot = {
-    chatId: publishedChatId,
-    messageId: publishedMessageId,
-    text: originalTextOrCaption,
-    caption: originalTextOrCaption,
-    protectedContent: protectContent,
-    mediaType: campaign.mediaType || null,
-    mediaUrl: campaign.mediaUrl || null,
-    buttonText: campaign.buttonText || null,
-    buttonUrl: campaign.buttonUrl || null,
-    capturedAt: nowTs
-  };
-
   const publishedExtra = {
     ...baseExtra,
-    sentByBot: true,
-    originalPostSnapshot,
-    originalText: originalTextOrCaption,
-    originalCaption: originalTextOrCaption,
-    originalProtectedContent: protectContent,
-    protectContent,
     advertiserId,
     publisherId,
     cpmPrice: Number(channel.cpmPrice || CONFIG.MIN_CPM_PRICE),
@@ -1166,8 +833,6 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     settledAmount: preservedSettledAmount,
     unbilledCostUsd: preservedUnbilledCostUsd,
     deletedFromChannel: false,
-    editViolationDetected: false,
-    earningsBlocked: false,
     publishingStartedAt: null,
     publishedAt: baseExtra.publishedAt || nowTs,
     lastCheckedAt: nowTs,
@@ -1177,18 +842,16 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
 
   await query(
     `UPDATE ${Tables.POST_LOGS}
-     SET chat_id = $2,
-         message_id = $3,
-         views = $4,
-         earned_usd = $5,
+     SET message_id = $2,
+         views = $3,
+         earned_usd = $4,
          status = 'published',
-         extra = $6::jsonb,
+         extra = $5::jsonb,
          updated_at = NOW()
      WHERE id = $1`,
     [
       logId,
-      publishedChatId,
-      publishedMessageId,
+      String(sentMessage.message_id),
       preservedPreviousViews,
       preservedSettledAmount,
       JSON.stringify(publishedExtra)
@@ -1212,12 +875,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     );
   }
 
-  return {
-    ok: true,
-    messageId: sentMessage.message_id,
-    chatId: publishedChatId,
-    originalPostSnapshot
-  };
+  return { ok: true, messageId: sentMessage.message_id };
 }
 
 function normalizeChannelIdentifier(rawVal) {
@@ -1450,7 +1108,6 @@ export async function syncViewsAndSettle() {
     .filter(({ data }) => {
       if (!data.messageId || !data.campaignId || !data.channelId) return false;
       if (data.deletedFromChannel === true) return false;
-      if (isPostLogViolatedOrDisqualified(data)) return false;
       return true;
     })
     .sort((a, b) => {
@@ -1461,8 +1118,6 @@ export async function syncViewsAndSettle() {
     .slice(0, batchLimit);
 
   for (const { rawRow, data: log } of eligibleLogs) {
-    if (isPostLogViolatedOrDisqualified(log)) continue;
-
     const campaignId = String(log.campaignId || "").trim();
     const channelId = String(log.channelId || "").trim();
     if (!campaignId || !channelId) continue;
@@ -1589,13 +1244,6 @@ export async function syncViewsAndSettle() {
 
       const freshLogRaw = logTxRes.rows[0];
       const freshLogData = mapPostLogRow(freshLogRaw);
-      const freshLogExtra = parseJsonSafe(freshLogRaw.extra, {});
-      if (
-        isPostLogViolatedOrDisqualified({ ...freshLogData, extra: freshLogExtra })
-      ) {
-        return;
-      }
-
       const latestCountedViews = Number(
         freshLogData.countedViews ?? freshLogData.trackedViews ?? previousRunViews
       );
