@@ -7,7 +7,6 @@ import {
   calculateBudgetReward,
   mapChannelRow,
   mapCampaignRow,
-  mapPostLogRow,
   mapUserRow
 } from "../models.js";
 import {
@@ -22,8 +21,7 @@ import { sendSystemNotification } from "../bot/botNotifications.js";
 import { fetchTelegramChannelSnapshot } from "../services/channelService.js";
 import {
   dispatchCampaign,
-  syncViewsAndSettle,
-  isBotSentCampaignPost
+  syncViewsAndSettle
 } from "../services/campaignService.js";
 import { releaseMatureEarningsForUser } from "../services/walletService.js";
 
@@ -48,118 +46,6 @@ function parseJsonSafe(rawValue, fallback = {}) {
   } catch {
     return fallback;
   }
-}
-
-function hasEditViolationOrDisqualification(record = {}) {
-  const statusLower = String(record?.status || "").trim().toLowerCase();
-  const extra = record?.extra && typeof record.extra === "object" ? record.extra : {};
-  const violationCount = Number(record?.violationCount ?? extra?.violationCount ?? 0);
-  const violationsArr = Array.isArray(record?.editViolations)
-    ? record.editViolations
-    : Array.isArray(extra?.editViolations)
-      ? extra.editViolations
-      : [];
-
-  return (
-    statusLower === "violated" ||
-    statusLower === "rejected" ||
-    statusLower === "edited_violation" ||
-    Boolean(record?.earningsBlocked ?? extra?.earningsBlocked) ||
-    Boolean(record?.editViolationDetected ?? extra?.editViolationDetected) ||
-    Boolean(record?.violationStatus ?? extra?.violationStatus) ||
-    violationCount > 0 ||
-    violationsArr.length > 0
-  );
-}
-
-export async function canReleaseCampaignPostEarnings(holdRowOrSourceId, client = null) {
-  const rawSourceId =
-    typeof holdRowOrSourceId === "string"
-      ? holdRowOrSourceId
-      : String(
-          holdRowOrSourceId?.source_id ??
-            holdRowOrSourceId?.sourceId ??
-            holdRowOrSourceId?.post_log_id ??
-            holdRowOrSourceId?.postLogId ??
-            holdRowOrSourceId?.campaign_id ??
-            holdRowOrSourceId?.campaignId ??
-            ""
-        );
-
-  const sourceId = String(rawSourceId || "").trim();
-  if (!sourceId) {
-    return { allowed: true, reason: "no_source_id", postLog: null };
-  }
-
-  let postLogRow = null;
-  const byIdRes = await query(
-    `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 LIMIT 1`,
-    [sourceId],
-    client
-  );
-
-  if (byIdRes.rows && byIdRes.rows.length > 0) {
-    postLogRow = byIdRes.rows[0];
-  } else {
-    const byCampaignRes = await query(
-      `SELECT * FROM ${Tables.POST_LOGS}
-       WHERE campaign_id = $1
-       ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST
-       LIMIT 20`,
-      [sourceId],
-      client
-    );
-    if (byCampaignRes.rows && byCampaignRes.rows.length > 0) {
-      for (const row of byCampaignRes.rows) {
-        const mapped = mapPostLogRow(row);
-        const extra = parseJsonSafe(row.extra, {});
-        if (hasEditViolationOrDisqualification({ ...mapped, extra })) {
-          postLogRow = row;
-          break;
-        }
-      }
-      if (!postLogRow) {
-        postLogRow = byCampaignRes.rows[0];
-      }
-    }
-  }
-
-  if (!postLogRow) {
-    return { allowed: true, reason: "no_post_log_found", postLog: null };
-  }
-
-  const mappedLog = mapPostLogRow(postLogRow);
-  const extra = parseJsonSafe(postLogRow.extra, {});
-  const mergedLog = { ...mappedLog, extra };
-
-  let botSent =
-    extra?.sentByBot === true ||
-    mappedLog?.sentByBot === true ||
-    Boolean(extra?.originalPostSnapshot) ||
-    Boolean(mappedLog?.originalPostSnapshot);
-
-  if (!botSent && mergedLog.chatId && mergedLog.messageId) {
-    const matchRes = await isBotSentCampaignPost(mergedLog.chatId, mergedLog.messageId);
-    botSent = Boolean(matchRes?.matched);
-  }
-
-  if (!botSent) {
-    return { allowed: true, reason: "not_bot_sent_post", postLog: mergedLog };
-  }
-
-  if (hasEditViolationOrDisqualification(mergedLog)) {
-    return {
-      allowed: false,
-      reason: "bot_campaign_post_edit_violation",
-      postLog: mergedLog
-    };
-  }
-
-  return {
-    allowed: true,
-    reason: "clean_bot_campaign_post",
-    postLog: mergedLog
-  };
 }
 
 export function getLastSyncTimestamp() {
@@ -365,35 +251,13 @@ export async function releaseAllDueMatureEarnings() {
     [nowIso]
   );
 
-  if (dueRes.rows.length === 0) return { releasedUsersCount: 0, skippedViolatedHoldsCount: 0 };
+  if (dueRes.rows.length === 0) return { releasedUsersCount: 0 };
 
   let releasedUsersCount = 0;
-  let skippedViolatedHoldsCount = 0;
-
   for (const row of dueRes.rows) {
     const uid = String(row.user_id || "").trim();
     if (!uid) continue;
     try {
-      const holdsRes = await query(
-        `SELECT * FROM ${Tables.EARNING_HOLDS}
-         WHERE user_id = $1 AND released = FALSE AND release_at <= $2::timestamptz`,
-        [uid, nowIso]
-      );
-
-      let hasEligibleHold = false;
-      for (const hRow of holdsRes.rows) {
-        const check = await canReleaseCampaignPostEarnings(hRow);
-        if (check.allowed) {
-          hasEligibleHold = true;
-        } else {
-          skippedViolatedHoldsCount += 1;
-        }
-      }
-
-      if (!hasEligibleHold) {
-        continue;
-      }
-
       const res = await releaseMatureEarningsForUser(uid);
       if (res?.releasedHoldsCount > 0) {
         releasedUsersCount += 1;
@@ -406,7 +270,7 @@ export async function releaseAllDueMatureEarnings() {
     }
   }
 
-  return { releasedUsersCount, skippedViolatedHoldsCount };
+  return { releasedUsersCount };
 }
 
 export async function unlockExhaustedCampaignBudgetRewards() {
@@ -441,11 +305,6 @@ export async function unlockExhaustedCampaignBudgetRewards() {
         : BUDGET_REWARD_STATUS.PENDING;
 
     if (!initExhausted || initStatus !== BUDGET_REWARD_STATUS.PENDING) {
-      continue;
-    }
-
-    const releaseCheck = await canReleaseCampaignPostEarnings(initialData.id);
-    if (!releaseCheck.allowed) {
       continue;
     }
 
@@ -485,11 +344,6 @@ export async function unlockExhaustedCampaignBudgetRewards() {
             : BUDGET_REWARD_STATUS.PENDING;
 
         if (!isBudgetExhausted || currentStatus !== BUDGET_REWARD_STATUS.PENDING) {
-          return;
-        }
-
-        const freshReleaseCheck = await canReleaseCampaignPostEarnings(freshData.id, client);
-        if (!freshReleaseCheck.allowed) {
           return;
         }
 
