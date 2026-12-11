@@ -23,7 +23,7 @@ import { fetchTelegramChannelSnapshot } from "../services/channelService.js";
 import {
   dispatchCampaign,
   syncViewsAndSettle,
-  isBotSentAdMessage
+  isBotSentCampaignPost
 } from "../services/campaignService.js";
 import { releaseMatureEarningsForUser } from "../services/walletService.js";
 
@@ -50,127 +50,116 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
-function hasEditViolationFlag(extra = {}, status = "") {
-  const safeExtra = parseJsonSafe(extra, {});
-  const statusLower = String(status || "").trim().toLowerCase();
-  const violationCount = Number(safeExtra.editViolationCount || 0);
-  const violationsArrLen = Array.isArray(safeExtra.editViolations)
-    ? safeExtra.editViolations.length
-    : 0;
+function hasEditViolationOrDisqualification(record = {}) {
+  const statusLower = String(record?.status || "").trim().toLowerCase();
+  const extra = record?.extra && typeof record.extra === "object" ? record.extra : {};
+  const violationCount = Number(record?.violationCount ?? extra?.violationCount ?? 0);
+  const violationsArr = Array.isArray(record?.editViolations)
+    ? record.editViolations
+    : Array.isArray(extra?.editViolations)
+      ? extra.editViolations
+      : [];
 
-  return Boolean(
-    safeExtra.earningsBlocked === true ||
-      safeExtra.earningsBlockedReason === "edited_channel_post_violation" ||
-      safeExtra.violationStatus === "rejected_violation" ||
-      statusLower === "rejected_violation" ||
-      statusLower === "violated" ||
-      violationCount > 0 ||
-      violationsArrLen > 0
+  return (
+    statusLower === "violated" ||
+    statusLower === "rejected" ||
+    statusLower === "edited_violation" ||
+    Boolean(record?.earningsBlocked ?? extra?.earningsBlocked) ||
+    Boolean(record?.editViolationDetected ?? extra?.editViolationDetected) ||
+    Boolean(record?.violationStatus ?? extra?.violationStatus) ||
+    violationCount > 0 ||
+    violationsArr.length > 0
   );
 }
 
-export async function checkBotAdEditViolationForSource(sourceId, userId = "") {
-  const safeSourceId = String(sourceId || "").trim();
-  const safeUserId = String(userId || "").trim();
+export async function canReleaseCampaignPostEarnings(holdRowOrSourceId, client = null) {
+  const rawSourceId =
+    typeof holdRowOrSourceId === "string"
+      ? holdRowOrSourceId
+      : String(
+          holdRowOrSourceId?.source_id ??
+            holdRowOrSourceId?.sourceId ??
+            holdRowOrSourceId?.post_log_id ??
+            holdRowOrSourceId?.postLogId ??
+            holdRowOrSourceId?.campaign_id ??
+            holdRowOrSourceId?.campaignId ??
+            ""
+        );
 
-  if (!safeSourceId) {
-    return { blocked: false, reason: null, details: null };
+  const sourceId = String(rawSourceId || "").trim();
+  if (!sourceId) {
+    return { allowed: true, reason: "no_source_id", postLog: null };
   }
 
-  const logRes = await query(
-    `SELECT id, campaign_id, channel_id, chat_id, message_id, status, extra
-     FROM ${Tables.POST_LOGS}
-     WHERE id = $1
-     LIMIT 1`,
-    [safeSourceId]
+  let postLogRow = null;
+  const byIdRes = await query(
+    `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 LIMIT 1`,
+    [sourceId],
+    client
   );
 
-  if (logRes.rows.length > 0) {
-    const rawRow = logRes.rows[0];
-    const logData = mapPostLogRow(rawRow);
-    const extra = parseJsonSafe(rawRow.extra, {});
-
-    if (hasEditViolationFlag(extra, logData.status)) {
-      return {
-        blocked: true,
-        reason: "edited_channel_post_violation",
-        details: {
-          logId: logData.id,
-          campaignId: logData.campaignId,
-          channelId: logData.channelId,
-          chatId: logData.chatId,
-          messageId: logData.messageId,
-          status: logData.status,
-          violationCount:
-            Number(extra.editViolationCount || 0) ||
-            (Array.isArray(extra.editViolations) ? extra.editViolations.length : 1)
-        }
-      };
-    }
-
-    if (logData.chatId && logData.messageId && typeof isBotSentAdMessage === "function") {
-      const botAdCheck = await isBotSentAdMessage(logData.chatId, logData.messageId);
-      const checkExtra = botAdCheck?.extra || {};
-      if (
-        botAdCheck?.isBotAd &&
-        hasEditViolationFlag(checkExtra, botAdCheck?.status || botAdCheck?.log?.status)
-      ) {
-        return {
-          blocked: true,
-          reason: "edited_channel_post_violation",
-          details: {
-            logId: logData.id,
-            campaignId: logData.campaignId,
-            channelId: logData.channelId,
-            chatId: logData.chatId,
-            messageId: logData.messageId,
-            status: botAdCheck?.status || botAdCheck?.log?.status || "rejected_violation"
-          }
-        };
-      }
-    }
-  }
-
-  const campaignCandidateId =
-    logRes.rows[0]?.campaign_id ||
-    (safeSourceId.includes("_") ? safeSourceId.split("_")[0] : safeSourceId);
-
-  if (campaignCandidateId) {
-    const campLogsRes = await query(
-      `SELECT id, campaign_id, channel_id, chat_id, message_id, status, extra
-       FROM ${Tables.POST_LOGS}
+  if (byIdRes.rows && byIdRes.rows.length > 0) {
+    postLogRow = byIdRes.rows[0];
+  } else {
+    const byCampaignRes = await query(
+      `SELECT * FROM ${Tables.POST_LOGS}
        WHERE campaign_id = $1
-       LIMIT 200`,
-      [String(campaignCandidateId).trim()]
+       ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST
+       LIMIT 20`,
+      [sourceId],
+      client
     );
-
-    for (const row of campLogsRes.rows) {
-      const logData = mapPostLogRow(row);
-      const extra = parseJsonSafe(row.extra, {});
-      const publisherId = String(
-        extra.publisherId || extra.ownerId || extra.ownerTelegramId || ""
-      ).trim();
-
-      if (hasEditViolationFlag(extra, logData.status)) {
-        if (!safeUserId || !publisherId || publisherId === safeUserId) {
-          return {
-            blocked: true,
-            reason: "campaign_ad_edit_violation",
-            details: {
-              logId: logData.id,
-              campaignId: logData.campaignId,
-              channelId: logData.channelId,
-              chatId: logData.chatId,
-              messageId: logData.messageId,
-              status: logData.status
-            }
-          };
+    if (byCampaignRes.rows && byCampaignRes.rows.length > 0) {
+      for (const row of byCampaignRes.rows) {
+        const mapped = mapPostLogRow(row);
+        const extra = parseJsonSafe(row.extra, {});
+        if (hasEditViolationOrDisqualification({ ...mapped, extra })) {
+          postLogRow = row;
+          break;
         }
+      }
+      if (!postLogRow) {
+        postLogRow = byCampaignRes.rows[0];
       }
     }
   }
 
-  return { blocked: false, reason: null, details: null };
+  if (!postLogRow) {
+    return { allowed: true, reason: "no_post_log_found", postLog: null };
+  }
+
+  const mappedLog = mapPostLogRow(postLogRow);
+  const extra = parseJsonSafe(postLogRow.extra, {});
+  const mergedLog = { ...mappedLog, extra };
+
+  let botSent =
+    extra?.sentByBot === true ||
+    mappedLog?.sentByBot === true ||
+    Boolean(extra?.originalPostSnapshot) ||
+    Boolean(mappedLog?.originalPostSnapshot);
+
+  if (!botSent && mergedLog.chatId && mergedLog.messageId) {
+    const matchRes = await isBotSentCampaignPost(mergedLog.chatId, mergedLog.messageId);
+    botSent = Boolean(matchRes?.matched);
+  }
+
+  if (!botSent) {
+    return { allowed: true, reason: "not_bot_sent_post", postLog: mergedLog };
+  }
+
+  if (hasEditViolationOrDisqualification(mergedLog)) {
+    return {
+      allowed: false,
+      reason: "bot_campaign_post_edit_violation",
+      postLog: mergedLog
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: "clean_bot_campaign_post",
+    postLog: mergedLog
+  };
 }
 
 export function getLastSyncTimestamp() {
@@ -196,12 +185,7 @@ function parseDueTimestamp(value) {
 }
 
 function isCampaignDueNow(camp, nowMs = Date.now()) {
-  const dueRaw =
-    camp?.scheduledAt ??
-    camp?.scheduleAt ??
-    camp?.scheduled_at ??
-    camp?.schedule_at ??
-    camp?.stats?.scheduledAt;
+  const dueRaw = camp?.scheduledAt ?? camp?.scheduleAt ?? camp?.scheduled_at ?? camp?.schedule_at;
   const dueMs = parseDueTimestamp(dueRaw);
   return Number.isFinite(dueMs) && dueMs <= nowMs;
 }
@@ -300,11 +284,7 @@ export async function monitorAllChannelsPermissions() {
               "permission_lost"
             );
           }
-        } catch (chErr) {
-          console.warn(
-            `[TG-Ads monitorAllChannelsPermissions error] (channel=${ch.id}, chat=${ch.chatId}):`,
-            chErr?.message || chErr
-          );
+        } catch {
           const alreadyLost =
             ch.status === "permission_lost" &&
             ch.botHasAdmin === false &&
@@ -334,36 +314,18 @@ export async function activateDueScheduledCampaigns() {
     `SELECT * FROM ${Tables.CAMPAIGNS}
      WHERE LOWER(COALESCE(status, '')) = 'scheduled'
        AND (
-         scheduled_at IS NULL
-         OR scheduled_at::text = ''
-         OR scheduled_at::timestamptz <= $1::timestamptz
-         OR schedule_at::timestamptz <= $1::timestamptz
+         (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
+         OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
        )
      LIMIT $2`,
     [nowIso, SCHEDULED_CAMPAIGNS_QUERY_LIMIT]
   );
 
-  if (schedRes.rows.length === 0) {
-    return { activatedCount: 0, dispatchedCount: 0, results: [] };
-  }
-
-  let activatedCount = 0;
-  let dispatchedCount = 0;
-  const results = [];
+  if (schedRes.rows.length === 0) return;
 
   for (const row of schedRes.rows) {
     const camp = mapCampaignRow(row);
-    const dueRaw =
-      camp?.scheduledAt ??
-      camp?.scheduleAt ??
-      camp?.scheduled_at ??
-      camp?.schedule_at ??
-      camp?.stats?.scheduledAt;
-    const hasExplicitDueDate =
-      dueRaw !== null && dueRaw !== undefined && String(dueRaw).trim() !== "";
-    if (hasExplicitDueDate && !isCampaignDueNow(camp, Date.now())) {
-      continue;
-    }
+    if (!isCampaignDueNow(camp, Date.now())) continue;
 
     let activatedCampaign = null;
     try {
@@ -379,74 +341,19 @@ export async function activateDueScheduledCampaigns() {
         if (updatedRes.rows.length === 0) return null;
 
         const freshData = mapCampaignRow(updatedRes.rows[0]);
-        const freshDueRaw =
-          freshData?.scheduledAt ??
-          freshData?.scheduleAt ??
-          freshData?.scheduled_at ??
-          freshData?.schedule_at ??
-          freshData?.stats?.scheduledAt;
-        const freshHasDueDate =
-          freshDueRaw !== null &&
-          freshDueRaw !== undefined &&
-          String(freshDueRaw).trim() !== "";
-        if (freshHasDueDate && !isCampaignDueNow(freshData, Date.now())) {
+        if (!isCampaignDueNow(freshData, Date.now())) {
           throw new Error("CAMPAIGN_NOT_YET_DUE");
         }
         return freshData;
       });
-    } catch (actErr) {
-      if (actErr?.message === "CAMPAIGN_NOT_YET_DUE") {
-        continue;
-      }
-      const errMsg = actErr?.message || String(actErr);
-      console.error(
-        `[TG-Ads activateDueScheduledCampaigns activation error] (campaign=${camp.id}):`,
-        errMsg
-      );
-      results.push({
-        campaignId: camp.id,
-        activated: false,
-        reason: "activation_failed",
-        error: errMsg
-      });
-      continue;
+    } catch {
+      activatedCampaign = null;
     }
 
     if (activatedCampaign) {
-      activatedCount += 1;
-      try {
-        const dispatchSummary = await dispatchCampaign(activatedCampaign);
-        const publishedCount = Number(dispatchSummary?.publishedChannelsCount ?? 0);
-        if (publishedCount > 0) {
-          dispatchedCount += 1;
-        } else if (dispatchSummary?.error) {
-          console.warn(
-            `[TG-Ads activateDueScheduledCampaigns dispatch notice] (campaign=${activatedCampaign.id}, reason=${dispatchSummary.reason}):`,
-            dispatchSummary.error
-          );
-        }
-        results.push({
-          campaignId: activatedCampaign.id,
-          activated: true,
-          dispatchSummary
-        });
-      } catch (dispErr) {
-        const errMsg = dispErr?.message || String(dispErr);
-        console.error(
-          `[TG-Ads activateDueScheduledCampaigns dispatchCampaign error] (campaign=${activatedCampaign.id}):`,
-          errMsg
-        );
-        results.push({
-          campaignId: activatedCampaign.id,
-          activated: true,
-          reason: "dispatch_error",
-          error: errMsg
-        });
-      }
+      await dispatchCampaign(activatedCampaign);
     }
   }
-
-  return { activatedCount, dispatchedCount, results };
 }
 
 export async function releaseAllDueMatureEarnings() {
@@ -458,9 +365,7 @@ export async function releaseAllDueMatureEarnings() {
     [nowIso]
   );
 
-  if (dueRes.rows.length === 0) {
-    return { releasedUsersCount: 0, skippedViolatedHoldsCount: 0 };
-  }
+  if (dueRes.rows.length === 0) return { releasedUsersCount: 0, skippedViolatedHoldsCount: 0 };
 
   let releasedUsersCount = 0;
   let skippedViolatedHoldsCount = 0;
@@ -468,36 +373,27 @@ export async function releaseAllDueMatureEarnings() {
   for (const row of dueRes.rows) {
     const uid = String(row.user_id || "").trim();
     if (!uid) continue;
-
-    const dueHoldsRes = await query(
-      `SELECT id, source_id, source_type
-       FROM ${Tables.EARNING_HOLDS}
-       WHERE user_id = $1 AND released = FALSE AND release_at <= $2::timestamptz
-       LIMIT 200`,
-      [uid, nowIso]
-    );
-
-    let hasEligibleHoldForUser = false;
-    for (const holdRow of dueHoldsRes.rows) {
-      const violationCheck = await checkBotAdEditViolationForSource(
-        holdRow.source_id,
-        uid
-      );
-      if (violationCheck.blocked) {
-        skippedViolatedHoldsCount += 1;
-        console.warn(
-          `[TG-Ads releaseAllDueMatureEarnings skipped violated hold] (user=${uid}, hold=${holdRow.id}, source=${holdRow.source_id}, reason=${violationCheck.reason})`
-        );
-      } else {
-        hasEligibleHoldForUser = true;
-      }
-    }
-
-    if (!hasEligibleHoldForUser) {
-      continue;
-    }
-
     try {
+      const holdsRes = await query(
+        `SELECT * FROM ${Tables.EARNING_HOLDS}
+         WHERE user_id = $1 AND released = FALSE AND release_at <= $2::timestamptz`,
+        [uid, nowIso]
+      );
+
+      let hasEligibleHold = false;
+      for (const hRow of holdsRes.rows) {
+        const check = await canReleaseCampaignPostEarnings(hRow);
+        if (check.allowed) {
+          hasEligibleHold = true;
+        } else {
+          skippedViolatedHoldsCount += 1;
+        }
+      }
+
+      if (!hasEligibleHold) {
+        continue;
+      }
+
       const res = await releaseMatureEarningsForUser(uid);
       if (res?.releasedHoldsCount > 0) {
         releasedUsersCount += 1;
@@ -548,6 +444,11 @@ export async function unlockExhaustedCampaignBudgetRewards() {
       continue;
     }
 
+    const releaseCheck = await canReleaseCampaignPostEarnings(initialData.id);
+    if (!releaseCheck.allowed) {
+      continue;
+    }
+
     const initRewardCalc = calculateBudgetReward(initBudget, initSpent, true);
     const initRewardRate = roundExact(
       initialData.budgetRewardRate ?? initRewardCalc.rewardRate,
@@ -584,6 +485,11 @@ export async function unlockExhaustedCampaignBudgetRewards() {
             : BUDGET_REWARD_STATUS.PENDING;
 
         if (!isBudgetExhausted || currentStatus !== BUDGET_REWARD_STATUS.PENDING) {
+          return;
+        }
+
+        const freshReleaseCheck = await canReleaseCampaignPostEarnings(freshData.id, client);
+        if (!freshReleaseCheck.allowed) {
           return;
         }
 
@@ -677,8 +583,7 @@ export async function unlockExhaustedCampaignBudgetRewards() {
   return { unlockedCount };
 }
 
-export async function hasDuePassiveWork(nowIso, includeChannelPermissions = false) {
-  const effectiveNowIso = nowIso || new Date().toISOString();
+async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
   const dueCheckRes = await query(
     `SELECT
        EXISTS(
@@ -686,10 +591,8 @@ export async function hasDuePassiveWork(nowIso, includeChannelPermissions = fals
          WHERE (
            LOWER(COALESCE(status, '')) = 'scheduled'
            AND (
-             scheduled_at IS NULL
-             OR scheduled_at::text = ''
-             OR scheduled_at::timestamptz <= $1::timestamptz
-             OR schedule_at::timestamptz <= $1::timestamptz
+             (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
+             OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
            )
          )
          OR LOWER(COALESCE(status, '')) = 'active'
@@ -703,10 +606,6 @@ export async function hasDuePassiveWork(nowIso, includeChannelPermissions = fals
          )
        ) AS has_campaign_work,
        EXISTS(
-         SELECT 1 FROM ${Tables.POST_LOGS}
-         WHERE LOWER(COALESCE(status, '')) = 'published'
-       ) AS has_published_posts,
-       EXISTS(
          SELECT 1 FROM ${Tables.EARNING_HOLDS}
          WHERE released = FALSE AND release_at <= $1::timestamptz
        ) AS has_due_holds,
@@ -715,30 +614,22 @@ export async function hasDuePassiveWork(nowIso, includeChannelPermissions = fals
            ? `EXISTS(SELECT 1 FROM ${Tables.CHANNELS}) AS has_channels`
            : `FALSE AS has_channels`
        }`,
-    [effectiveNowIso, BUDGET_REWARD_STATUS.PENDING]
+    [nowIso, BUDGET_REWARD_STATUS.PENDING]
   );
 
   const row = dueCheckRes.rows[0] || {};
-  return Boolean(
-    row.has_campaign_work ||
-      row.has_published_posts ||
-      row.has_due_holds ||
-      row.has_channels
-  );
+  return Boolean(row.has_campaign_work || row.has_due_holds || row.has_channels);
 }
 
 export async function runFullMonitoringCycle() {
   await monitorAllChannelsPermissions();
-  const schedResult = await activateDueScheduledCampaigns();
+  await activateDueScheduledCampaigns();
   const settleResult = await syncViewsAndSettle();
   const releaseResult = await releaseAllDueMatureEarnings();
   const rewardResult = await unlockExhaustedCampaignBudgetRewards();
   return {
     ...settleResult,
-    activatedCampaignsCount: schedResult?.activatedCount || 0,
-    dispatchedCampaignsCount: schedResult?.dispatchedCount || 0,
     releasedUsersCount: releaseResult?.releasedUsersCount || 0,
-    skippedViolatedHoldsCount: releaseResult?.skippedViolatedHoldsCount || 0,
     unlockedRewardsCount: rewardResult?.unlockedCount || 0
   };
 }
@@ -755,33 +646,23 @@ export async function triggerPassiveMonitoringIfDue({
     Number(minIntervalMs) || AUTO_SYNC_INTERVAL_MS
   );
 
-  if (passiveCycleInFlight) {
-    return { skipped: true, reason: "cycle_in_flight" };
-  }
-  if (!force && now - inMemoryLastSyncAt < hardMinInterval) {
-    return { skipped: true, reason: "hard_min_interval" };
-  }
-  if (!force && now - inMemoryLastSyncAt < effectiveIntervalMs) {
-    return { skipped: true, reason: "interval_not_elapsed" };
-  }
+  if (!force && passiveCycleInFlight) return;
+  if (!force && now - inMemoryLastSyncAt < hardMinInterval) return;
+  if (!force && now - inMemoryLastSyncAt < effectiveIntervalMs) return;
 
-  let sharedLockLastRunAt = 0;
   if (!force) {
     try {
       const lockRes = await query(
         `SELECT payload FROM ${Tables.SYSTEM_STATE} WHERE id = 'monitoring_lock' LIMIT 1`
       );
       const lockPayload = parseJsonSafe(lockRes.rows[0]?.payload, {});
-      sharedLockLastRunAt = Number(lockPayload?.lastRunAt || 0);
-      if (now - sharedLockLastRunAt < effectiveIntervalMs) {
-        inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, sharedLockLastRunAt);
-        return { skipped: true, reason: "shared_lock_active" };
+      const lastRunAt = Number(lockPayload?.lastRunAt || 0);
+      if (now - lastRunAt < effectiveIntervalMs) {
+        inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, lastRunAt);
+        return;
       }
-    } catch (lockErr) {
-      console.warn(
-        "[TG-Ads triggerPassiveMonitoringIfDue lock check warning]:",
-        lockErr?.message || lockErr
-      );
+    } catch {
+      // تجاهل خطأ قراءة القفل والمتابعة مع الفحص الخفيف
     }
 
     try {
@@ -791,61 +672,32 @@ export async function triggerPassiveMonitoringIfDue({
       );
       if (!hasWork) {
         inMemoryLastSyncAt = now;
-        await query(
-          `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
-           VALUES ('monitoring_lock', $1::jsonb, NOW())
-           ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-          [JSON.stringify({ lastRunAt: now })]
-        ).catch(() => {});
-        return { skipped: true, reason: "no_due_work" };
+        return;
       }
-    } catch (workErr) {
-      console.warn(
-        "[TG-Ads triggerPassiveMonitoringIfDue hasDuePassiveWork warning]:",
-        workErr?.message || workErr
-      );
+    } catch {
+      // في حال تعذر الفحص الخفيف لأي سبب، نسمح بالمتابعة الطبيعية دون تعطيل
     }
   }
 
+  inMemoryLastSyncAt = now;
+  await query(
+    `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
+     VALUES ('monitoring_lock', $1::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+    [JSON.stringify({ lastRunAt: now })]
+  ).catch(() => {});
+
   passiveCycleInFlight = true;
   try {
-    const schedResult = await activateDueScheduledCampaigns();
-    const settleResult = await syncViewsAndSettle();
-    const releaseResult = await releaseAllDueMatureEarnings();
-    const rewardResult = await unlockExhaustedCampaignBudgetRewards();
+    await activateDueScheduledCampaigns();
+    await syncViewsAndSettle();
+    await releaseAllDueMatureEarnings();
+    await unlockExhaustedCampaignBudgetRewards();
     if (includeChannelPermissions) {
       await monitorAllChannelsPermissions();
     }
-
-    const completedAt = Date.now();
-    inMemoryLastSyncAt = completedAt;
-    await query(
-      `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
-       VALUES ('monitoring_lock', $1::jsonb, NOW())
-       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-      [JSON.stringify({ lastRunAt: completedAt })]
-    ).catch((lockWriteErr) => {
-      console.warn(
-        "[TG-Ads triggerPassiveMonitoringIfDue lock update warning]:",
-        lockWriteErr?.message || lockWriteErr
-      );
-    });
-
-    return {
-      skipped: false,
-      activatedCampaignsCount: schedResult?.activatedCount || 0,
-      dispatchedCampaignsCount: schedResult?.dispatchedCount || 0,
-      syncedLogs: settleResult?.syncedLogs || 0,
-      releasedUsersCount: releaseResult?.releasedUsersCount || 0,
-      skippedViolatedHoldsCount: releaseResult?.skippedViolatedHoldsCount || 0,
-      unlockedRewardsCount: rewardResult?.unlockedCount || 0
-    };
   } catch (err) {
-    console.error("[TG-Ads Passive Monitoring Error]:", err?.message || err);
-    return {
-      skipped: false,
-      error: err?.message || String(err)
-    };
+    console.error("[TG-Ads Passive Monitoring Error]:", err.message);
   } finally {
     passiveCycleInFlight = false;
   }
@@ -858,15 +710,12 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
     return res.status(401).json({ error: "Unauthorized cron" });
   }
 
-  const viewSync = await runFullMonitoringCycle();
   inMemoryLastSyncAt = Date.now();
+  const viewSync = await runFullMonitoringCycle();
   res.json({
     ok: true,
     syncedLogs: viewSync.syncedLogs,
-    activatedCampaignsCount: viewSync.activatedCampaignsCount,
-    dispatchedCampaignsCount: viewSync.dispatchedCampaignsCount,
     releasedUsersCount: viewSync.releasedUsersCount,
-    skippedViolatedHoldsCount: viewSync.skippedViolatedHoldsCount,
     unlockedRewardsCount: viewSync.unlockedRewardsCount,
     timestamp: Date.now()
   });
