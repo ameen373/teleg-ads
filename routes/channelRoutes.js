@@ -282,6 +282,37 @@ router.post(
           [docId]
         );
 
+        if (existingRes.rows.length > 0) {
+          const existingData = mapChannelRow(existingRes.rows[0]);
+          const existingStatus = String(existingData.status || "").trim();
+          const alreadyVerifiedStatuses = new Set([
+            "approved",
+            "pending_admin",
+            "pending_review"
+          ]);
+
+          if (alreadyVerifiedStatuses.has(existingStatus)) {
+            let isBotCurrentlyAdmin = Boolean(
+              existingData.botHasAdmin ?? existingData.botIsAdmin
+            );
+            try {
+              const snapshot = await fetchTelegramChannelSnapshot(
+                existingData.chatId || docId,
+                null,
+                existingData.photoUrl || ""
+              );
+              isBotCurrentlyAdmin = Boolean(snapshot?.botHasAdmin);
+            } catch {}
+
+            if (isBotCurrentlyAdmin) {
+              return res.status(409).json({
+                error:
+                  "هذه القناة مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها؛ لا يمكن إضافة البوت أو القناة مرة أخرى إلا بعد إزالة البوت من القناة أولاً."
+              });
+            }
+          }
+        }
+
         if (existingRes.rows.length === 0) {
           const channelData = createChannelSchema({
             id: docId,
