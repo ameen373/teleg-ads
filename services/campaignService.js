@@ -803,8 +803,8 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         chat_id: channel.chatId,
         text: formattedText,
         parse_mode: "HTML",
-        disable_web_page_preview: false,
         protect_content: true,
+        disable_web_page_preview: false,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
