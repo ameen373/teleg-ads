@@ -282,37 +282,6 @@ router.post(
           [docId]
         );
 
-        if (existingRes.rows.length > 0) {
-          const existingData = mapChannelRow(existingRes.rows[0]);
-          const existingStatus = String(existingData.status || "").trim();
-          const alreadyVerifiedStatuses = new Set([
-            "approved",
-            "pending_admin",
-            "pending_review"
-          ]);
-
-          if (alreadyVerifiedStatuses.has(existingStatus)) {
-            let isBotCurrentlyAdmin = Boolean(
-              existingData.botHasAdmin ?? existingData.botIsAdmin
-            );
-            try {
-              const snapshot = await fetchTelegramChannelSnapshot(
-                existingData.chatId || docId,
-                null,
-                existingData.photoUrl || ""
-              );
-              isBotCurrentlyAdmin = Boolean(snapshot?.botHasAdmin);
-            } catch {}
-
-            if (isBotCurrentlyAdmin) {
-              return res.status(409).json({
-                error:
-                  "هذه القناة مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها؛ لا يمكن إضافة البوت أو القناة مرة أخرى إلا بعد إزالة البوت من القناة أولاً."
-              });
-            }
-          }
-        }
-
         if (existingRes.rows.length === 0) {
           const channelData = createChannelSchema({
             id: docId,
@@ -368,6 +337,29 @@ router.post(
         } else {
           const existingData = mapChannelRow(existingRes.rows[0]);
           const existingOwner = String(existingData.ownerId || "");
+          const isAlreadyVerifiedChannel = [
+            "approved",
+            "pending_admin",
+            "pending_review"
+          ].includes(String(existingData.status || ""));
+
+          let currentBotIsAdmin = Boolean(existingData.botHasAdmin ?? existingData.botIsAdmin);
+          try {
+            const snap = await fetchTelegramChannelSnapshot(
+              docId,
+              null,
+              existingData.photoUrl || ""
+            );
+            currentBotIsAdmin = Boolean(snap?.botHasAdmin);
+          } catch {}
+
+          if (isAlreadyVerifiedChannel && currentBotIsAdmin) {
+            return res.status(409).json({
+              error:
+                "تم التحقق من هذه القناة مسبقاً وال بوت مضاف كمسؤول فيها؛ لا يمكن إضافته مرة أخرى إلا بعد إزالته من القناة أولاً"
+            });
+          }
+
           if (existingOwner && existingOwner !== req.uid && !req.isAdmin) {
             return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر" });
           }
