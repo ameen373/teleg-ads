@@ -1,8 +1,12 @@
 import { BOT_TOKEN } from "../config/envConfig.js";
+import {
+  isBotSentCampaignPost,
+  handleEditedChannelPost
+} from "../services/campaignService.js";
 
 const TELEGRAM_API_TIMEOUT_MS = 15000;
 
-const AD_SEND_METHODS = new Set([
+const CAMPAIGN_POST_METHODS = new Set([
   "sendmessage",
   "sendphoto",
   "sendvideo",
@@ -10,8 +14,12 @@ const AD_SEND_METHODS = new Set([
   "senddocument",
   "sendaudio",
   "sendvoice",
-  "sendvideonote",
-  "copymessage"
+  "sendlocation",
+  "sendvenue",
+  "sendcontact",
+  "sendpoll",
+  "copymessage",
+  "forwardmessage"
 ]);
 
 let TelegramBot = null;
@@ -25,217 +33,151 @@ try {
 export const bot =
   BOT_TOKEN && TelegramBot ? new TelegramBot(BOT_TOKEN, { polling: false }) : null;
 
-function isPlainObject(val) {
-  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+function isCampaignAdPayload(payload = {}, methodLower = "") {
+  if (!payload || typeof payload !== "object") return false;
+  if (
+    payload._isCampaignAd === true ||
+    payload.isCampaignAd === true ||
+    payload.campaignId ||
+    payload.campaign_id
+  ) {
+    return true;
+  }
+
+  const textVal = String(payload.text || payload.caption || "");
+  if (
+    textVal.includes("#ad") ||
+    textVal.includes("إعلان") ||
+    textVal.includes("TG-Ads") ||
+    textVal.includes("TGAds") ||
+    textVal.includes("via @")
+  ) {
+    return true;
+  }
+
+  if (methodLower === "copymessage" && payload.from_chat_id) {
+    return true;
+  }
+
+  return false;
 }
 
-function isAdSendPayload(methodName, body) {
-  const lowerMethod = String(methodName || "").trim().toLowerCase();
-  if (!AD_SEND_METHODS.has(lowerMethod)) {
-    return false;
-  }
-
-  if (typeof FormData !== "undefined" && body instanceof FormData) {
-    const adFlag = body.get("is_ad_post") ?? body.get("ad_post") ?? body.get("campaign_ad");
-    return adFlag === true || adFlag === "true" || adFlag === "1";
-  }
-
-  if (!isPlainObject(body)) {
-    return false;
-  }
-
-  return Boolean(
-    body.is_ad_post === true ||
-      body.ad_post === true ||
-      body.campaign_ad === true ||
-      (body.metadata && typeof body.metadata === "object" && body.metadata.isAdPost === true)
-  );
-}
-
-function applyAdContentProtection(methodName, body) {
-  const lowerMethod = String(methodName || "").trim().toLowerCase();
-  if (!AD_SEND_METHODS.has(lowerMethod)) {
+function applyProtectContentToCampaignPost(method, body = {}) {
+  const methodLower = String(method || "").trim().toLowerCase();
+  if (!CAMPAIGN_POST_METHODS.has(methodLower)) {
     return body;
   }
 
   if (typeof FormData !== "undefined" && body instanceof FormData) {
-    const nextFormData = new FormData();
-    for (const [key, value] of body.entries()) {
-      if (key === "is_ad_post" || key === "ad_post" || key === "campaign_ad") continue;
-      nextFormData.append(key, value);
-    }
-    if (!nextFormData.has("protect_content")) {
-      nextFormData.append("protect_content", "true");
-    }
-    return nextFormData;
-  }
+    const isCampaign =
+      body.get("_isCampaignAd") === "true" ||
+      body.get("isCampaignAd") === "true" ||
+      Boolean(body.get("campaignId") || body.get("campaign_id")) ||
+      String(body.get("text") || body.get("caption") || "").includes("#ad") ||
+      String(body.get("text") || body.get("caption") || "").includes("TG-Ads");
 
-  if (!isPlainObject(body)) {
+    if (isCampaign && !body.has("protect_content")) {
+      body.append("protect_content", "true");
+    }
     return body;
   }
 
-  const {
-    is_ad_post: _isAdPost,
-    ad_post: _adPost,
-    campaign_ad: _campaignAd,
-    ...cleanBody
-  } = body;
+  if (!body || typeof body !== "object") {
+    return body;
+  }
+
+  if (!isCampaignAdPayload(body, methodLower)) {
+    return body;
+  }
 
   return {
-    ...cleanBody,
-    protect_content: cleanBody.protect_content !== undefined ? cleanBody.protect_content : true
+    ...body,
+    protect_content: true
   };
 }
 
-export async function sendProtectedAdMessage(method, body = {}) {
-  const lowerMethod = String(method || "").trim().toLowerCase();
-  if (!AD_SEND_METHODS.has(lowerMethod)) {
-    throw new Error(`Unsupported ad send method: ${method}`);
-  }
-
-  const protectedBody = applyAdContentProtection(method, {
-    ...(isPlainObject(body) ? body : {}),
-    is_ad_post: true
-  });
-
-  return telegramApi(method, protectedBody);
-}
-
-export async function restoreOriginalBotAdContent(editedChannelPost, originalSnapshot = {}) {
-  const post = isPlainObject(editedChannelPost) ? editedChannelPost : {};
-  const snap = isPlainObject(originalSnapshot) ? originalSnapshot : {};
-  const chatId = post?.chat?.id ?? snap.chatId;
-  const messageId = post?.message_id ?? snap.messageId;
-
-  if (!chatId || !messageId) {
-    return { restored: false, reason: "missing_chat_or_message_id" };
-  }
-
-  const originalContent = String(
-    snap.originalTextOrCaption ??
-      snap.originalCaption ??
-      snap.originalText ??
-      ""
-  );
-
-  if (!originalContent) {
+export async function restoreOriginalCampaignPost(editedPost, editResult = {}) {
+  const orig = editResult?.originalContent;
+  if (!orig || !orig.chatId || !orig.messageId) {
     return { restored: false, reason: "missing_original_content" };
   }
 
-  const hasCaption =
-    Object.prototype.hasOwnProperty.call(post, "caption") ||
-    Boolean(post.photo || post.video || post.animation || post.document) ||
-    Boolean(snap.originalCaption && !snap.originalText);
+  const textToRestore = String(orig.text ?? orig.caption ?? "").trim();
+  if (!textToRestore) {
+    return { restored: false, reason: "empty_original_text" };
+  }
 
-  const apiMethod = hasCaption ? "editMessageCaption" : "editMessageText";
-  const payload = hasCaption
-    ? {
-        chat_id: chatId,
-        message_id: messageId,
-        caption: originalContent,
-        parse_mode: "HTML"
-      }
-    : {
-        chat_id: chatId,
-        message_id: messageId,
-        text: originalContent,
-        parse_mode: "HTML",
-        disable_web_page_preview: false
-      };
+  const chatId = orig.chatId;
+  const messageId = Number(orig.messageId) || orig.messageId;
+  const hasMedia = Boolean(orig.mediaType && orig.mediaUrl);
 
   try {
-    const result = await telegramApi(apiMethod, payload);
-    return {
-      restored: true,
-      method: apiMethod,
-      result
-    };
+    if (hasMedia) {
+      await telegramApi("editMessageCaption", {
+        chat_id: chatId,
+        message_id: messageId,
+        caption: textToRestore,
+        parse_mode: "HTML"
+      });
+    } else {
+      await telegramApi("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text: textToRestore,
+        parse_mode: "HTML",
+        disable_web_page_preview: false
+      });
+    }
+    return { restored: true };
   } catch (err) {
     return {
       restored: false,
-      method: apiMethod,
-      error: err?.message || String(err)
+      reason: err?.message || String(err)
     };
   }
 }
 
-export async function handleEditedChannelPostUpdate(editedChannelPost, options = {}) {
-  const post = isPlainObject(editedChannelPost) ? editedChannelPost : {};
-  const chatId = post?.chat?.id ?? options.chatId;
-  const messageId = post?.message_id ?? options.messageId;
+export async function onEditedChannelPost(editedPost) {
+  if (!editedPost || typeof editedPost !== "object") {
+    return { handled: false, matched: false, reason: "invalid_edited_post" };
+  }
 
+  const chatId = editedPost?.chat?.id ?? editedPost?.chat_id;
+  const messageId = editedPost?.message_id;
   if (!chatId || !messageId) {
+    return { handled: false, matched: false, reason: "missing_chat_or_message_id" };
+  }
+
+  const matchResult = await isBotSentCampaignPost(chatId, messageId);
+  if (!matchResult?.matched) {
+    return { handled: false, matched: false, reason: "not_a_bot_campaign_post" };
+  }
+
+  const handleResult = await handleEditedChannelPost(editedPost);
+  if (handleResult && !handleResult.restored && handleResult.originalContent) {
+    const fallbackRestore = await restoreOriginalCampaignPost(editedPost, handleResult);
     return {
-      handled: false,
-      matchedBotAd: false,
-      reason: "missing_chat_or_message_id"
+      ...handleResult,
+      restored: Boolean(fallbackRestore.restored),
+      restoreError: fallbackRestore.restored ? null : fallbackRestore.reason || handleResult.restoreError
     };
   }
 
-  const campaignService = await import("../services/campaignService.js");
-  if (typeof campaignService.isBotSentAdMessage !== "function") {
-    return {
-      handled: false,
-      matchedBotAd: false,
-      reason: "isBotSentAdMessage_not_available"
-    };
-  }
-
-  const matchResult = await campaignService.isBotSentAdMessage(chatId, messageId);
-  if (!matchResult?.isBotAd) {
-    return {
-      handled: false,
-      matchedBotAd: false,
-      reason: "not_a_bot_sent_ad"
-    };
-  }
-
-  let violationResult = null;
-  if (typeof campaignService.handleEditedChannelPost === "function") {
-    violationResult = await campaignService.handleEditedChannelPost(post, {
-      ...options,
-      chatId,
-      messageId,
-      matchResult
-    });
-  }
-
-  const snapshotToRestore =
-    violationResult?.originalSnapshot || matchResult?.snapshot || null;
-
-  const restoreResult =
-    options.restoreOriginal !== false
-      ? await restoreOriginalBotAdContent(post, snapshotToRestore)
-      : { restored: false, reason: "restore_disabled" };
-
-  return {
-    handled: true,
-    matchedBotAd: true,
-    violationResult,
-    restoreResult
-  };
+  return handleResult;
 }
 
-function registerEditedChannelPostListener(botInstance) {
-  if (!botInstance || typeof botInstance.on !== "function") {
-    return;
-  }
-  if (botInstance.__tgAdsEditedChannelPostBound) {
-    return;
-  }
-  botInstance.__tgAdsEditedChannelPostBound = true;
-
-  botInstance.on("edited_channel_post", (msg) => {
-    handleEditedChannelPostUpdate(msg).catch((err) => {
+if (bot && typeof bot.on === "function") {
+  bot.on("edited_channel_post", async (editedPost) => {
+    try {
+      await onEditedChannelPost(editedPost);
+    } catch (err) {
       console.error(
-        "[TG-Ads edited_channel_post listener error]:",
+        "[TG-Ads edited_channel_post listener Error]:",
         err?.message || err
       );
-    });
+    }
   });
 }
-
-registerEditedChannelPostListener(bot);
 
 export async function telegramApi(method, body = {}) {
   if (!BOT_TOKEN) {
@@ -245,16 +187,8 @@ export async function telegramApi(method, body = {}) {
     throw new Error("Telegram API method is required");
   }
 
-  const normalizedMethod = String(method).trim().toLowerCase();
-  if (normalizedMethod === "edited_channel_post") {
-    return handleEditedChannelPostUpdate(body);
-  }
-
-  const finalBody = isAdSendPayload(method, body)
-    ? applyAdContentProtection(method, body)
-    : body;
-
-  const isFormData = typeof FormData !== "undefined" && finalBody instanceof FormData;
+  const preparedBody = applyProtectContentToCampaignPost(method, body);
+  const isFormData = typeof FormData !== "undefined" && preparedBody instanceof FormData;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), TELEGRAM_API_TIMEOUT_MS);
 
@@ -263,10 +197,10 @@ export async function telegramApi(method, body = {}) {
       method: "POST",
       signal: controller.signal,
       ...(isFormData
-        ? { body: finalBody }
+        ? { body: preparedBody }
         : {
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(finalBody ?? {})
+            body: JSON.stringify(preparedBody ?? {})
           })
     });
 
@@ -293,6 +227,6 @@ export async function telegramApi(method, body = {}) {
 }
 
 // روابط الملف:
-// يستورد من: ../config/envConfig.js (BOT_TOKEN) وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن) و../services/campaignService.js (عند معالجة edited_channel_post).
-// يصدّر: bot وtelegramApi وsendProtectedAdMessage وrestoreOriginalBotAdContent وhandleEditedChannelPostUpdate.
+// يستورد من: ../config/envConfig.js (BOT_TOKEN)، ../services/campaignService.js (isBotSentCampaignPost وhandleEditedChannelPost)، وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن).
+// يصدّر: bot وtelegramApi وonEditedChannelPost وrestoreOriginalCampaignPost.
 // يرتبط بـ: bot/botNotifications.js وbot/botCommands.js وservices/channelService.js وservices/campaignService.js وjobs/releaseEarningsJob.js وroutes/adminRoutes.js.
