@@ -100,15 +100,22 @@ router.get(
         ? query(`SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`, [req.uid])
         : Promise.resolve({ rows: [] }),
       query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE advertiser_id = $1 LIMIT $2`,
+        `SELECT id, status, budget_usd, spent_budget_usd, remaining_budget_usd, total_views, stats
+         FROM ${Tables.CAMPAIGNS}
+         WHERE advertiser_id = $1
+         LIMIT $2`,
         [req.uid, STATS_COLLECTION_LIMIT]
       ),
       query(
-        `SELECT * FROM ${Tables.CHANNELS} WHERE owner_id = $1 LIMIT $2`,
+        `SELECT id, status, subscribers, total_views_delivered, total_earned
+         FROM ${Tables.CHANNELS}
+         WHERE owner_id = $1
+         LIMIT $2`,
         [req.uid, STATS_COLLECTION_LIMIT]
       ),
       query(
-        `SELECT * FROM ${Tables.POST_LOGS}
+        `SELECT id, status, extra
+         FROM ${Tables.POST_LOGS}
          WHERE extra->>'publisherId' = $1 OR extra->>'advertiserId' = $1
          LIMIT $2`,
         [req.uid, STATS_COLLECTION_LIMIT * 2]
@@ -117,43 +124,58 @@ router.get(
 
     const user = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : userDocData || createUserRecord(req.uid);
 
-    const campaigns = campRes.rows.map((r) => mapCampaignRow(r));
-    const activeCampaignsCount = campaigns.filter(
-      (c) => String(c.status || "").toLowerCase() === "active"
-    ).length;
-    const totalAdvertiserViews = campaigns.reduce(
-      (sum, c) => sum + Number(c.totalViews ?? c.stats?.totalViews ?? 0),
-      0
-    );
-    const totalCampaignBudgetUsd = roundMoney(
-      campaigns.reduce((sum, c) => sum + Number(c.budgetUsd ?? 0), 0)
-    );
-    const totalCampaignSpentUsd = roundMoney(
-      campaigns.reduce((sum, c) => sum + Number(c.spentUsd ?? 0), 0)
-    );
-    const remainingCampaignBudgetUsd = roundMoney(
-      campaigns.reduce((sum, c) => sum + Number(c.remainingBudgetUsd ?? 0), 0)
-    );
+    let activeCampaignsCount = 0;
+    let totalAdvertiserViews = 0;
+    let totalCampaignBudgetUsd = 0;
+    let totalCampaignSpentUsd = 0;
+    let remainingCampaignBudgetUsd = 0;
 
-    const channels = chRes.rows.map((r) => mapChannelRow(r));
-    const approvedChannelsCount = channels.filter((c) => c.status === "approved").length;
-    const totalSubscribers = channels.reduce(
-      (sum, c) => sum + Number(c.subscribers || 0),
-      0
-    );
-    const totalPublisherViews = channels.reduce(
-      (sum, c) => sum + Number(c.totalViewsDelivered || 0),
-      0
-    );
-    const totalChannelEarningsUsd = roundMoney(
-      channels.reduce((sum, c) => sum + Number(c.totalEarned || 0), 0)
-    );
+    for (const row of campRes.rows) {
+      const c = mapCampaignRow(row);
+      if (String(c.status || "").toLowerCase() === "active") {
+        activeCampaignsCount += 1;
+      }
+      totalAdvertiserViews += Number(c.totalViews ?? c.stats?.totalViews ?? 0);
+      totalCampaignBudgetUsd += Number(c.budgetUsd ?? 0);
+      totalCampaignSpentUsd += Number(c.spentUsd ?? 0);
+      remainingCampaignBudgetUsd += Number(c.remainingBudgetUsd ?? 0);
+    }
 
-    const mappedLogs = logsRes.rows.map((r) => mapPostLogRow(r));
-    const activePublishedPostsCount = mappedLogs.filter(
-      (l) => l.publisherId === req.uid && String(l.status || "").toLowerCase() === "published"
-    ).length;
-    const advLogsCount = mappedLogs.filter((l) => l.advertiserId === req.uid).length;
+    totalCampaignBudgetUsd = roundMoney(totalCampaignBudgetUsd);
+    totalCampaignSpentUsd = roundMoney(totalCampaignSpentUsd);
+    remainingCampaignBudgetUsd = roundMoney(remainingCampaignBudgetUsd);
+
+    let approvedChannelsCount = 0;
+    let totalSubscribers = 0;
+    let totalPublisherViews = 0;
+    let channelEarningsUsd = 0;
+
+    for (const row of chRes.rows) {
+      const ch = mapChannelRow(row);
+      if (ch.status === "approved") {
+        approvedChannelsCount += 1;
+      }
+      totalSubscribers += Number(ch.subscribers || 0);
+      totalPublisherViews += Number(ch.totalViewsDelivered || 0);
+      channelEarningsUsd += Number(ch.totalEarned || 0);
+    }
+
+    channelEarningsUsd = roundMoney(channelEarningsUsd);
+
+    let activePublishedPostsCount = 0;
+    let advLogsCount = 0;
+
+    for (const row of logsRes.rows) {
+      const l = mapPostLogRow(row);
+      if (l.publisherId === req.uid && String(l.status || "").toLowerCase() === "published") {
+        activePublishedPostsCount += 1;
+      }
+      if (l.advertiserId === req.uid) {
+        advLogsCount += 1;
+      }
+    }
+
+    const walletTotalEarnedUsd = roundMoney(user.totalEarnedUsd ?? 0);
 
     return res.json({
       success: true,
@@ -163,14 +185,14 @@ router.get(
         pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
         availableEarningsUsd: roundMoney(user.availableEarningsUsd ?? 0),
         totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
-        totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
+        totalEarnedUsd: walletTotalEarnedUsd,
         referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
         claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
         claimedBudgetRewardsUsd: roundMoney(user.claimedBudgetRewardsUsd ?? 0),
         trc20WalletAddress: user.trc20WalletAddress || ""
       },
       advertiserStats: {
-        totalCampaigns: campaigns.length,
+        totalCampaigns: campRes.rows.length,
         activeCampaigns: activeCampaignsCount,
         totalViews: totalAdvertiserViews,
         totalBudgetUsd: totalCampaignBudgetUsd,
@@ -179,11 +201,13 @@ router.get(
         publishedPostsCount: advLogsCount
       },
       publisherStats: {
-        totalChannels: channels.length,
+        totalChannels: chRes.rows.length,
         approvedChannels: approvedChannelsCount,
         totalSubscribers,
         totalViewsDelivered: totalPublisherViews,
-        totalEarnedUsd: totalChannelEarningsUsd,
+        channelEarningsUsd,
+        walletTotalEarnedUsd,
+        totalEarnedUsd: channelEarningsUsd,
         pendingEarningsUsd: roundMoney(user.pendingEarningsUsd ?? 0),
         availableEarningsUsd: roundMoney(user.availableEarningsUsd ?? 0),
         referralEarningsUsd: roundMoney(user.referralEarningsUsd ?? 0),
@@ -565,7 +589,7 @@ router.post(
           netAmountUsd,
           network: WALLET_CONSTANTS.WITHDRAWAL_NETWORK,
           address: targetAddress,
-          notes: `طلب سحب صافي $${netAmountUsd.toFixed(2)} عبر USDT - TRC20`,
+          notes: `طلب سحب (${withdrawalId}) صافي $${netAmountUsd.toFixed(2)} عبر USDT - TRC20`,
           createdAt: nowIso,
           updatedAt: nowIso
         });
@@ -582,7 +606,7 @@ router.post(
           netAmountUsd: feeUsd,
           network: WALLET_CONSTANTS.WITHDRAWAL_NETWORK,
           address: targetAddress,
-          notes: `رسوم سحب ($${feeUsd.toFixed(2)}) لطلب السحب ${withdrawalId}`,
+          notes: `رسوم السحب ($${feeUsd.toFixed(2)}) لطلب السحب [withdrawalId: ${withdrawalId}]`,
           createdAt: nowIso,
           updatedAt: nowIso
         });
