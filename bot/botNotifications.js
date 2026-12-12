@@ -1,4 +1,3 @@
-
 import crypto from "crypto";
 import { BOT_TOKEN, ADMIN_IDS } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
@@ -18,21 +17,31 @@ function formatPct(val) {
   return Number.isFinite(num) ? num : 0;
 }
 
+function escapeHtml(raw) {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 async function deliverTelegramMessage(targetStr, title, message) {
   if (!BOT_TOKEN || !targetStr || targetStr === "ADMIN" || !/^\d+$/.test(targetStr)) {
     return;
   }
-  const formattedText = `🔔 *${title}*\n\n${message}`;
+  const safeTitle = escapeHtml(title);
+  const safeMessage = escapeHtml(message);
+  const formattedText = `🔔 <b>${safeTitle}</b>\n\n${safeMessage}`;
   try {
     if (bot) {
       await bot.sendMessage(targetStr, formattedText, {
-        parse_mode: "Markdown"
+        parse_mode: "HTML"
       });
     } else {
       await telegramApi("sendMessage", {
         chat_id: targetStr,
         text: formattedText,
-        parse_mode: "Markdown"
+        parse_mode: "HTML"
       });
     }
   } catch {
