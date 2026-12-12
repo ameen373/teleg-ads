@@ -672,11 +672,10 @@ router.patch(
             nextBudget = roundMoney(Math.max(currSpent, currBudget - maxReducible));
             nextRemaining = roundMoney(Math.max(0, currRemaining - maxReducible));
 
-            if (
-              maxReducible > 0 &&
-              (currStatusLower === "draft" || currStatusLower === "paused") &&
-              userData
-            ) {
+            if (maxReducible > 0 && currStatusLower !== "draft") {
+              if (!userData) {
+                throw new Error("حساب المعلن غير موجود");
+              }
               const currentBalance = roundMoney(userData.balanceUsd ?? 0);
               const nextBalance = roundMoney(currentBalance + maxReducible);
               await query(
@@ -1203,8 +1202,19 @@ router.delete(
     ].includes(statusLower);
 
     if (isPublishedOrPaused) {
-      await syncViewsAndSettle().catch(() => {});
+      try {
+        await syncViewsAndSettle();
+      } catch (err) {
+        console.error(
+          `[DELETE /campaigns/:id syncViewsAndSettle Error] (${campaignId}):`,
+          err?.message || err
+        );
+        return res.status(502).json({
+          error: err?.message || "تعذر مزامنة المشاهدات وتسوية الحملة قبل الحذف"
+        });
+      }
     }
+
     await removeCampaignPostsFromChannels(campaignId, "deleted", true);
 
     const nowIso = new Date().toISOString();
@@ -1223,7 +1233,11 @@ router.delete(
         const freshCampaign = mapCampaignRow(freshRes.rows[0]);
         const freshStatusLower = String(freshCampaign.status || "").toLowerCase();
         const freshIsDraft = freshStatusLower === "draft";
-        const remainingBudgetUsd = roundMoney(freshCampaign.remainingBudgetUsd ?? 0);
+        const budgetUsd = roundMoney(freshCampaign.budgetUsd ?? 0);
+        const spentUsd = roundMoney(freshCampaign.spentUsd ?? 0);
+        const remainingBudgetUsd = roundMoney(
+          freshCampaign.remainingBudgetUsd ?? Math.max(0, budgetUsd - spentUsd)
+        );
         const notSettled = !freshCampaign.settled;
 
         let refundedAmountUsd = 0;
@@ -1237,43 +1251,57 @@ router.delete(
             client
           );
 
-          if (uRes.rows.length > 0) {
-            const userData = mapUserRow(uRes.rows[0]);
-            const currentBal = roundMoney(userData.balanceUsd ?? 0);
-            const nextBal = roundMoney(currentBal + remainingBudgetUsd);
-            const nextTotalSpent = roundMoney(
-              Math.max(0, (userData.totalSpentUsd || 0) - remainingBudgetUsd)
-            );
-
-            await query(
-              `UPDATE ${Tables.USERS}
-               SET balance_usd = $2,
-                   total_spent_usd = $3,
-                   updated_at = $4::timestamptz
-               WHERE telegram_user_id = $1`,
-              [targetOwnerId, nextBal, nextTotalSpent, nowIso],
-              client
-            );
-
-            refundedAmountUsd = remainingBudgetUsd;
-            refundTransaction = createTransactionRecord({
-              id: refundTxId,
-              userId: targetOwnerId,
-              userTelegramId: targetOwnerId,
-              walletType: "advertiser",
-              type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
-              status: TRANSACTION_STATUS.COMPLETED,
-              amountUsd: refundedAmountUsd,
-              feeUsd: 0,
-              netAmountUsd: refundedAmountUsd,
-              campaignId,
-              notes: `إعادة الميزانية المتبقية عند حذف الحملة: ${freshCampaign.title || campaignId}`,
-              createdAt: nowIso,
-              updatedAt: nowIso
-            });
-
-            await insertTransactionInClient(refundTransaction, nowIso, client);
+          if (uRes.rows.length === 0) {
+            throw new Error("حساب المعلن غير موجود");
           }
+
+          const userData = mapUserRow(uRes.rows[0]);
+          const currentBal = roundMoney(userData.balanceUsd ?? 0);
+          const nextBal = roundMoney(currentBal + remainingBudgetUsd);
+          const nextTotalSpent = roundMoney(
+            Math.max(0, (userData.totalSpentUsd || 0) - remainingBudgetUsd)
+          );
+
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET balance_usd = $2,
+                 total_spent_usd = $3,
+                 updated_at = $4::timestamptz
+             WHERE telegram_user_id = $1`,
+            [targetOwnerId, nextBal, nextTotalSpent, nowIso],
+            client
+          );
+
+          await query(
+            `UPDATE ${Tables.CAMPAIGNS}
+             SET remaining_budget_usd = 0,
+                 settled = TRUE,
+                 settled_refund_usd = $2,
+                 ended_at = $3,
+                 updated_at = $4
+             WHERE id = $1`,
+            [campaignId, remainingBudgetUsd, nowIso, Date.now()],
+            client
+          );
+
+          refundedAmountUsd = remainingBudgetUsd;
+          refundTransaction = createTransactionRecord({
+            id: refundTxId,
+            userId: targetOwnerId,
+            userTelegramId: targetOwnerId,
+            walletType: "advertiser",
+            type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
+            status: TRANSACTION_STATUS.COMPLETED,
+            amountUsd: refundedAmountUsd,
+            feeUsd: 0,
+            netAmountUsd: refundedAmountUsd,
+            campaignId,
+            notes: `إعادة الميزانية المتبقية عند حذف الحملة: ${freshCampaign.title || campaignId}`,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+
+          await insertTransactionInClient(refundTransaction, nowIso, client);
         }
 
         await query(`DELETE FROM ${Tables.CAMPAIGNS} WHERE id = $1`, [campaignId], client);
