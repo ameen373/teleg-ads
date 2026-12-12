@@ -1424,33 +1424,29 @@ export async function syncViewsAndSettle() {
       );
 
       if (shouldUnlockReward && advertiserId) {
-        if (advertiserId === txPublisherId && publisherData) {
-          publisherData = {
-            ...publisherData,
-            claimableBudgetRewardsUsd: roundMoney(
-              Number(publisherData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
-            )
-          };
-        } else {
-          const advRes = await query(
-            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-            [advertiserId],
+        const advRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [advertiserId],
+          client
+        );
+        if (advRes.rows.length > 0) {
+          const advData = mapUserRow(advRes.rows[0]);
+          const nextClaimableRewards = roundMoney(
+            Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
+          );
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET claimable_budget_rewards_usd = $2,
+                 updated_at = $3::timestamptz
+             WHERE telegram_user_id = $1`,
+            [advertiserId, nextClaimableRewards, nowIso],
             client
           );
-          if (advRes.rows.length > 0) {
-            const advData = mapUserRow(advRes.rows[0]);
-            await query(
-              `UPDATE ${Tables.USERS}
-               SET claimable_budget_rewards_usd = $2,
-                   updated_at = $3::timestamptz
-               WHERE telegram_user_id = $1`,
-              [
-                advertiserId,
-                roundMoney(Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd),
-                nowIso
-              ],
-              client
-            );
+          if (advertiserId === txPublisherId && publisherData) {
+            publisherData = {
+              ...publisherData,
+              claimableBudgetRewardsUsd: nextClaimableRewards
+            };
           }
         }
       }
@@ -1477,16 +1473,14 @@ export async function syncViewsAndSettle() {
         const nextTotalEarned = roundMoney(
           (publisherData.totalEarnedUsd || 0) + netPublisherEarnings
         );
-        const nextClaimableRewards = roundMoney(publisherData.claimableBudgetRewardsUsd || 0);
 
         await query(
           `UPDATE ${Tables.USERS}
            SET pending_earnings_usd = $2,
                total_earned_usd = $3,
-               claimable_budget_rewards_usd = $4,
-               updated_at = $5::timestamptz
+               updated_at = $4::timestamptz
            WHERE telegram_user_id = $1`,
-          [txPublisherId, nextPending, nextTotalEarned, nextClaimableRewards, nowIso],
+          [txPublisherId, nextPending, nextTotalEarned, nowIso],
           client
         );
 
