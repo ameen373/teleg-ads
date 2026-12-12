@@ -149,27 +149,35 @@ router.get(
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
     await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
-    const [usersCountRes, channelsCountRes, campCountRes, allCampRes] = await Promise.all([
+    const [usersCountRes, channelsCountRes, allCampRes] = await Promise.all([
       query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.USERS}`),
       query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CHANNELS}`),
-      query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CAMPAIGNS}`),
       query(`SELECT * FROM ${Tables.CAMPAIGNS}`)
     ]);
 
-    const totalVolume = roundMoney(
-      allCampRes.rows.reduce((sum, row) => {
-        const c = mapCampaignRow(row);
-        const statusLower = String(c.status || "").toLowerCase();
-        if (statusLower === "draft") return sum;
-        const campaignValue = Number(c.spentUsd ?? c.budgetUsd ?? 0);
-        return sum + (Number.isFinite(campaignValue) && campaignValue > 0 ? campaignValue : 0);
-      }, 0)
-    );
+    let activeCampaigns = 0;
+    let totalVolume = 0;
+
+    for (const row of allCampRes.rows) {
+      const c = mapCampaignRow(row);
+      const statusLower = String(c.status || "").toLowerCase();
+      if (statusLower === "active") {
+        activeCampaigns += 1;
+      }
+      if (statusLower === "draft") continue;
+
+      const spentValue = Number(c.spentUsd ?? 0);
+      if (Number.isFinite(spentValue) && spentValue > 0) {
+        totalVolume += spentValue;
+      }
+    }
+
+    totalVolume = roundMoney(totalVolume);
 
     res.json({
       totalUsers: Number(usersCountRes.rows[0]?.count || 0),
       totalChannels: Number(channelsCountRes.rows[0]?.count || 0),
-      activeCampaigns: Number(campCountRes.rows[0]?.count || 0),
+      activeCampaigns,
       totalVolume
     });
   })
@@ -340,19 +348,62 @@ router.post(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
-    const { message } = req.body || {};
-    if (!message || !String(message).trim()) {
+    const rawMessage = String(req.body?.message ?? "").trim();
+    if (!rawMessage) {
       return res.status(400).json({ error: "Broadcast message required" });
+    }
+    if (!BOT_TOKEN) {
+      return res.status(503).json({ error: "BOT_TOKEN غير مضبوط على الخادم" });
+    }
+
+    const usersRes = await query(
+      `SELECT telegram_user_id FROM ${Tables.USERS} WHERE telegram_user_id IS NOT NULL`
+    );
+
+    const recipientIds = [
+      ...new Set(
+        usersRes.rows
+          .map((r) => String(r.telegram_user_id || "").trim())
+          .filter(Boolean)
+      )
+    ];
+
+    let sentCount = 0;
+    let failedCount = 0;
+
+    for (const chatId of recipientIds) {
+      try {
+        await telegramApi("sendMessage", {
+          chat_id: chatId,
+          text: rawMessage,
+          disable_web_page_preview: true
+        });
+        sentCount += 1;
+      } catch (err) {
+        failedCount += 1;
+        console.warn(
+          `[TG-Ads broadcast sendMessage failed] (user=${chatId}):`,
+          err?.message || err
+        );
+      }
     }
 
     await logSecurityEvent("ADMIN_BROADCAST_SENT", {
       adminId: req.uid,
       ip: req.ip,
       path: req.path,
-      preview: String(message).trim().slice(0, 80)
+      preview: rawMessage.slice(0, 80),
+      totalRecipients: recipientIds.length,
+      sentCount,
+      failedCount
     });
 
-    res.json({ success: true });
+    res.json({
+      success: true,
+      totalRecipients: recipientIds.length,
+      sentCount,
+      failedCount
+    });
   })
 );
 
