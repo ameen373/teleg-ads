@@ -11,7 +11,8 @@ import {
 } from "../models.js";
 import {
   BOT_TOKEN,
-  MEDIA_STORAGE_CHAT_ID
+  MEDIA_STORAGE_CHAT_ID,
+  VIEW_PRECISION_DECIMALS
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import {
@@ -33,9 +34,7 @@ import {
   syncCampaignPublishedStats,
   removeCampaignPostsFromChannels,
   dispatchCampaign,
-  syncViewsAndSettle,
-  getCampaignPreviewData,
-  recordCampaignClick
+  syncViewsAndSettle
 } from "../services/campaignService.js";
 import {
   isForceSyncRequested,
@@ -45,131 +44,156 @@ import {
 const router = express.Router();
 const CAMPAIGNS_LIST_LIMIT = 50;
 const POST_LOGS_PER_CAMPAIGN_LIMIT = 50;
+const PRECISION_DECIMALS =
+  Number.isInteger(VIEW_PRECISION_DECIMALS) && VIEW_PRECISION_DECIMALS >= 6
+    ? VIEW_PRECISION_DECIMALS
+    : 6;
+
+function roundPreciseAmount(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  const rounded = Number(num.toFixed(PRECISION_DECIMALS));
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function resolveCampaignViews(docData) {
+  const stats = docData?.stats || {};
+  const candidates = [
+    docData?.totalViews,
+    docData?.total_views,
+    stats?.totalViews,
+    stats?.views
+  ].map((v) => Number(v));
+
+  let maxViews = 0;
+  for (const val of candidates) {
+    if (Number.isFinite(val) && val > maxViews) {
+      maxViews = val;
+    }
+  }
+  return maxViews;
+}
+
+function resolveCampaignSpent(docData) {
+  const candidates = [
+    docData?.spentUsd,
+    docData?.spentBudgetUsd,
+    docData?.spentBudget,
+    docData?.spentAmount,
+    docData?.spent
+  ].map((v) => Number(v));
+
+  for (const val of candidates) {
+    if (Number.isFinite(val) && val >= 0) {
+      return roundPreciseAmount(val);
+    }
+  }
+  return 0;
+}
+
+function resolveCampaignBudget(docData) {
+  const candidates = [
+    docData?.budgetUsd,
+    docData?.budgetAmount,
+    docData?.budget
+  ].map((v) => Number(v));
+
+  for (const val of candidates) {
+    if (Number.isFinite(val) && val >= 0) {
+      return roundPreciseAmount(val);
+    }
+  }
+  return 0;
+}
+
+function resolveCampaignRemaining(docData, budgetUsd, spentUsd) {
+  const candidates = [
+    docData?.remainingBudgetUsd,
+    docData?.remainingBudget,
+    docData?.remaining_budget_usd,
+    docData?.remaining_budget
+  ].map((v) => Number(v));
+
+  for (const val of candidates) {
+    if (Number.isFinite(val) && val >= 0) {
+      return roundPreciseAmount(val);
+    }
+  }
+  return roundPreciseAmount(Math.max(0, budgetUsd - spentUsd));
+}
+
+function enrichCampaignMetrics(docData, overrides = {}) {
+  const budgetUsd = resolveCampaignBudget(docData);
+  const spentUsd = resolveCampaignSpent(docData);
+  const remainingBudgetUsd = resolveCampaignRemaining(docData, budgetUsd, spentUsd);
+  const totalViews = resolveCampaignViews(docData);
+  const storedStats = docData?.stats || {};
+  const channelsPublished =
+    overrides.channelsPublished !== undefined
+      ? Number(overrides.channelsPublished)
+      : Number(storedStats.channelsPublished ?? 0);
+
+  const mergedStats = {
+    ...storedStats,
+    totalViews,
+    spentUsd,
+    spentBudgetUsd: spentUsd,
+    remainingBudgetUsd,
+    channelsPublished
+  };
+
+  return {
+    ...docData,
+    budget: budgetUsd,
+    budgetUsd,
+    spentAmount: spentUsd,
+    spentBudget: spentUsd,
+    spentUsd,
+    remainingBudget: remainingBudgetUsd,
+    remainingBudgetUsd,
+    totalViews,
+    stats: mergedStats
+  };
+}
+
+function isPeriodicRefreshRequested(req) {
+  const raw = String(
+    req?.query?.refresh ??
+      req?.query?.periodicSync ??
+      req?.query?.autoSync ??
+      req?.query?.live ??
+      ""
+  )
+    .trim()
+    .toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+async function runCampaignSyncIfRequestedOrDue(req, options = {}) {
+  const force = isForceSyncRequested(req);
+  const periodic = isPeriodicRefreshRequested(req);
+  const includeChannelPermissions = Boolean(options?.includeChannelPermissions);
+
+  if (force || periodic) {
+    await triggerPassiveMonitoringIfDue({
+      force: true,
+      includeChannelPermissions
+    }).catch((err) => {
+      console.warn("[campaignRoutes sync error]:", err?.message || err);
+    });
+    return;
+  }
+
+  await triggerPassiveMonitoringIfDue({
+    force: false,
+    includeChannelPermissions
+  }).catch((err) => {
+    console.warn("[campaignRoutes passive sync error]:", err?.message || err);
+  });
+}
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
-
-function escapeHtml(rawValue = "") {
-  return String(rawValue ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function isTelegramPreviewCrawler(req) {
-  const queryFlag = String(req.query?.preview ?? req.query?.og ?? "")
-    .trim()
-    .toLowerCase();
-  if (queryFlag === "1" || queryFlag === "true" || queryFlag === "yes") {
-    return true;
-  }
-  const ua = String(req.get("user-agent") || "").toLowerCase();
-  return (
-    ua.includes("telegrambot") ||
-    ua.includes("telegram") ||
-    ua.includes("facebookexternalhit") ||
-    ua.includes("twitterbot") ||
-    ua.includes("whatsapp") ||
-    ua.includes("slackbot") ||
-    ua.includes("discordbot")
-  );
-}
-
-function resolveRequestBaseUrl(req) {
-  const forwardedProto = String(req.get("x-forwarded-proto") || "")
-    .split(",")[0]
-    .trim();
-  const forwardedHost = String(req.get("x-forwarded-host") || req.get("host") || "")
-    .split(",")[0]
-    .trim();
-  const protocol = forwardedProto || req.protocol || "https";
-  if (!forwardedHost) return "";
-  return `${protocol}://${forwardedHost}`;
-}
-
-function renderOpenGraphHtml(preview) {
-  const safeSiteName = escapeHtml(preview.siteName || "TG-Ads");
-  const safeTitle = escapeHtml(preview.title || "إعلان ممول");
-  const safeDescription = escapeHtml(preview.description || safeTitle);
-  const safeImage = escapeHtml(preview.imageUrl || "");
-  const safeUrl = escapeHtml(preview.previewUrl || "");
-  const safeTargetUrl = escapeHtml(preview.targetUrl || "/");
-
-  return `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${safeTitle}</title>
-  <meta name="description" content="${safeDescription}" />
-  <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="${safeSiteName}" />
-  <meta property="og:title" content="${safeTitle}" />
-  <meta property="og:description" content="${safeDescription}" />
-  <meta property="og:url" content="${safeUrl}" />
-  ${safeImage ? `<meta property="og:image" content="${safeImage}" />` : ""}
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="${safeTitle}" />
-  <meta name="twitter:description" content="${safeDescription}" />
-  ${safeImage ? `<meta name="twitter:image" content="${safeImage}" />` : ""}
-</head>
-<body>
-  <main style="font-family:sans-serif;max-width:640px;margin:2rem auto;padding:1.5rem;line-height:1.7;">
-    <p style="color:#666;margin:0 0 0.5rem;">${safeSiteName}</p>
-    <h1 style="margin:0 0 0.75rem;">${safeTitle}</h1>
-    <p style="margin:0 0 1.25rem;">${safeDescription}</p>
-    ${safeImage ? `<img src="${safeImage}" alt="${safeTitle}" style="max-width:100%;height:auto;border-radius:8px;margin-bottom:1.25rem;" />` : ""}
-    <div><a href="${safeTargetUrl}">متابعة إلى الرابط</a></div>
-  </main>
-</body>
-</html>`;
-}
-
-async function handlePublicCampaignPreviewOrRedirect(req, res) {
-  const campaignId = String(req.params.id || req.params.campaignId || "").trim();
-  if (!campaignId) {
-    return res.status(400).send("معرف الإعلان أو الحملة مطلوب");
-  }
-
-  const baseUrl = resolveRequestBaseUrl(req);
-  const preview = await getCampaignPreviewData(campaignId, baseUrl);
-  if (!preview) {
-    return res.status(404).send("الإعلان أو الحملة غير موجودة");
-  }
-
-  if (isTelegramPreviewCrawler(req)) {
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=300");
-    return res.status(200).send(renderOpenGraphHtml(preview));
-  }
-
-  const forwardedIp = String(req.get("x-forwarded-for") || "")
-    .split(",")[0]
-    .trim();
-  const ipAddress = forwardedIp || req.socket?.remoteAddress || "";
-  const userAgent = req.get("user-agent") || "";
-  const referer = req.get("referer") || "";
-
-  await recordCampaignClick(campaignId, {
-    targetUrl: preview.targetUrl,
-    userAgent,
-    ipAddress,
-    referer
-  }).catch((err) => {
-    console.error(
-      `[GET /campaigns/:id/preview recordCampaignClick Error] (${campaignId}):`,
-      err?.message || err
-    );
-  });
-
-  const redirectTarget = preview.targetUrl || "/";
-  return res.redirect(302, redirectTarget);
-}
-
-router.get("/campaigns/:id/preview", asyncHandler(handlePublicCampaignPreviewOrRedirect));
-router.get("/ads/:id/preview", asyncHandler(handlePublicCampaignPreviewOrRedirect));
 
 async function insertTransactionInClient(txRec, nowIso, client) {
   await query(
@@ -242,9 +266,7 @@ router.get(
   "/campaigns/budget-rewards",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    if (isForceSyncRequested(req)) {
-      await triggerPassiveMonitoringIfDue({ force: true });
-    }
+    await runCampaignSyncIfRequestedOrDue(req);
 
     const requestedStatus = String(req.query?.status || "")
       .trim()
@@ -283,9 +305,7 @@ router.get(
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
     }
 
-    if (isForceSyncRequested(req)) {
-      await triggerPassiveMonitoringIfDue({ force: true });
-    }
+    await runCampaignSyncIfRequestedOrDue(req);
 
     const campRes = await query(
       `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
@@ -323,9 +343,7 @@ router.get(
   "/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    if (isForceSyncRequested(req)) {
-      await triggerPassiveMonitoringIfDue({ force: true });
-    }
+    await runCampaignSyncIfRequestedOrDue(req);
 
     const includeLogs =
       String(req.query?.includeLogs ?? req.query?.withLogs ?? "")
@@ -347,16 +365,9 @@ router.get(
     const campaigns = await Promise.all(
       campRes.rows.map(async (row) => {
         const docData = mapCampaignRow(row);
-        const storedStats = docData.stats || {};
 
         if (!includeLogs) {
-          return {
-            ...docData,
-            stats: {
-              ...storedStats,
-              channelsPublished: Number(storedStats.channelsPublished ?? 0)
-            }
-          };
+          return enrichCampaignMetrics(docData);
         }
 
         const logsRes = await query(
@@ -366,11 +377,17 @@ router.get(
 
         const postLogs = logsRes.rows.map((lRow) => {
           const logData = mapPostLogRow(lRow);
+          const countedViews = Number(
+            logData.countedViews ?? logData.trackedViews ?? logData.views ?? 0
+          );
+          const settledAmount = roundPreciseAmount(
+            logData.settledAmount ?? logData.earnedUsd ?? 0
+          );
           return {
             id: logData.id,
             channelId: logData.channelId,
-            countedViews: logData.countedViews ?? logData.trackedViews ?? 0,
-            settledAmount: logData.settledAmount ?? 0,
+            countedViews: Number.isFinite(countedViews) ? countedViews : 0,
+            settledAmount,
             status: logData.status || "published",
             publishedAt: logData.publishedAt
           };
@@ -380,12 +397,12 @@ router.get(
           (l) => String(l.status || "").toLowerCase() === "published"
         ).length;
 
+        const enriched = enrichCampaignMetrics(docData, {
+          channelsPublished: actualPublishedCount
+        });
+
         return {
-          ...docData,
-          stats: {
-            ...storedStats,
-            channelsPublished: actualPublishedCount
-          },
+          ...enriched,
           logs: postLogs,
           postLogs
         };
@@ -638,8 +655,8 @@ router.post(
         [campaignId]
       );
       const latestCampaign = freshRes.rows[0]
-        ? mapCampaignRow(freshRes.rows[0])
-        : created.campaign;
+        ? enrichCampaignMetrics(mapCampaignRow(freshRes.rows[0]))
+        : enrichCampaignMetrics(created.campaign);
 
       return res.status(201).json({
         success: true,
@@ -725,8 +742,8 @@ router.patch(
         const nextStatusLower = String(nextStatus).toLowerCase();
 
         const currBudget = roundMoney(curr.budgetUsd ?? 0);
-        const currSpent = roundMoney(curr.spentUsd ?? 0);
-        const currRemaining = roundMoney(
+        const currSpent = roundPreciseAmount(curr.spentUsd ?? 0);
+        const currRemaining = roundPreciseAmount(
           curr.remainingBudgetUsd ?? Math.max(0, currBudget - currSpent)
         );
 
@@ -789,17 +806,18 @@ router.patch(
               );
             }
             nextBudget = requestedBudget;
-            nextRemaining = roundMoney(currRemaining + diff);
+            nextRemaining = roundPreciseAmount(currRemaining + diff);
           } else if (diff < 0) {
             const reduction = roundMoney(Math.abs(diff));
             const maxReducible = Math.min(reduction, currRemaining);
-            nextBudget = roundMoney(Math.max(currSpent, currBudget - maxReducible));
-            nextRemaining = roundMoney(Math.max(0, currRemaining - maxReducible));
+            nextBudget = roundPreciseAmount(Math.max(currSpent, currBudget - maxReducible));
+            nextRemaining = roundPreciseAmount(Math.max(0, currRemaining - maxReducible));
 
-            if (maxReducible > 0 && currStatusLower !== "draft") {
-              if (!userData) {
-                throw new Error("حساب المعلن غير موجود");
-              }
+            if (
+              maxReducible > 0 &&
+              (currStatusLower === "draft" || currStatusLower === "paused") &&
+              userData
+            ) {
               const currentBalance = roundMoney(userData.balanceUsd ?? 0);
               const nextBalance = roundMoney(currentBalance + maxReducible);
               await query(
@@ -956,18 +974,14 @@ router.patch(
         [campaignId]
       );
       const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const finalData = mapCampaignRow(finalRes.rows[0]);
+      const finalData = enrichCampaignMetrics(mapCampaignRow(finalRes.rows[0]), {
+        channelsPublished: publishedCount
+      });
 
       return res.json({
         success: true,
         id: campaignId,
-        campaign: {
-          ...finalData,
-          stats: {
-            ...(finalData.stats || {}),
-            channelsPublished: publishedCount
-          }
-        },
+        campaign: finalData,
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
         dispatchSummary
@@ -1023,7 +1037,7 @@ router.post(
 
         const targetOwnerId = String(camp.advertiserId || req.uid);
         const currBudget = roundMoney(camp.budgetUsd ?? 0);
-        const currRemaining = roundMoney(camp.remainingBudgetUsd ?? 0);
+        const currRemaining = roundPreciseAmount(camp.remainingBudgetUsd ?? 0);
 
         if (addBudget > 0) {
           const uRes = await query(
@@ -1041,7 +1055,7 @@ router.post(
           }
           const nextBal = roundMoney(currentBal - addBudget);
           const nextBudget = roundMoney(currBudget + addBudget);
-          const nextRemaining = roundMoney(currRemaining + addBudget);
+          const nextRemaining = roundPreciseAmount(currRemaining + addBudget);
           const campaignTitle = camp.title || campaignId;
 
           const spendTx = createTransactionRecord({
@@ -1124,18 +1138,14 @@ router.post(
         [campaignId]
       );
       const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const updatedData = mapCampaignRow(updatedRes.rows[0]);
+      const updatedData = enrichCampaignMetrics(mapCampaignRow(updatedRes.rows[0]), {
+        channelsPublished: publishedCount
+      });
 
       res.json({
         success: true,
         id: campaignId,
-        campaign: {
-          ...updatedData,
-          stats: {
-            ...(updatedData.stats || {}),
-            channelsPublished: publishedCount
-          }
-        },
+        campaign: updatedData,
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
         dispatchSummary
@@ -1152,7 +1162,7 @@ router.post(
   asyncHandler(async (req, res) => {
     const campaignId = (req.params.campaignId || "").toString().trim();
     const providedSpentUsd =
-      req.body?.spentUsd !== undefined ? roundMoney(req.body.spentUsd) : null;
+      req.body?.spentUsd !== undefined ? roundPreciseAmount(req.body.spentUsd) : null;
 
     if (!campaignId) {
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
@@ -1198,13 +1208,13 @@ router.post(
           throw new Error("تمت تسوية هذه الحملة مسبقاً");
         }
 
-        const budgetUsd = roundMoney(campaignData.budgetUsd ?? 0);
+        const budgetUsd = resolveCampaignBudget(campaignData);
         const spentUsd =
           providedSpentUsd !== null
-            ? Math.min(budgetUsd, Math.max(0, providedSpentUsd))
-            : roundMoney(campaignData.spentUsd ?? 0);
+            ? roundPreciseAmount(Math.min(budgetUsd, Math.max(0, providedSpentUsd)))
+            : resolveCampaignSpent(campaignData);
 
-        const refundAmount = roundMoney(Math.max(0, budgetUsd - spentUsd));
+        const refundAmount = roundPreciseAmount(Math.max(0, budgetUsd - spentUsd));
         const uRes = await query(
           `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
           [campaignData.advertiserId],
@@ -1218,8 +1228,8 @@ router.post(
         const advertiserData = mapUserRow(uRes.rows[0]);
         const currentBal = roundMoney(advertiserData.balanceUsd ?? 0);
         const nextBalance = roundMoney(currentBal + refundAmount);
-        const nextTotalSpent = roundMoney(
-          Math.max(0, (advertiserData.totalSpentUsd || 0) - refundAmount)
+        const nextTotalSpent = roundPreciseAmount(
+          Math.max(0, Number(advertiserData.totalSpentUsd || 0) - refundAmount)
         );
 
         await query(
@@ -1326,19 +1336,8 @@ router.delete(
     ].includes(statusLower);
 
     if (isPublishedOrPaused) {
-      try {
-        await syncViewsAndSettle();
-      } catch (err) {
-        console.error(
-          `[DELETE /campaigns/:id syncViewsAndSettle Error] (${campaignId}):`,
-          err?.message || err
-        );
-        return res.status(502).json({
-          error: err?.message || "تعذر مزامنة المشاهدات وتسوية الحملة قبل الحذف"
-        });
-      }
+      await syncViewsAndSettle().catch(() => {});
     }
-
     await removeCampaignPostsFromChannels(campaignId, "deleted", true);
 
     const nowIso = new Date().toISOString();
@@ -1357,11 +1356,7 @@ router.delete(
         const freshCampaign = mapCampaignRow(freshRes.rows[0]);
         const freshStatusLower = String(freshCampaign.status || "").toLowerCase();
         const freshIsDraft = freshStatusLower === "draft";
-        const budgetUsd = roundMoney(freshCampaign.budgetUsd ?? 0);
-        const spentUsd = roundMoney(freshCampaign.spentUsd ?? 0);
-        const remainingBudgetUsd = roundMoney(
-          freshCampaign.remainingBudgetUsd ?? Math.max(0, budgetUsd - spentUsd)
-        );
+        const remainingBudgetUsd = roundPreciseAmount(freshCampaign.remainingBudgetUsd ?? 0);
         const notSettled = !freshCampaign.settled;
 
         let refundedAmountUsd = 0;
@@ -1375,57 +1370,43 @@ router.delete(
             client
           );
 
-          if (uRes.rows.length === 0) {
-            throw new Error("حساب المعلن غير موجود");
+          if (uRes.rows.length > 0) {
+            const userData = mapUserRow(uRes.rows[0]);
+            const currentBal = roundMoney(userData.balanceUsd ?? 0);
+            const nextBal = roundMoney(currentBal + remainingBudgetUsd);
+            const nextTotalSpent = roundPreciseAmount(
+              Math.max(0, Number(userData.totalSpentUsd || 0) - remainingBudgetUsd)
+            );
+
+            await query(
+              `UPDATE ${Tables.USERS}
+               SET balance_usd = $2,
+                   total_spent_usd = $3,
+                   updated_at = $4::timestamptz
+               WHERE telegram_user_id = $1`,
+              [targetOwnerId, nextBal, nextTotalSpent, nowIso],
+              client
+            );
+
+            refundedAmountUsd = remainingBudgetUsd;
+            refundTransaction = createTransactionRecord({
+              id: refundTxId,
+              userId: targetOwnerId,
+              userTelegramId: targetOwnerId,
+              walletType: "advertiser",
+              type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
+              status: TRANSACTION_STATUS.COMPLETED,
+              amountUsd: refundedAmountUsd,
+              feeUsd: 0,
+              netAmountUsd: refundedAmountUsd,
+              campaignId,
+              notes: `إعادة الميزانية المتبقية عند حذف الحملة: ${freshCampaign.title || campaignId}`,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+
+            await insertTransactionInClient(refundTransaction, nowIso, client);
           }
-
-          const userData = mapUserRow(uRes.rows[0]);
-          const currentBal = roundMoney(userData.balanceUsd ?? 0);
-          const nextBal = roundMoney(currentBal + remainingBudgetUsd);
-          const nextTotalSpent = roundMoney(
-            Math.max(0, (userData.totalSpentUsd || 0) - remainingBudgetUsd)
-          );
-
-          await query(
-            `UPDATE ${Tables.USERS}
-             SET balance_usd = $2,
-                 total_spent_usd = $3,
-                 updated_at = $4::timestamptz
-             WHERE telegram_user_id = $1`,
-            [targetOwnerId, nextBal, nextTotalSpent, nowIso],
-            client
-          );
-
-          await query(
-            `UPDATE ${Tables.CAMPAIGNS}
-             SET remaining_budget_usd = 0,
-                 settled = TRUE,
-                 settled_refund_usd = $2,
-                 ended_at = $3,
-                 updated_at = $4
-             WHERE id = $1`,
-            [campaignId, remainingBudgetUsd, nowIso, Date.now()],
-            client
-          );
-
-          refundedAmountUsd = remainingBudgetUsd;
-          refundTransaction = createTransactionRecord({
-            id: refundTxId,
-            userId: targetOwnerId,
-            userTelegramId: targetOwnerId,
-            walletType: "advertiser",
-            type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
-            status: TRANSACTION_STATUS.COMPLETED,
-            amountUsd: refundedAmountUsd,
-            feeUsd: 0,
-            netAmountUsd: refundedAmountUsd,
-            campaignId,
-            notes: `إعادة الميزانية المتبقية عند حذف الحملة: ${freshCampaign.title || campaignId}`,
-            createdAt: nowIso,
-            updatedAt: nowIso
-          });
-
-          await insertTransactionInClient(refundTransaction, nowIso, client);
         }
 
         await query(`DELETE FROM ${Tables.CAMPAIGNS} WHERE id = $1`, [campaignId], client);
