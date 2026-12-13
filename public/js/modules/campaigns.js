@@ -10,7 +10,7 @@ import {
   toggleFavoriteChannel as apiToggleFavoriteChannel
 } from "/js/modules/api.js";
 
-const LIVE_STATS_INTERVAL_MS = 15 * 1000;
+const LIVE_STATS_INTERVAL_MS = 60 * 1000;
 const MAX_MEDIA_SIZE_BYTES = 20 * 1024 * 1024;
 const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 
@@ -23,6 +23,14 @@ let campaignStatusFilter = "all";
 let selectedChannelIdsForCampaign = new Set();
 let currentCampaignStep = 1;
 let advertiserBalanceUsd = 0;
+let lastLiveStatsPayload = null;
+let lastSyncedAtMs = null;
+
+let globalCampaignsIntervalId = null;
+let globalLanguageWatcherIntervalId = null;
+let globalSectionWatcherIntervalId = null;
+let lastObservedLang = null;
+let lastObservedSectionActive = false;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -161,23 +169,95 @@ function renderChannelAvatarHtml(ch, titleText) {
   `;
 }
 
+function formatIntegerViews(val) {
+  const num = Number(val);
+  const safeInt = Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+  try {
+    return safeInt.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  } catch {
+    return String(safeInt);
+  }
+}
+
+function formatExactUsd(amount) {
+  const num = Number(amount);
+  const safeNum = Number.isFinite(num) ? num : 0;
+  if (safeNum === 0) return "$0.000000";
+  const absVal = Math.abs(safeNum);
+  const sign = safeNum < 0 ? "-" : "";
+  if (absVal < 0.01) {
+    return `${sign}$${absVal.toFixed(6)}`;
+  }
+  const trimmed = absVal.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+  const parts = trimmed.split(".");
+  if (!parts[1] || parts[1].length < 2) {
+    return `${sign}$${absVal.toFixed(2)}`;
+  }
+  return `${sign}$${trimmed}`;
+}
+
+function formatShortUsd(amount) {
+  const num = Number(amount);
+  const safeNum = Number.isFinite(num) ? num : 0;
+  return `$${safeNum.toFixed(2)}`;
+}
+
+function formatSyncClock(timestampMs) {
+  const date = timestampMs ? new Date(timestampMs) : new Date();
+  if (Number.isNaN(date.getTime())) return "--:--";
+  try {
+    const lang = typeof getLang === "function" ? getLang() : "ar";
+    return date.toLocaleTimeString(lang === "ar" ? "ar-EG" : "en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+  } catch {
+    const hh = String(date.getHours()).padStart(2, "0");
+    const mm = String(date.getMinutes()).padStart(2, "0");
+    const ss = String(date.getSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  }
+}
+
 function getCampaignTotalViews(c) {
-  const v = c?.stats?.totalViews ?? c?.totalViews ?? 0;
-  return Number.isFinite(Number(v)) ? Number(v) : 0;
+  const v = c?.stats?.totalViews ?? c?.totalViews ?? c?.viewsDelivered ?? 0;
+  const num = Number(v);
+  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+}
+
+function getCampaignTotalBudget(c) {
+  const raw = c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0;
+  const num = Number(raw);
+  return Number.isFinite(num) ? Math.max(0, num) : 0;
 }
 
 function getCampaignRemainingUsd(c) {
-  const v = c?.remainingBudgetUsd ?? c?.remainingBudget ?? 0;
-  return Number.isFinite(Number(v)) ? Number(v) : 0;
+  const total = getCampaignTotalBudget(c);
+  const rawRem = c?.remainingBudgetUsd ?? c?.remainingBudget;
+  if (rawRem !== undefined && rawRem !== null && Number.isFinite(Number(rawRem))) {
+    return Math.max(0, Number(rawRem));
+  }
+  const rawSpent = c?.spentUsd ?? c?.spentBudget;
+  if (rawSpent !== undefined && rawSpent !== null && Number.isFinite(Number(rawSpent))) {
+    return Math.max(0, Number((total - Math.max(0, Number(rawSpent))).toFixed(6)));
+  }
+  return total;
 }
 
 function getCampaignSpentUsd(c) {
-  if (c?.spentUsd !== undefined && c?.spentUsd !== null && Number.isFinite(Number(c.spentUsd))) {
-    return Number(c.spentUsd);
+  const total = getCampaignTotalBudget(c);
+  const rawSpent = c?.spentUsd ?? c?.spentBudget;
+  if (rawSpent !== undefined && rawSpent !== null && Number.isFinite(Number(rawSpent))) {
+    return Math.max(0, Number(rawSpent));
   }
-  const total = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
-  const rem = getCampaignRemainingUsd(c);
-  return Math.max(0, Number((total - rem).toFixed(4)));
+  const hasExplicitRem =
+    c?.remainingBudgetUsd !== undefined || c?.remainingBudget !== undefined;
+  if (hasExplicitRem) {
+    const rem = getCampaignRemainingUsd(c);
+    return Math.max(0, Number((total - rem).toFixed(6)));
+  }
+  return 0;
 }
 
 function getCampaignChannelsPublished(c) {
@@ -300,6 +380,378 @@ function renderCampaignBudgetRewardBadgeHtml(c, totalBudget, spentBudget, remain
   `;
 }
 
+function computeAdvertiserMetrics(campaigns = [], liveStats = null) {
+  const list = Array.isArray(campaigns) ? campaigns : [];
+
+  let sumViews = 0;
+  let sumBudget = 0;
+  let sumSpent = 0;
+  let sumRemaining = 0;
+  let activeCampaignsCount = 0;
+
+  list.forEach((c) => {
+    sumViews += getCampaignTotalViews(c);
+    sumBudget += getCampaignTotalBudget(c);
+    sumSpent += getCampaignSpentUsd(c);
+    sumRemaining += getCampaignRemainingUsd(c);
+    if (String(c?.status || "").toLowerCase() === "active") {
+      activeCampaignsCount += 1;
+    }
+  });
+
+  const payloadViewsRaw =
+    liveStats?.totalViews ??
+    liveStats?.advertiserViews ??
+    liveStats?.totalImpressions ??
+    null;
+  const payloadViews =
+    payloadViewsRaw !== null && Number.isFinite(Number(payloadViewsRaw))
+      ? Math.max(0, Math.round(Number(payloadViewsRaw)))
+      : null;
+
+  const totalViews =
+    payloadViews !== null && payloadViews > 0
+      ? payloadViews
+      : sumViews > 0
+        ? sumViews
+        : (payloadViews ?? 0);
+
+  const payloadSpentRaw =
+    liveStats?.totalSpent ??
+    liveStats?.spentUsd ??
+    liveStats?.advertiserSpent ??
+    null;
+  const payloadSpent =
+    payloadSpentRaw !== null && Number.isFinite(Number(payloadSpentRaw))
+      ? Number(payloadSpentRaw)
+      : null;
+
+  const totalSpent =
+    payloadSpent !== null && payloadSpent > 0
+      ? payloadSpent
+      : sumSpent > 0
+        ? sumSpent
+        : (payloadSpent ?? 0);
+
+  const payloadRemainingRaw =
+    liveStats?.remainingBudgetUsd ??
+    liveStats?.totalRemaining ??
+    liveStats?.remainingBudget ??
+    null;
+  const payloadRemaining =
+    payloadRemainingRaw !== null && Number.isFinite(Number(payloadRemainingRaw))
+      ? Number(payloadRemainingRaw)
+      : null;
+
+  const totalRemaining =
+    payloadRemaining !== null && payloadRemaining > 0
+      ? payloadRemaining
+      : sumRemaining > 0
+        ? sumRemaining
+        : sumBudget > 0
+          ? Math.max(0, Number((sumBudget - totalSpent).toFixed(6)))
+          : (payloadRemaining ?? 0);
+
+  const avgCostPer1k =
+    totalViews > 0 && totalSpent > 0 ? (totalSpent / totalViews) * 1000 : 0;
+
+  const costPerSingleView =
+    totalViews > 0 && totalSpent > 0 ? totalSpent / totalViews : 0;
+
+  const budgetUtilizationPct =
+    sumBudget > 0
+      ? Math.min(100, Math.max(0, Math.round((totalSpent / sumBudget) * 100)))
+      : totalSpent > 0
+        ? 100
+        : 0;
+
+  return {
+    totalViews,
+    totalBudget: sumBudget,
+    totalSpent,
+    totalRemaining,
+    avgCostPer1k,
+    costPerSingleView,
+    budgetUtilizationPct,
+    activeCampaignsCount,
+    totalCampaignsCount: list.length,
+    campaigns: list
+  };
+}
+
+function ensureAdvertiserBoardStructure(boardEl) {
+  if (!boardEl) return;
+
+  if (!document.getElementById("advertiser-kpi-grid")) {
+    const kpiGrid = document.createElement("div");
+    kpiGrid.id = "advertiser-kpi-grid";
+    kpiGrid.className = "stats-grid mb-12";
+    kpiGrid.innerHTML = `
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${escapeHtml(
+          safeTranslate("advertiserTotalViewsLabel", "Total Ad Views")
+        )}</span>
+        <strong class="stat-value" id="adv-stat-total-views">0</strong>
+        <small class="hint-text" id="adv-stat-single-view-cost">${escapeHtml(
+          safeTranslate("costPerSingleViewLabel", "Cost / 1 view")
+        )}: $0.000000</small>
+      </div>
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${escapeHtml(
+          safeTranslate("advertiserSpentBudgetLabel", "Total Spent")
+        )}</span>
+        <strong class="stat-value highlight-success" id="adv-stat-total-spent">$0.000000</strong>
+        <small class="hint-text" id="adv-stat-exact-spent">${escapeHtml(
+          safeTranslate("exactPrecisionLabel", "Exact Value")
+        )}</small>
+      </div>
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${escapeHtml(
+          safeTranslate("advertiserRemainingBudgetLabel", "Remaining Budget")
+        )}</span>
+        <strong class="stat-value" id="adv-stat-total-remaining">$0.000000</strong>
+        <small class="hint-text" id="adv-stat-avg-cpm">${escapeHtml(
+          safeTranslate("avgCpmLabel", "Avg. CPM")
+        )}: $0.00 / 1K</small>
+      </div>
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${escapeHtml(
+          safeTranslate("budgetUtilizationLabel", "Budget Used")
+        )}</span>
+        <strong class="stat-value" id="adv-stat-utilization-pct">0%</strong>
+        <small class="hint-text" id="adv-stat-active-campaigns">0</small>
+      </div>
+    `;
+    boardEl.appendChild(kpiGrid);
+  }
+
+  if (!document.getElementById("advertiser-performance-summary")) {
+    const summaryEl = document.createElement("div");
+    summaryEl.id = "advertiser-performance-summary";
+    summaryEl.className = "item-card";
+    summaryEl.innerHTML = `
+      <div class="item-top mb-12">
+        <strong>${escapeHtml(
+          safeTranslate("advertiserPerformanceTitle", "Campaigns Delivery Summary")
+        )}</strong>
+        <span id="advertiser-performance-ratio-text" class="hint-text">0</span>
+      </div>
+      <div id="advertiser-visual-chart" class="cards-stack"></div>
+    `;
+    boardEl.appendChild(summaryEl);
+  }
+}
+
+export function renderAdvertiserAnalyticsBoard(
+  campaigns = campaignsCache,
+  liveStats = lastLiveStatsPayload
+) {
+  const sectionCampaigns = document.getElementById("section-campaigns");
+  if (!sectionCampaigns) return;
+
+  let boardEl = document.getElementById("advertiser-analytics-board");
+  if (!boardEl) {
+    boardEl = document.createElement("div");
+    boardEl.id = "advertiser-analytics-board";
+    boardEl.className = "collapsible-panel glass-panel mb-12";
+    boardEl.innerHTML = `
+      <div class="item-top mb-12">
+        <div class="row-gap">
+          <strong>${escapeHtml(
+            safeTranslate("advertiserAnalyticsTitle", "Advertiser Stats")
+          )}</strong>
+          <span id="advertiser-live-badge" class="status-pill status-approved">${escapeHtml(
+            safeTranslate("liveStatusBadge", "LIVE • Real-time")
+          )}</span>
+        </div>
+        <div class="row-gap">
+          <span id="advertiser-sync-interval-badge" class="pill">${escapeHtml(
+            safeTranslate("autoSyncInterval1mBadge", "Auto-sync 1m")
+          )}</span>
+          <span id="advertiser-last-sync-time" class="hint-text">${escapeHtml(
+            formatSyncClock(lastSyncedAtMs)
+          )}</span>
+          <button id="btn-sync-advertiser-stats" class="secondary-btn btn-sm" type="button">${escapeHtml(
+            safeTranslate("syncNowBtn", "Sync Now")
+          )}</button>
+        </div>
+      </div>
+    `;
+
+    const createPanel = document.getElementById("create-campaign-panel");
+    const myCampPanel = document.getElementById("my-campaigns-panel");
+    if (createPanel && createPanel.parentElement === sectionCampaigns) {
+      sectionCampaigns.insertBefore(boardEl, createPanel);
+    } else if (myCampPanel && myCampPanel.parentElement === sectionCampaigns) {
+      sectionCampaigns.insertBefore(boardEl, myCampPanel);
+    } else {
+      sectionCampaigns.appendChild(boardEl);
+    }
+  }
+
+  ensureAdvertiserBoardStructure(boardEl);
+
+  const metrics = computeAdvertiserMetrics(campaigns, liveStats);
+
+  const liveBadgeEl = document.getElementById("advertiser-live-badge");
+  if (liveBadgeEl) {
+    liveBadgeEl.textContent = safeTranslate("liveStatusBadge", "LIVE • Real-time");
+  }
+
+  const intervalBadgeEl = document.getElementById("advertiser-sync-interval-badge");
+  if (intervalBadgeEl) {
+    intervalBadgeEl.textContent = safeTranslate("autoSyncInterval1mBadge", "Auto-sync 1m");
+  }
+
+  const lastSyncEl = document.getElementById("advertiser-last-sync-time");
+  if (lastSyncEl) {
+    lastSyncEl.textContent = formatSyncClock(lastSyncedAtMs || Date.now());
+  }
+
+  const syncBtnEl = document.getElementById("btn-sync-advertiser-stats");
+  if (syncBtnEl) {
+    syncBtnEl.textContent = safeTranslate("syncNowBtn", "Sync Now");
+    if (!syncBtnEl.dataset.bound) {
+      syncBtnEl.dataset.bound = "true";
+      syncBtnEl.addEventListener("click", async () => {
+        syncBtnEl.disabled = true;
+        try {
+          await syncLiveCampaignStats();
+          showToast(safeTranslate("statsSyncedToast", "Statistics synced"));
+        } catch (err) {
+          showToast(err?.message || safeTranslate("statsSyncFailed", "Failed to sync stats"));
+        } finally {
+          syncBtnEl.disabled = false;
+        }
+      });
+    }
+  }
+
+  const viewsEl = document.getElementById("adv-stat-total-views");
+  if (viewsEl) {
+    viewsEl.textContent = formatIntegerViews(metrics.totalViews);
+  }
+
+  const singleViewCostEl = document.getElementById("adv-stat-single-view-cost");
+  if (singleViewCostEl) {
+    const label = safeTranslate("costPerSingleViewLabel", "Cost / 1 view");
+    singleViewCostEl.textContent = `${label}: ${formatExactUsd(metrics.costPerSingleView)}`;
+  }
+
+  const spentEl = document.getElementById("adv-stat-total-spent");
+  if (spentEl) {
+    spentEl.textContent = formatExactUsd(metrics.totalSpent);
+  }
+
+  const exactSpentEl = document.getElementById("adv-stat-exact-spent");
+  if (exactSpentEl) {
+    const exactLabel = safeTranslate("exactPrecisionLabel", "Exact Value");
+    exactSpentEl.textContent = `${exactLabel} • ${formatExactUsd(metrics.totalSpent)}`;
+  }
+
+  const remainingEl = document.getElementById("adv-stat-total-remaining");
+  if (remainingEl) {
+    remainingEl.textContent = formatExactUsd(metrics.totalRemaining);
+  }
+
+  const avgCpmEl = document.getElementById("adv-stat-avg-cpm");
+  if (avgCpmEl) {
+    const avgLabel = safeTranslate("avgCpmLabel", "Avg. CPM");
+    avgCpmEl.textContent = `${avgLabel}: ${formatShortUsd(metrics.avgCostPer1k)} / 1K`;
+  }
+
+  const utilizationEl = document.getElementById("adv-stat-utilization-pct");
+  if (utilizationEl) {
+    utilizationEl.textContent = `${metrics.budgetUtilizationPct}%`;
+  }
+
+  const activeCampEl = document.getElementById("adv-stat-active-campaigns");
+  if (activeCampEl) {
+    const activeLabel = safeTranslate("activeCampaignsLabel", "Active Campaigns");
+    activeCampEl.textContent = `${activeLabel}: ${metrics.activeCampaignsCount} / ${metrics.totalCampaignsCount}`;
+  }
+
+  const ratioTextEl = document.getElementById("advertiser-performance-ratio-text");
+  if (ratioTextEl) {
+    const viewsWord = safeTranslate("viewsLabel", "Views");
+    const spentWord = safeTranslate("spentBudgetLabel", "Spent");
+    const remWord = safeTranslate("remainingBudgetLabel", "Remaining");
+    ratioTextEl.textContent = `${formatIntegerViews(metrics.totalViews)} ${viewsWord} • ${spentWord}: ${formatExactUsd(
+      metrics.totalSpent
+    )} • ${remWord}: ${formatExactUsd(metrics.totalRemaining)}`;
+  }
+
+  const chartEl = document.getElementById("advertiser-visual-chart");
+  if (chartEl) {
+    if (!metrics.campaigns.length) {
+      chartEl.innerHTML = `<p class="hint-text">${escapeHtml(
+        safeTranslate("noCampaignsYet", "No campaigns created yet.")
+      )}</p>`;
+    } else {
+      const maxViews = Math.max(
+        1,
+        ...metrics.campaigns.map((c) => getCampaignTotalViews(c))
+      );
+      const viewsWord = escapeHtml(safeTranslate("viewsLabel", "Views"));
+      const spentWord = escapeHtml(safeTranslate("spentBudgetLabel", "Spent"));
+      const remWord = escapeHtml(safeTranslate("remainingBudgetLabel", "Remaining"));
+
+      chartEl.innerHTML = metrics.campaigns
+        .slice(0, 6)
+        .map((c) => {
+          const cViews = getCampaignTotalViews(c);
+          const cSpent = getCampaignSpentUsd(c);
+          const cRem = getCampaignRemainingUsd(c);
+          const pct = Math.max(4, Math.min(100, Math.round((cViews / maxViews) * 100)));
+          const cTitle = escapeHtml(
+            c?.title || safeTranslate("defaultCampaignTitle", "Ad Campaign")
+          );
+
+          return `
+            <div class="tg-progress-item">
+              <div class="tg-progress-meta">
+                <span class="tg-progress-label">${cTitle}</span>
+                <span class="tg-progress-value">${escapeHtml(
+                  formatIntegerViews(cViews)
+                )} ${viewsWord}</span>
+              </div>
+              <div class="tg-progress-track">
+                <div class="tg-progress-fill is-success" style="width:${pct}%"></div>
+              </div>
+              <div class="hint-text" style="margin-top:2px;">${spentWord}: <strong>${escapeHtml(
+                formatExactUsd(cSpent)
+              )}</strong> | ${remWord}: <strong>${escapeHtml(formatExactUsd(cRem))}</strong></div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+  }
+}
+
+function clearGlobalWatchers() {
+  if (globalCampaignsIntervalId) {
+    clearInterval(globalCampaignsIntervalId);
+    globalCampaignsIntervalId = null;
+  }
+  if (globalLanguageWatcherIntervalId) {
+    clearInterval(globalLanguageWatcherIntervalId);
+    globalLanguageWatcherIntervalId = null;
+  }
+  if (globalSectionWatcherIntervalId) {
+    clearInterval(globalSectionWatcherIntervalId);
+    globalSectionWatcherIntervalId = null;
+  }
+}
+
+function isCampaignsSectionActive() {
+  if (typeof document === "undefined") return false;
+  const sec = document.getElementById("section-campaigns");
+  if (!sec) return false;
+  if (sec.classList.contains("hidden") || sec.classList.contains("inactive")) return false;
+  return true;
+}
+
 function hasCampaignMetricsChanged(prevList = [], nextList = []) {
   if (!Array.isArray(prevList) || !Array.isArray(nextList)) return true;
   if (prevList.length !== nextList.length) return true;
@@ -311,20 +763,20 @@ function hasCampaignMetricsChanged(prevList = [], nextList = []) {
     if (!oldC) return true;
     const oldReward = resolveBudgetRewardSummary(
       oldC,
-      oldC?.budgetUsd ?? oldC?.totalBudget ?? oldC?.budget ?? 0,
+      getCampaignTotalBudget(oldC),
       getCampaignSpentUsd(oldC),
       getCampaignRemainingUsd(oldC)
     );
     const nextReward = resolveBudgetRewardSummary(
       c,
-      c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0,
+      getCampaignTotalBudget(c),
       getCampaignSpentUsd(c),
       getCampaignRemainingUsd(c)
     );
     return (
       getCampaignTotalViews(oldC) !== getCampaignTotalViews(c) ||
-      getCampaignRemainingUsd(oldC).toFixed(4) !== getCampaignRemainingUsd(c).toFixed(4) ||
-      getCampaignSpentUsd(oldC).toFixed(4) !== getCampaignSpentUsd(c).toFixed(4) ||
+      getCampaignRemainingUsd(oldC).toFixed(6) !== getCampaignRemainingUsd(c).toFixed(6) ||
+      getCampaignSpentUsd(oldC).toFixed(6) !== getCampaignSpentUsd(c).toFixed(6) ||
       getCampaignChannelsPublished(oldC) !== getCampaignChannelsPublished(c) ||
       String(oldC?.status || "") !== String(c?.status || "") ||
       oldReward.rewardStatus !== nextReward.rewardStatus ||
@@ -380,8 +832,8 @@ function mergeCampaignsWithLiveStats(currentCampaigns = [], liveStatsPayload = {
         : {}),
       stats: {
         ...(c.stats || {}),
-        totalViews: Number(totalViews),
-        channelsPublished: Number(channelsPublished)
+        totalViews: Math.max(0, Math.round(Number(totalViews) || 0)),
+        channelsPublished: Number(channelsPublished) || 0
       }
     };
   });
@@ -519,6 +971,8 @@ export async function loadAndRenderCampaigns(userId) {
     if (userId) activeUserId = String(userId);
     const data = await apiFetchCampaigns(activeUserId || userId, FORCE_SYNC_OPTIONS);
     campaignsCache = Array.isArray(data?.campaigns) ? data.campaigns : [];
+    lastSyncedAtMs = Date.now();
+    renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
   } catch (err) {
     showToast(err?.message || safeTranslate("campaignsLoadFailed", "Failed to load campaigns"));
   }
@@ -536,6 +990,8 @@ export async function loadAndRenderMarketplace() {
 }
 
 export function initCampaignsModule(apiServiceOrCtx) {
+  clearGlobalWatchers();
+
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -818,7 +1274,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
               <div style="min-width:0;">
                 <strong style="font-size:0.9rem;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayTitle)}</strong>
                 <div class="hint-text" style="font-size:0.78rem;">
-                  ${Number(ch.subscribers || 0).toLocaleString()} ${escapeHtml(subscribersWord)} • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
+                  ${formatIntegerViews(ch.subscribers || 0)} ${escapeHtml(subscribersWord)} • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
                 </div>
               </div>
             </div>
@@ -1118,9 +1574,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     );
     if (contentInput) contentInput.value = bodyText;
 
-    const budgetVal = Number(
-      campaign.budgetUsd ?? campaign.totalBudget ?? campaign.budget ?? 0
-    );
+    const budgetVal = getCampaignTotalBudget(campaign);
     if (budgetInput) budgetInput.value = budgetVal > 0 ? String(budgetVal) : "";
 
     const rawBtnText = String(campaign.buttonText || "Open").trim();
@@ -1305,6 +1759,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   }
 
   function paintCampaignsFromCache(userId) {
+    renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
     if (!myCampaignsListEl) return;
 
     const campaigns = Array.isArray(campaignsCache) ? campaignsCache : [];
@@ -1344,6 +1799,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const channelsLabel = escapeHtml(safeTranslate("channelsLabel", "Channels"));
     const remainingLabel = escapeHtml(safeTranslate("remainingBudgetLabel", "Remaining"));
     const spentLabel = escapeHtml(safeTranslate("spentBudgetLabel", "Spent"));
+    const budgetLabel = escapeHtml(safeTranslate("totalBudgetLabel", "Budget"));
     const openTargetBadgeText = escapeHtml(
       safeTranslate("openTargetingBadge", "Open Targeting")
     );
@@ -1366,7 +1822,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const rawTitle = c?.title || defaultCampaignTitle;
         const safeTitle = escapeHtml(rawTitle);
         const safeId = escapeHtml(c?.id || "");
-        const totalBudget = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
+        const totalBudget = getCampaignTotalBudget(c);
         const remainingBudget = getCampaignRemainingUsd(c);
         const spentBudget = getCampaignSpentUsd(c);
         const totalViews = getCampaignTotalViews(c);
@@ -1398,12 +1854,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
             </div>
             ${campaignMediaHtml}
             <p class="hint-text">
-              👁️ ${viewsLabel}: <strong>${totalViews.toLocaleString()}</strong> |
-              📢 ${channelsLabel}: <strong>${channelsPublished}</strong>
+              👁️ ${viewsLabel}: <strong>${escapeHtml(formatIntegerViews(totalViews))}</strong> |
+              📢 ${channelsLabel}: <strong>${escapeHtml(formatIntegerViews(channelsPublished))}</strong>
             </p>
             <p class="hint-text">
-              💰 ${remainingLabel}: <strong>$${remainingBudget.toFixed(2)}</strong> / $${totalBudget.toFixed(2)} |
-              💸 ${spentLabel}: <strong>$${spentBudget.toFixed(2)}</strong>
+              💸 ${spentLabel}: <strong>${escapeHtml(formatExactUsd(spentBudget))}</strong> |
+              💰 ${remainingLabel}: <strong>${escapeHtml(formatExactUsd(remainingBudget))}</strong> / ${budgetLabel}: <strong>${escapeHtml(formatShortUsd(totalBudget))}</strong>
               ${c?.openTargeting ? ` | 🌍 ${openTargetBadgeText}` : ""}
             </p>
             ${budgetRewardHtml}
@@ -1594,8 +2050,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
       }
 
       campaignsCache = campaigns;
+      lastSyncedAtMs = Date.now();
       paintCampaignsFromCache(userId);
     } catch (err) {
+      renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
       showToast(err?.message || safeTranslate("campaignsLoadFailed", "Failed to load campaigns"));
     }
   }
@@ -1603,6 +2061,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
   function applyLiveStatsPayload(liveData) {
     if (!liveData || typeof liveData !== "object") return;
     const userId = resolveAdvertiserId(apiService, ctxObj);
+    lastLiveStatsPayload = liveData;
+    lastSyncedAtMs = Date.now();
 
     const liveBalance = extractBalanceFromPayload(liveData);
     if (liveBalance !== null) {
@@ -1615,13 +2075,20 @@ export function initCampaignsModule(apiServiceOrCtx) {
       campaignsCache = nextList;
       if (!isUserEditingInsideCampaignsList()) {
         paintCampaignsFromCache(userId);
+      } else {
+        renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
       }
+    } else {
+      renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
     }
   }
 
   async function syncLiveCampaignStats() {
     const userId = resolveAdvertiserId(apiService, ctxObj);
-    if (!userId) return null;
+    if (!userId) {
+      renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
+      return null;
+    }
 
     try {
       const [liveData, freshCampaignsRes] = await Promise.all([
@@ -1632,6 +2099,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
           ? apiService.getMyCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
           : apiFetchCampaigns(userId, FORCE_SYNC_OPTIONS).catch(() => null)
       ]);
+
+      if (liveData && typeof liveData === "object") {
+        lastLiveStatsPayload = liveData;
+      }
+      lastSyncedAtMs = Date.now();
 
       const freshCampaigns = Array.isArray(freshCampaignsRes?.campaigns)
         ? freshCampaignsRes.campaigns
@@ -1645,7 +2117,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
           campaignsCache = mergedWithLive;
           if (!isUserEditingInsideCampaignsList()) {
             paintCampaignsFromCache(userId);
+          } else {
+            renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
           }
+        } else {
+          renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
         }
         if (liveData) {
           const liveBalance = extractBalanceFromPayload(liveData);
@@ -1656,10 +2132,14 @@ export function initCampaignsModule(apiServiceOrCtx) {
         return liveData || { campaigns: mergedWithLive };
       }
 
-      if (!liveData) return null;
+      if (!liveData) {
+        renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
+        return null;
+      }
       applyLiveStatsPayload(liveData);
       return liveData;
     } catch {
+      renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
       return null;
     }
   }
@@ -1724,8 +2204,54 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
+  function startGlobalWatchers() {
+    const initialLang =
+      typeof getLang === "function" ? getLang() : document.documentElement?.lang || "ar";
+    lastObservedLang = initialLang;
+    lastObservedSectionActive = isCampaignsSectionActive();
+
+    if (!globalLanguageWatcherIntervalId && typeof document !== "undefined") {
+      globalLanguageWatcherIntervalId = setInterval(() => {
+        const nextLang =
+          typeof getLang === "function"
+            ? getLang()
+            : document.documentElement?.lang || "ar";
+        if (nextLang !== lastObservedLang) {
+          lastObservedLang = nextLang;
+          renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
+          if (!isUserEditingInsideCampaignsList()) {
+            paintCampaignsFromCache(resolveAdvertiserId(apiService, ctxObj));
+          }
+          renderVerifiedChannelsList();
+          renderWizardSelectableChannels();
+        }
+      }, 1000);
+    }
+
+    if (!globalSectionWatcherIntervalId && typeof document !== "undefined") {
+      globalSectionWatcherIntervalId = setInterval(() => {
+        const nowActive = isCampaignsSectionActive();
+        if (nowActive && !lastObservedSectionActive) {
+          renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
+          syncLiveCampaignStats().catch(() => {});
+        }
+        lastObservedSectionActive = nowActive;
+      }, 1000);
+    }
+
+    if (!globalCampaignsIntervalId) {
+      globalCampaignsIntervalId = setInterval(() => {
+        if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+          return;
+        }
+        syncLiveCampaignStats().catch(() => {});
+      }, LIVE_STATS_INTERVAL_MS);
+    }
+  }
+
   function startLiveCampaignStatsPolling() {
     bindLiveStatsEventListener();
+    startGlobalWatchers();
 
     if (!liveStatsVisibilityBound && typeof document !== "undefined") {
       liveStatsVisibilityBound = true;
@@ -1750,6 +2276,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   }
 
   bindSelectChannelEventListener();
+  renderAdvertiserAnalyticsBoard(campaignsCache, lastLiveStatsPayload);
   startLiveCampaignStatsPolling();
 
   function renderVerifiedChannelsList() {
@@ -1810,7 +2337,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
                 ${avatarHtml}
                 <div style="min-width:0;">
                   <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeTitle}</strong>
-                  <div class="hint-text" style="font-size:0.8rem;">${safeUser ? `${safeUser} • ` : ""}${subscribers.toLocaleString()} ${subscribersWord}</div>
+                  <div class="hint-text" style="font-size:0.8rem;">${safeUser ? `${safeUser} • ` : ""}${formatIntegerViews(subscribers)} ${subscribersWord}</div>
                 </div>
               </div>
               <span class="pill" style="flex-shrink:0;">$${cpmPrice.toFixed(2)} CPM</span>
@@ -1902,8 +2429,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
                 <span class="pill">${escapeHtml(dateStr)}</span>
               </div>
               <p class="hint-text">
-                👁️ ${countedViewsLabel}: <strong>${Number(l?.countedViews || 0).toLocaleString()}</strong> |
-                💵 ${settlementLabel}: <strong>$${Number(l?.settledAmount || 0).toFixed(2)}</strong>
+                👁️ ${countedViewsLabel}: <strong>${escapeHtml(formatIntegerViews(l?.countedViews || 0))}</strong> |
+                💵 ${settlementLabel}: <strong>${escapeHtml(formatExactUsd(l?.settledAmount || 0))}</strong>
               </p>
             </div>
           `;
@@ -2348,8 +2875,16 @@ export function initCampaignsModule(apiServiceOrCtx) {
   return {
     loadCampaigns: renderMyCampaigns,
     syncLiveCampaignStats,
+    renderAdvertiserAnalyticsBoard,
     createCampaign,
     settleCampaignBudget,
-    deleteCampaign
+    deleteCampaign,
+    destroy: () => {
+      if (liveStatsTimerId) {
+        clearInterval(liveStatsTimerId);
+        liveStatsTimerId = null;
+      }
+      clearGlobalWatchers();
+    }
   };
 }
