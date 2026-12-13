@@ -1052,30 +1052,33 @@ function isTelegramMessageMissingError(errorMessage) {
   );
 }
 
+function toSafeNonNegativeNumber(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return Number(value);
+}
+
 function extractViewsFromForwardedResponse(forwarded) {
   if (!forwarded || typeof forwarded !== "object") return null;
 
-  if (typeof forwarded.views === "number" && Number.isFinite(forwarded.views) && forwarded.views >= 0) {
-    return Number(forwarded.views);
+  const directViews = toSafeNonNegativeNumber(forwarded.views);
+  if (directViews !== null) {
+    return directViews;
   }
 
-  if (
-    forwarded.forward_origin &&
-    forwarded.forward_origin.type === "channel" &&
-    typeof forwarded.forward_origin.message_views === "number" &&
-    Number.isFinite(forwarded.forward_origin.message_views) &&
-    forwarded.forward_origin.message_views >= 0
-  ) {
-    return Number(forwarded.forward_origin.message_views);
+  if (forwarded.forward_origin && typeof forwarded.forward_origin === "object") {
+    const originViews = toSafeNonNegativeNumber(forwarded.forward_origin.message_views);
+    if (originViews !== null) {
+      return originViews;
+    }
   }
 
-  if (
-    forwarded.reply_to_message &&
-    typeof forwarded.reply_to_message.views === "number" &&
-    Number.isFinite(forwarded.reply_to_message.views) &&
-    forwarded.reply_to_message.views >= 0
-  ) {
-    return Number(forwarded.reply_to_message.views);
+  if (forwarded.reply_to_message && typeof forwarded.reply_to_message === "object") {
+    const replyViews = toSafeNonNegativeNumber(forwarded.reply_to_message.views);
+    if (replyViews !== null) {
+      return replyViews;
+    }
   }
 
   return null;
@@ -1085,15 +1088,11 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
 
   if (!checkChatId) {
-    console.warn(
-      `[TG-Ads fetchForwardedMessageViews] VIEWS_CHECK_CHAT_ID is NOT configured (configured=false, log=${logId}, from=${channelChatId}, msg=${messageId}).`
+    console.log(
+      `[TG-Ads fetchForwardedMessageViews] VIEWS_CHECK_CHAT_ID not configured (log=${logId}, from=${channelChatId}, msg=${messageId}).`
     );
     return { views: null, deletedFromChannel: false, configured: false };
   }
-
-  console.log(
-    `[TG-Ads fetchForwardedMessageViews] VIEWS_CHECK_CHAT_ID is configured (${checkChatId}) | checking log=${logId}, from=${channelChatId}, msg=${messageId}`
-  );
 
   let forwarded = null;
   try {
@@ -1104,51 +1103,70 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
       disable_notification: true
     });
 
-    const extractedViews = extractViewsFromForwardedResponse(forwarded);
-    console.log(
-      `[TG-Ads fetchForwardedMessageViews] forwardMessage response for log=${logId} (tempMsgId=${forwarded?.message_id ?? "none"}): views=${extractedViews ?? "null"} | keys=${forwarded ? Object.keys(forwarded).join(",") : "none"}`
-    );
+    const tempMessageId =
+      forwarded && typeof forwarded === "object" && forwarded.message_id !== undefined
+        ? forwarded.message_id
+        : null;
 
+    const extractedViews = extractViewsFromForwardedResponse(forwarded);
     if (extractedViews !== null) {
       return {
         views: Math.max(0, extractedViews),
         deletedFromChannel: false,
         configured: true,
-        tempMessageId: forwarded?.message_id ?? null
+        tempMessageId
       };
     }
 
-    console.warn(
-      `[TG-Ads fetchForwardedMessageViews] forwardMessage returned no numeric views field for log=${logId}, from=${channelChatId}, msg=${messageId}.`
+    console.log(
+      `[TG-Ads fetchForwardedMessageViews] No numeric views field on forwarded message (log=${logId}, from=${channelChatId}, msg=${messageId}, tempMsgId=${tempMessageId ?? "none"}).`
     );
     return {
       views: null,
       deletedFromChannel: false,
       configured: true,
-      tempMessageId: forwarded?.message_id ?? null
+      tempMessageId
     };
   } catch (err) {
     const errMsg = err?.message || String(err);
-    console.warn(
-      `[TG-Ads fetchForwardedMessageViews] forwardMessage error (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}): ${errMsg}`
-    );
+    const tempMessageId =
+      forwarded && typeof forwarded === "object" && forwarded.message_id !== undefined
+        ? forwarded.message_id
+        : null;
+
     if (isTelegramMessageMissingError(errMsg)) {
-      return { views: null, deletedFromChannel: true, configured: true };
+      return {
+        views: null,
+        deletedFromChannel: true,
+        configured: true,
+        tempMessageId
+      };
     }
-    return { views: null, deletedFromChannel: false, configured: true };
+
+    console.log(
+      `[TG-Ads fetchForwardedMessageViews] forwardMessage skipped/failed (log=${logId}, from=${channelChatId}, msg=${messageId}): ${errMsg}`
+    );
+    return {
+      views: null,
+      deletedFromChannel: false,
+      configured: true,
+      tempMessageId
+    };
   } finally {
-    if (forwarded?.message_id) {
+    const tempIdToDelete =
+      forwarded && typeof forwarded === "object" && forwarded.message_id !== undefined
+        ? forwarded.message_id
+        : null;
+
+    if (tempIdToDelete !== null && tempIdToDelete !== undefined) {
       try {
         await telegramApi("deleteMessage", {
           chat_id: checkChatId,
-          message_id: forwarded.message_id
+          message_id: tempIdToDelete
         });
-        console.log(
-          `[TG-Ads fetchForwardedMessageViews] cleaned up temporary message ${forwarded.message_id} in checkChat=${checkChatId} for log=${logId}`
-        );
       } catch (cleanupErr) {
-        console.warn(
-          `[TG-Ads fetchForwardedMessageViews] failed to delete temporary message ${forwarded.message_id} in checkChat=${checkChatId} for log=${logId}:`,
+        console.log(
+          `[TG-Ads fetchForwardedMessageViews] cleanup temp message ${tempIdToDelete} skipped (log=${logId}):`,
           cleanupErr?.message || cleanupErr
         );
       }
@@ -1159,11 +1177,11 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
 export async function syncViewsAndSettle() {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
   if (!BOT_TOKEN) {
-    console.warn("[TG-Ads syncViewsAndSettle] Skipped: BOT_TOKEN is not configured.");
+    console.log("[TG-Ads syncViewsAndSettle] Skipped: BOT_TOKEN is not configured.");
     return { syncedLogs: 0 };
   }
   if (!checkChatId) {
-    console.warn(
+    console.log(
       "[TG-Ads syncViewsAndSettle] Skipped: VIEWS_CHECK_CHAT_ID is not configured or empty."
     );
     return { syncedLogs: 0 };
