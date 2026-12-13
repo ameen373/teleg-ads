@@ -292,10 +292,10 @@ export async function unlockExhaustedCampaignBudgetRewards() {
   const campRes = await query(
     `SELECT * FROM ${Tables.CAMPAIGNS}
      WHERE budget_reward_status = $1
-       AND COALESCE(budget_usd, budget, 0)::numeric > 0
+       AND COALESCE(budget_usd, 0)::numeric > 0
        AND (
-         COALESCE(remaining_budget_usd, remaining_budget, COALESCE(budget_usd, budget, 0)::numeric - COALESCE(spent_usd, spent, 0)::numeric)::numeric <= 0
-         OR COALESCE(spent_usd, spent, 0)::numeric >= COALESCE(budget_usd, budget, 0)::numeric
+         COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
+         OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
        )
      LIMIT $2`,
     [BUDGET_REWARD_STATUS.PENDING, PENDING_REWARDS_QUERY_LIMIT]
@@ -469,10 +469,10 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
          OR LOWER(COALESCE(status, '')) = 'active'
          OR (
            budget_reward_status = $2
-           AND COALESCE(budget_usd, budget, 0)::numeric > 0
+           AND COALESCE(budget_usd, 0)::numeric > 0
            AND (
-             COALESCE(remaining_budget_usd, remaining_budget, COALESCE(budget_usd, budget, 0)::numeric - COALESCE(spent_usd, spent, 0)::numeric)::numeric <= 0
-             OR COALESCE(spent_usd, spent, 0)::numeric >= COALESCE(budget_usd, budget, 0)::numeric
+             COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
+             OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
            )
          )
        ) AS has_campaign_work,
@@ -505,10 +505,10 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
            OR LOWER(COALESCE(status, '')) = 'active'
            OR (
              budget_reward_status = $2
-             AND COALESCE(budget_usd, budget, 0)::numeric > 0
+             AND COALESCE(budget_usd, 0)::numeric > 0
              AND (
-               COALESCE(remaining_budget_usd, remaining_budget, COALESCE(budget_usd, budget, 0)::numeric - COALESCE(spent_usd, spent, 0)::numeric)::numeric <= 0
-               OR COALESCE(spent_usd, spent, 0)::numeric >= COALESCE(budget_usd, budget, 0)::numeric
+               COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
+               OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
              )
            )
          ) AS has_campaign_work,
