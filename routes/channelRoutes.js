@@ -1,6 +1,6 @@
 import express from "express";
 import { CONFIG, mapChannelRow } from "../models.js";
-import { BOT_TOKEN, BOT_USERNAME } from "../config/envConfig.js";
+import { BOT_TOKEN, BOT_USERNAME, VIEW_PRECISION_DECIMALS } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
 import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
 import { telegramApi } from "../bot/telegramBot.js";
@@ -20,8 +20,12 @@ import {
 
 const router = express.Router();
 
-const USER_CHANNELS_CACHE_TTL_MS = 60 * 1000;
+const USER_CHANNELS_CACHE_TTL_MS = 15 * 1000;
 const VERIFIED_CHANNELS_CACHE_TTL_MS = 120 * 1000;
+const CHANNEL_PRECISION_DECIMALS =
+  Number.isInteger(VIEW_PRECISION_DECIMALS) && VIEW_PRECISION_DECIMALS >= 6
+    ? VIEW_PRECISION_DECIMALS
+    : 6;
 
 const ALREADY_VERIFIED_STATUSES = new Set([
   "approved",
@@ -33,6 +37,26 @@ const memoryCache = {
   userChannels: new Map(),
   verifiedChannels: null
 };
+
+function roundChannelEarnings(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  const rounded = Number(num.toFixed(CHANNEL_PRECISION_DECIMALS));
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function isRefreshRequested(req) {
+  const raw = String(
+    req?.query?.refresh ??
+      req?.query?.periodicSync ??
+      req?.query?.autoSync ??
+      req?.query?.live ??
+      ""
+  )
+    .trim()
+    .toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
 
 export function clearChannelsCache(uid = "") {
   const cleanUid = String(uid || "").trim();
@@ -211,10 +235,20 @@ router.get(
   "/channels",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    triggerPassiveMonitoringIfDue({ force: false }).catch(() => {});
-
     const forceSync = isForceSyncRequested(req);
-    if (!forceSync) {
+    const refreshRequested = isRefreshRequested(req);
+    const cacheExpired = !getCachedUserChannels(req.uid);
+
+    if (forceSync || refreshRequested) {
+      clearChannelsCache(req.uid);
+      await triggerPassiveMonitoringIfDue({ force: true }).catch(() => {});
+    } else if (cacheExpired) {
+      await triggerPassiveMonitoringIfDue({ force: false }).catch(() => {});
+    } else {
+      triggerPassiveMonitoringIfDue({ force: false }).catch(() => {});
+    }
+
+    if (!forceSync && !refreshRequested) {
       const cachedChannels = getCachedUserChannels(req.uid);
       if (cachedChannels) {
         return res.json({ channels: cachedChannels });
@@ -228,6 +262,12 @@ router.get(
     const channels = chRes.rows
       .map((r) => {
         const data = mapChannelRow(r);
+        const totalViewsDelivered = Number(
+          data.totalViewsDelivered ?? data.total_views_delivered ?? 0
+        );
+        const totalEarned = roundChannelEarnings(
+          data.totalEarned ?? data.total_earned ?? 0
+        );
         return {
           id: data.id,
           chatId: data.chatId || data.id,
@@ -241,8 +281,8 @@ router.get(
           status: data.status,
           botHasAdmin: Boolean(data.botHasAdmin ?? data.botIsAdmin),
           promoPostSent: Boolean(data.promoPostSent ?? data.welcomePostSent),
-          totalViewsDelivered: data.totalViewsDelivered || 0,
-          totalEarned: data.totalEarned || 0,
+          totalViewsDelivered: Number.isFinite(totalViewsDelivered) ? totalViewsDelivered : 0,
+          totalEarned,
           createdAt: data.createdAt,
           updatedAt: data.updatedAt
         };
