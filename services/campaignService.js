@@ -20,6 +20,7 @@ import {
   VIEWS_CHECK_CHAT_ID,
   MEDIA_STORAGE_CHAT_ID,
   VIEWS_SYNC_BATCH_SIZE,
+  VIEW_PRECISION_DECIMALS,
   sanitizeEnvId
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
@@ -38,6 +39,22 @@ import {
 
 const DEFAULT_QUERY_LIMIT = 200;
 const MAX_VIEWS_SYNC_BATCH_LIMIT = 25;
+const MICRO_CURRENCY_DECIMALS =
+  Number.isInteger(VIEW_PRECISION_DECIMALS) && VIEW_PRECISION_DECIMALS >= 6
+    ? VIEW_PRECISION_DECIMALS
+    : 6;
+
+function roundMicro(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Number(num.toFixed(MICRO_CURRENCY_DECIMALS));
+}
+
+function roundInternal(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Number(num.toFixed(8));
+}
 
 function parseJsonSafe(rawValue, fallback = {}) {
   if (!rawValue) return fallback;
@@ -48,160 +65,6 @@ function parseJsonSafe(rawValue, fallback = {}) {
   } catch {
     return fallback;
   }
-}
-
-function normalizeBaseUrl(baseUrl = "") {
-  const candidate =
-    String(baseUrl || "").trim() ||
-    String(
-      config?.appBaseUrl ||
-        config?.appUrl ||
-        config?.publicUrl ||
-        config?.baseUrl ||
-        ""
-    ).trim() ||
-    String(
-      process.env.APP_BASE_URL ||
-        process.env.PUBLIC_BASE_URL ||
-        process.env.APP_URL ||
-        process.env.PUBLIC_URL ||
-        process.env.BASE_URL ||
-        ""
-    ).trim();
-
-  if (!candidate) return "";
-  try {
-    const parsed = new URL(candidate);
-    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
-  } catch {
-    return candidate.replace(/\/+$/, "");
-  }
-}
-
-function toAbsoluteMediaUrl(mediaUrl = "", baseUrl = "") {
-  const raw = String(mediaUrl || "").trim();
-  if (!raw) return "";
-  if (/^https?:\/\//i.test(raw)) return raw;
-  const normalizedBase = normalizeBaseUrl(baseUrl);
-  if (!normalizedBase) return raw;
-  return `${normalizedBase}${raw.startsWith("/") ? "" : "/"}${raw}`;
-}
-
-export function buildCampaignPreviewUrl(campaignId, baseUrl = "", publisherId = "") {
-  const safeId = encodeURIComponent(String(campaignId || "").trim());
-  const relativePath = `/api/campaigns/${safeId}/preview`;
-  const normalizedBase = normalizeBaseUrl(baseUrl);
-  const fullUrl = normalizedBase ? `${normalizedBase}${relativePath}` : relativePath;
-
-  const cleanPublisherId = String(publisherId || "").trim();
-  if (!cleanPublisherId) return fullUrl;
-  const sep = fullUrl.includes("?") ? "&" : "?";
-  return `${fullUrl}${sep}ref=${encodeURIComponent(cleanPublisherId)}`;
-}
-
-export async function getCampaignPreviewData(campaignId, baseUrl = "") {
-  const safeId = String(campaignId || "").trim();
-  if (!safeId) return null;
-
-  const campRes = await query(
-    `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-    [safeId]
-  );
-  if (campRes.rows.length === 0) return null;
-
-  const campaign = mapCampaignRow(campRes.rows[0]);
-  const rawText = String(campaign.adText || campaign.postText || campaign.content || "").trim();
-  const title = String(campaign.title || rawText || "إعلان ممول").trim().slice(0, 120);
-  const description = (rawText || title).slice(0, 260);
-  const previewUrl = buildCampaignPreviewUrl(campaign.id, baseUrl);
-  const imageUrl =
-    campaign.mediaType === "photo" && campaign.mediaUrl
-      ? toAbsoluteMediaUrl(campaign.mediaUrl, baseUrl)
-      : toAbsoluteMediaUrl(campaign.mediaUrl || "", baseUrl);
-
-  const fallbackTargetUrl =
-    String(campaign.buttonUrl || "").trim() ||
-    buildReferralLink(campaign.advertiserId || "") ||
-    normalizeBaseUrl(baseUrl) ||
-    "/";
-
-  return {
-    id: campaign.id,
-    status: String(campaign.status || "active"),
-    siteName: String(
-      config?.appName || config?.miniAppShortName || process.env.APP_NAME || "TG-Ads"
-    ).trim(),
-    title,
-    description,
-    imageUrl,
-    mediaType: String(campaign.mediaType || "none"),
-    buttonText: String(campaign.buttonText || "Open").trim(),
-    targetUrl: fallbackTargetUrl,
-    previewUrl,
-    advertiserId: String(campaign.advertiserId || "").trim()
-  };
-}
-
-export async function recordCampaignClick(campaignId, meta = {}) {
-  const safeId = String(campaignId || "").trim();
-  if (!safeId) {
-    return { recorded: false, clicks: 0 };
-  }
-
-  const nowTs = Date.now();
-  const nowIso = new Date(nowTs).toISOString();
-  const clickId = generateId("clk");
-  const userAgent = String(meta.userAgent || "").slice(0, 500);
-  const ipAddress = String(meta.ipAddress || meta.ip || "").slice(0, 100);
-  const referer = String(meta.referer || "").slice(0, 500);
-  const targetUrl = String(meta.targetUrl || "").slice(0, 1000);
-
-  return withTransaction(async (client) => {
-    const campRes = await query(
-      `SELECT id, stats FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
-      [safeId],
-      client
-    );
-    if (campRes.rows.length === 0) {
-      return { recorded: false, clicks: 0 };
-    }
-
-    const prevStats = parseJsonSafe(campRes.rows[0].stats, {});
-    const currentClicks = Number(prevStats.clicks ?? prevStats.totalClicks ?? 0);
-    const nextClicks = (Number.isFinite(currentClicks) ? currentClicks : 0) + 1;
-
-    const nextStats = {
-      ...prevStats,
-      clicks: nextClicks,
-      totalClicks: nextClicks,
-      lastClickAt: nowTs
-    };
-
-    await query(
-      `UPDATE ${Tables.CAMPAIGNS}
-       SET stats = $2::jsonb,
-           updated_at = $3
-       WHERE id = $1`,
-      [safeId, JSON.stringify(nextStats), nowTs],
-      client
-    );
-
-    if (Tables.CAMPAIGN_CLICKS) {
-      await query(
-        `INSERT INTO ${Tables.CAMPAIGN_CLICKS} (
-          id, campaign_id, target_url, user_agent, ip_address, referer, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz)`,
-        [clickId, safeId, targetUrl, userAgent, ipAddress, referer, nowIso],
-        client
-      ).catch(() => {});
-    }
-
-    return {
-      recorded: true,
-      clickId,
-      clicks: nextClicks
-    };
-  });
 }
 
 export function detectMediaKind(mimeType = "", fileName = "") {
@@ -362,13 +225,13 @@ export async function initializeCampaignBudgetReward(campaignId, budgetUsdInput 
     }
 
     const campData = mapCampaignRow(campRes.rows[0]);
-    const totalBudget = roundMoney(
+    const totalBudget = roundMicro(
       budgetUsdInput !== null && budgetUsdInput !== undefined
         ? budgetUsdInput
         : campData.budgetUsd ?? 0
     );
-    const spentBudget = roundMoney(campData.spentUsd ?? 0);
-    const remainingBudget = roundMoney(
+    const spentBudget = roundMicro(campData.spentUsd ?? 0);
+    const remainingBudget = roundMicro(
       campData.remainingBudgetUsd ?? Math.max(0, totalBudget - spentBudget)
     );
 
@@ -388,7 +251,7 @@ export async function initializeCampaignBudgetReward(campaignId, budgetUsdInput 
 
     const rewardRate = roundExact(rewardCalc.rewardRate, 4);
     const rewardPercentage = rewardCalc.rewardPercentage;
-    const rewardAmountUsd = rewardCalc.rewardAmountUsd;
+    const rewardAmountUsd = roundMicro(rewardCalc.rewardAmountUsd);
     const claimedAt =
       nextStatus === BUDGET_REWARD_STATUS.CLAIMED
         ? campData.budgetRewardClaimedAt || new Date().toISOString()
@@ -510,9 +373,9 @@ export async function getAdvertiserBudgetRewards(advertiserId) {
     for (const row of campRes.rows) {
       const c = mapCampaignRow(row);
       const campId = c.id;
-      const budgetUsd = roundMoney(c.budgetUsd ?? 0);
-      const spentUsd = roundMoney(c.spentUsd ?? 0);
-      const remainingBudgetUsd = roundMoney(
+      const budgetUsd = roundMicro(c.budgetUsd ?? 0);
+      const spentUsd = roundMicro(c.spentUsd ?? 0);
+      const remainingBudgetUsd = roundMicro(
         c.remainingBudgetUsd ?? Math.max(0, budgetUsd - spentUsd)
       );
 
@@ -522,8 +385,8 @@ export async function getAdvertiserBudgetRewards(advertiserId) {
 
       const rewardRate = roundExact(c.budgetRewardRate ?? rewardCalc.rewardRate, 4);
       const rewardPercentage = Number(c.budgetRewardPercentage ?? rewardCalc.rewardPercentage);
-      const rewardAmountUsd = roundMoney(
-        c.budgetRewardAmountUsd ?? roundMoney(budgetUsd * rewardRate)
+      const rewardAmountUsd = roundMicro(
+        c.budgetRewardAmountUsd ?? roundMicro(budgetUsd * rewardRate)
       );
 
       let status = c.budgetRewardStatus;
@@ -538,13 +401,13 @@ export async function getAdvertiserBudgetRewards(advertiserId) {
       }
 
       if (status === BUDGET_REWARD_STATUS.CLAIMED) {
-        claimedAmountUsd = roundMoney(claimedAmountUsd + rewardAmountUsd);
+        claimedAmountUsd = roundMicro(claimedAmountUsd + rewardAmountUsd);
         claimedCount += 1;
       } else if (status === BUDGET_REWARD_STATUS.CLAIMABLE) {
-        claimableAmountUsd = roundMoney(claimableAmountUsd + rewardAmountUsd);
+        claimableAmountUsd = roundMicro(claimableAmountUsd + rewardAmountUsd);
         claimableCount += 1;
       } else {
-        pendingAmountUsd = roundMoney(pendingAmountUsd + rewardAmountUsd);
+        pendingAmountUsd = roundMicro(pendingAmountUsd + rewardAmountUsd);
         pendingCount += 1;
       }
 
@@ -579,12 +442,12 @@ export async function getAdvertiserBudgetRewards(advertiserId) {
         advertiserId: r.user_id,
         campaignId: r.campaign_id,
         campaignTitle: r.campaign_title || "",
-        campaignBudgetUsd: roundMoney(r.campaign_budget_usd ?? 0),
-        spentBudgetUsd: roundMoney(r.spent_budget_usd ?? 0),
+        campaignBudgetUsd: roundMicro(r.campaign_budget_usd ?? 0),
+        spentBudgetUsd: roundMicro(r.spent_budget_usd ?? 0),
         tierId: r.tier_id || "tier_starter",
         rewardRate: roundExact(r.reward_rate ?? 0.05, 4),
         rewardPercentage: Number(r.reward_percentage ?? 5),
-        rewardAmountUsd: roundMoney(r.reward_amount_usd ?? 0),
+        rewardAmountUsd: roundMicro(r.reward_amount_usd ?? 0),
         status: r.status || BUDGET_REWARD_STATUS.CLAIMED,
         transactionId: r.transaction_id || null,
         notes: r.notes || "",
@@ -836,8 +699,8 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           existingData.trackedViews ??
           0
       );
-      prevSettled = roundMoney(Number(existingData.settledAmount || 0));
-      prevUnbilled = Number(existingData.unbilledCostUsd || 0);
+      prevSettled = roundMicro(Number(existingData.settledAmount || existingData.earnedUsd || 0));
+      prevUnbilled = roundInternal(Number(existingData.unbilledCostUsd || 0));
     }
 
     const lockExtra = {
@@ -891,13 +754,6 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   } = lockOutcome;
 
   const formattedText = formatAdvertiserPost(campaign, publisherId);
-  const previewUrl = buildCampaignPreviewUrl(campaign.id, options?.baseUrl || "", publisherId);
-  const hasAbsolutePreviewUrl = /^https?:\/\//i.test(previewUrl);
-  const textWithPreview =
-    hasAbsolutePreviewUrl && !formattedText.includes(previewUrl)
-      ? `${formattedText}\n\n${previewUrl}`
-      : formattedText;
-
   const replyMarkup = campaign.buttonText
     ? {
         inline_keyboard: [
@@ -962,15 +818,10 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     } else {
       sentMessage = await telegramApi("sendMessage", {
         chat_id: channel.chatId,
-        text: textWithPreview,
+        text: formattedText,
         parse_mode: "HTML",
+        disable_web_page_preview: false,
         protect_content: true,
-        link_preview_options: {
-          is_disabled: false,
-          prefer_large_media: true,
-          show_above_text: true,
-          ...(hasAbsolutePreviewUrl ? { url: previewUrl } : {})
-        },
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
@@ -1078,8 +929,8 @@ export async function dispatchCampaign(campaignInput) {
   }
 
   const statusLower = String(campaign.status || "").toLowerCase();
-  const budgetUsd = roundMoney(campaign.budgetUsd ?? 0);
-  const spentUsd = roundMoney(campaign.spentUsd ?? 0);
+  const budgetUsd = roundMicro(campaign.budgetUsd ?? 0);
+  const spentUsd = roundMicro(campaign.spentUsd ?? 0);
   const remainingBudget = Number(
     campaign.remainingBudgetUsd ?? Math.max(0, budgetUsd - spentUsd)
   );
@@ -1201,15 +1052,48 @@ function isTelegramMessageMissingError(errorMessage) {
   );
 }
 
+function extractViewsFromForwardedResponse(forwarded) {
+  if (!forwarded || typeof forwarded !== "object") return null;
+
+  if (typeof forwarded.views === "number" && Number.isFinite(forwarded.views) && forwarded.views >= 0) {
+    return Number(forwarded.views);
+  }
+
+  if (
+    forwarded.forward_origin &&
+    forwarded.forward_origin.type === "channel" &&
+    typeof forwarded.forward_origin.message_views === "number" &&
+    Number.isFinite(forwarded.forward_origin.message_views) &&
+    forwarded.forward_origin.message_views >= 0
+  ) {
+    return Number(forwarded.forward_origin.message_views);
+  }
+
+  if (
+    forwarded.reply_to_message &&
+    typeof forwarded.reply_to_message.views === "number" &&
+    Number.isFinite(forwarded.reply_to_message.views) &&
+    forwarded.reply_to_message.views >= 0
+  ) {
+    return Number(forwarded.reply_to_message.views);
+  }
+
+  return null;
+}
+
 export async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
 
   if (!checkChatId) {
     console.warn(
-      `[TG-Ads syncViewsAndSettle views skipped] (log=${logId}, from=${channelChatId}, msg=${messageId}): VIEWS_CHECK_CHAT_ID is not configured.`
+      `[TG-Ads fetchForwardedMessageViews] VIEWS_CHECK_CHAT_ID is NOT configured (configured=false, log=${logId}, from=${channelChatId}, msg=${messageId}).`
     );
-    return { views: null, deletedFromChannel: false };
+    return { views: null, deletedFromChannel: false, configured: false };
   }
+
+  console.log(
+    `[TG-Ads fetchForwardedMessageViews] VIEWS_CHECK_CHAT_ID is configured (${checkChatId}) | checking log=${logId}, from=${channelChatId}, msg=${messageId}`
+  );
 
   let forwarded = null;
   try {
@@ -1220,32 +1104,74 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
       disable_notification: true
     });
 
-    if (typeof forwarded?.views === "number" && Number.isFinite(forwarded.views)) {
-      return { views: Math.max(0, Number(forwarded.views)), deletedFromChannel: false };
+    const extractedViews = extractViewsFromForwardedResponse(forwarded);
+    console.log(
+      `[TG-Ads fetchForwardedMessageViews] forwardMessage response for log=${logId} (tempMsgId=${forwarded?.message_id ?? "none"}): views=${extractedViews ?? "null"} | keys=${forwarded ? Object.keys(forwarded).join(",") : "none"}`
+    );
+
+    if (extractedViews !== null) {
+      return {
+        views: Math.max(0, extractedViews),
+        deletedFromChannel: false,
+        configured: true,
+        tempMessageId: forwarded?.message_id ?? null
+      };
     }
-    return { views: null, deletedFromChannel: false };
+
+    console.warn(
+      `[TG-Ads fetchForwardedMessageViews] forwardMessage returned no numeric views field for log=${logId}, from=${channelChatId}, msg=${messageId}.`
+    );
+    return {
+      views: null,
+      deletedFromChannel: false,
+      configured: true,
+      tempMessageId: forwarded?.message_id ?? null
+    };
   } catch (err) {
     const errMsg = err?.message || String(err);
     console.warn(
-      `[TG-Ads syncViewsAndSettle forwardMessage error] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}):`,
-      errMsg
+      `[TG-Ads fetchForwardedMessageViews] forwardMessage error (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}): ${errMsg}`
     );
     if (isTelegramMessageMissingError(errMsg)) {
-      return { views: null, deletedFromChannel: true };
+      return { views: null, deletedFromChannel: true, configured: true };
     }
-    return { views: null, deletedFromChannel: false };
+    return { views: null, deletedFromChannel: false, configured: true };
   } finally {
     if (forwarded?.message_id) {
-      await telegramApi("deleteMessage", {
-        chat_id: checkChatId,
-        message_id: forwarded.message_id
-      }).catch(() => {});
+      try {
+        await telegramApi("deleteMessage", {
+          chat_id: checkChatId,
+          message_id: forwarded.message_id
+        });
+        console.log(
+          `[TG-Ads fetchForwardedMessageViews] cleaned up temporary message ${forwarded.message_id} in checkChat=${checkChatId} for log=${logId}`
+        );
+      } catch (cleanupErr) {
+        console.warn(
+          `[TG-Ads fetchForwardedMessageViews] failed to delete temporary message ${forwarded.message_id} in checkChat=${checkChatId} for log=${logId}:`,
+          cleanupErr?.message || cleanupErr
+        );
+      }
     }
   }
 }
 
 export async function syncViewsAndSettle() {
-  if (!BOT_TOKEN || !sanitizeEnvId(VIEWS_CHECK_CHAT_ID)) return { syncedLogs: 0 };
+  const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
+  if (!BOT_TOKEN) {
+    console.warn("[TG-Ads syncViewsAndSettle] Skipped: BOT_TOKEN is not configured.");
+    return { syncedLogs: 0 };
+  }
+  if (!checkChatId) {
+    console.warn(
+      "[TG-Ads syncViewsAndSettle] Skipped: VIEWS_CHECK_CHAT_ID is not configured or empty."
+    );
+    return { syncedLogs: 0 };
+  }
+
+  console.log(
+    `[TG-Ads syncViewsAndSettle] Starting view sync with VIEWS_CHECK_CHAT_ID=${checkChatId} (precisionDecimals=${MICRO_CURRENCY_DECIMALS})`
+  );
 
   const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || 15;
   const batchLimit = Math.min(MAX_VIEWS_SYNC_BATCH_LIMIT, Math.max(1, configuredBatch));
@@ -1260,6 +1186,7 @@ export async function syncViewsAndSettle() {
   );
 
   if (logsRes.rows.length === 0) {
+    console.log("[TG-Ads syncViewsAndSettle] No published post logs found.");
     return { syncedLogs: 0 };
   }
 
@@ -1378,13 +1305,32 @@ export async function syncViewsAndSettle() {
       continue;
     }
 
-    if (typeof forwardedViews === "number") {
+    if (typeof forwardedViews === "number" && Number.isFinite(forwardedViews)) {
       const cumulativeViews = previousRunViews + forwardedViews;
       currentViews = Math.max(previousRecordedViews, cumulativeViews, currentViews);
     }
 
     const newViews = Math.max(0, currentViews - previousRecordedViews);
-    if (newViews <= 0) continue;
+    if (newViews <= 0) {
+      const nowTs = Date.now();
+      const baseExtra = parseJsonSafe(rawRow.extra, {});
+      await query(
+        `UPDATE ${Tables.POST_LOGS}
+         SET extra = $2::jsonb,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [
+          log.id,
+          JSON.stringify({
+            ...baseExtra,
+            lastCheckedAt: nowTs,
+            lastViewSyncAt: nowTs,
+            updatedAt: nowTs
+          })
+        ]
+      ).catch(() => {});
+      continue;
+    }
 
     const now = new Date();
     const nowIso = now.toISOString();
@@ -1419,7 +1365,7 @@ export async function syncViewsAndSettle() {
 
       const campData = mapCampaignRow(campTxRes.rows[0]);
       const freshCampStatus = String(campData.status || "").toLowerCase();
-      const latestRemaining = Number(campData.remainingBudgetUsd ?? 0);
+      const latestRemaining = roundInternal(Number(campData.remainingBudgetUsd ?? 0));
 
       if (freshCampStatus !== "active" || latestRemaining <= 0) {
         if (latestRemaining <= 0) budgetExhausted = true;
@@ -1427,8 +1373,8 @@ export async function syncViewsAndSettle() {
       }
 
       const chData = mapChannelRow(chTxRes.rows[0]);
-      const totalCampaignBudget = roundMoney(campData.budgetUsd ?? 0);
-      const prevSpent = roundMoney(campData.spentUsd ?? 0);
+      const totalCampaignBudget = roundMicro(campData.budgetUsd ?? 0);
+      const prevSpent = roundInternal(campData.spentUsd ?? 0);
 
       const rewardCalc = calculateBudgetReward(
         totalCampaignBudget,
@@ -1439,8 +1385,8 @@ export async function syncViewsAndSettle() {
       const rewardPercentage = Number(
         campData.budgetRewardPercentage ?? rewardCalc.rewardPercentage
       );
-      const rewardAmountUsd = roundMoney(
-        campData.budgetRewardAmountUsd ?? roundMoney(totalCampaignBudget * rewardRate)
+      const rewardAmountUsd = roundMicro(
+        campData.budgetRewardAmountUsd ?? roundMicro(totalCampaignBudget * rewardRate)
       );
       const currentRewardStatus = Object.values(BUDGET_REWARD_STATUS).includes(
         campData.budgetRewardStatus
@@ -1452,14 +1398,16 @@ export async function syncViewsAndSettle() {
 
       const advertiserId = String(campData.advertiserId || "").trim();
       const cpm = Number(chData.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
-      const prevUnbilled = Number(freshLogData.unbilledCostUsd || 0);
-      const rawCharge = (deltaViews / 1000) * cpm + prevUnbilled;
-      const desiredChargeableCost = roundMoney(rawCharge);
-      const chargeableCost = roundMoney(Math.min(latestRemaining, desiredChargeableCost));
-      const nextUnbilledCostUsd =
-        chargeableCost > 0
-          ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
-          : Math.max(0, Number(rawCharge.toFixed(8)));
+      const prevUnbilled = roundInternal(Number(freshLogData.unbilledCostUsd || 0));
+
+      // احتساب المشاهدات الصغيرة (مثل مشاهدة واحدة 1 view) بدقة تصل إلى 6 خانات عشرية دون تصفير مبكر
+      const rawCharge = roundInternal((deltaViews / 1000) * cpm + prevUnbilled);
+      const desiredChargeableCost = roundMicro(rawCharge);
+      const chargeableCost =
+        rawCharge > 0
+          ? roundMicro(Math.min(latestRemaining, Math.max(desiredChargeableCost, roundMicro(rawCharge))))
+          : 0;
+      const nextUnbilledCostUsd = roundInternal(Math.max(0, rawCharge - chargeableCost));
 
       const txPublisherId = String(chData.ownerId || "").trim();
       let publisherData = null;
@@ -1489,19 +1437,19 @@ export async function syncViewsAndSettle() {
           if (refRes.rows.length > 0) {
             referrerId = String(refCandidate);
             referrerData = mapUserRow(refRes.rows[0]);
-            referralCommission = roundMoney(chargeableCost * config.referralCommissionRate);
+            referralCommission = roundMicro(chargeableCost * Number(config.referralCommissionRate || 0));
           }
         }
       }
 
       const netPublisherEarnings =
-        chargeableCost > 0 ? roundMoney(chargeableCost - referralCommission) : 0;
+        chargeableCost > 0 ? roundMicro(Math.max(0, chargeableCost - referralCommission)) : 0;
       const newRemainingBudget =
         chargeableCost > 0
-          ? roundMoney(Math.max(0, latestRemaining - chargeableCost))
+          ? roundMicro(Math.max(0, latestRemaining - chargeableCost))
           : latestRemaining;
       const nextSpent =
-        chargeableCost > 0 ? roundMoney(prevSpent + chargeableCost) : prevSpent;
+        chargeableCost > 0 ? roundMicro(prevSpent + chargeableCost) : roundMicro(prevSpent);
 
       const isNowExhausted =
         newRemainingBudget <= 0 ||
@@ -1521,8 +1469,9 @@ export async function syncViewsAndSettle() {
         ? BUDGET_REWARD_STATUS.CLAIMABLE
         : currentRewardStatus;
 
-      const nextSettledAmount = roundMoney(
-        Number(freshLogData.settledAmount || 0) + chargeableCost
+      const nextSettledAmount = roundMicro(
+        roundInternal(Number(freshLogData.settledAmount ?? freshLogData.earnedUsd ?? 0)) +
+          chargeableCost
       );
       const prevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
 
@@ -1590,29 +1539,33 @@ export async function syncViewsAndSettle() {
       );
 
       if (shouldUnlockReward && advertiserId) {
-        const advRes = await query(
-          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-          [advertiserId],
-          client
-        );
-        if (advRes.rows.length > 0) {
-          const advData = mapUserRow(advRes.rows[0]);
-          const nextClaimableRewards = roundMoney(
-            Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
-          );
-          await query(
-            `UPDATE ${Tables.USERS}
-             SET claimable_budget_rewards_usd = $2,
-                 updated_at = $3::timestamptz
-             WHERE telegram_user_id = $1`,
-            [advertiserId, nextClaimableRewards, nowIso],
+        if (advertiserId === txPublisherId && publisherData) {
+          publisherData = {
+            ...publisherData,
+            claimableBudgetRewardsUsd: roundMicro(
+              Number(publisherData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
+            )
+          };
+        } else {
+          const advRes = await query(
+            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            [advertiserId],
             client
           );
-          if (advertiserId === txPublisherId && publisherData) {
-            publisherData = {
-              ...publisherData,
-              claimableBudgetRewardsUsd: nextClaimableRewards
-            };
+          if (advRes.rows.length > 0) {
+            const advData = mapUserRow(advRes.rows[0]);
+            await query(
+              `UPDATE ${Tables.USERS}
+               SET claimable_budget_rewards_usd = $2,
+                   updated_at = $3::timestamptz
+               WHERE telegram_user_id = $1`,
+              [
+                advertiserId,
+                roundMicro(Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd),
+                nowIso
+              ],
+              client
+            );
           }
         }
       }
@@ -1626,27 +1579,29 @@ export async function syncViewsAndSettle() {
         [
           channelId,
           Number(chData.totalViewsDelivered || 0) + deltaViews,
-          roundMoney(Number(chData.totalEarned || 0) + netPublisherEarnings),
+          roundMicro(Number(chData.totalEarned || 0) + netPublisherEarnings),
           Date.now()
         ],
         client
       );
 
       if (publisherData) {
-        const nextPending = roundMoney(
-          (publisherData.pendingEarningsUsd || 0) + netPublisherEarnings
+        const nextPending = roundMicro(
+          Number(publisherData.pendingEarningsUsd || 0) + netPublisherEarnings
         );
-        const nextTotalEarned = roundMoney(
-          (publisherData.totalEarnedUsd || 0) + netPublisherEarnings
+        const nextTotalEarned = roundMicro(
+          Number(publisherData.totalEarnedUsd || 0) + netPublisherEarnings
         );
+        const nextClaimableRewards = roundMicro(publisherData.claimableBudgetRewardsUsd || 0);
 
         await query(
           `UPDATE ${Tables.USERS}
            SET pending_earnings_usd = $2,
                total_earned_usd = $3,
-               updated_at = $4::timestamptz
+               claimable_budget_rewards_usd = $4,
+               updated_at = $5::timestamptz
            WHERE telegram_user_id = $1`,
-          [txPublisherId, nextPending, nextTotalEarned, nowIso],
+          [txPublisherId, nextPending, nextTotalEarned, nextClaimableRewards, nowIso],
           client
         );
 
@@ -1732,14 +1687,14 @@ export async function syncViewsAndSettle() {
       }
 
       if (chargeableCost > 0 && referrerData && referrerId && referralCommission > 0) {
-        const nextRefPending = roundMoney(
-          (referrerData.pendingEarningsUsd || 0) + referralCommission
+        const nextRefPending = roundMicro(
+          Number(referrerData.pendingEarningsUsd || 0) + referralCommission
         );
-        const nextRefTotal = roundMoney(
-          (referrerData.referralEarningsUsd || 0) + referralCommission
+        const nextRefTotal = roundMicro(
+          Number(referrerData.referralEarningsUsd || 0) + referralCommission
         );
-        const nextRefEarned = roundMoney(
-          (referrerData.totalEarnedUsd || 0) + referralCommission
+        const nextRefEarned = roundMicro(
+          Number(referrerData.totalEarnedUsd || 0) + referralCommission
         );
 
         await query(
@@ -1887,5 +1842,6 @@ export async function syncViewsAndSettle() {
     }
   }
 
+  console.log(`[TG-Ads syncViewsAndSettle] Completed. syncedLogs=${syncedLogs}`);
   return { syncedLogs };
 }
