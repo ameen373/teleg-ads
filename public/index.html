@@ -92,6 +92,55 @@
           </div>
         </div>
 
+        <!-- لوحة إحصائيات الناشر بأسلوب Telegram Ads -->
+        <div id="publisher-analytics-board" class="collapsible-panel glass-panel mb-12">
+          <!-- شريط حالة التحديث المباشر كل دقيقة -->
+          <div class="item-top mb-12">
+            <div class="row-gap">
+              <strong data-i18n="publisherAnalyticsTitle">Publisher Stats</strong>
+              <span id="publisher-live-badge" class="status-pill status-approved" data-i18n="liveStatusBadge">LIVE • Real-time</span>
+            </div>
+            <div class="row-gap">
+              <span id="publisher-sync-interval-badge" class="pill" data-i18n="autoSyncInterval1mBadge">Auto-sync 1m</span>
+              <span id="publisher-last-sync-time" class="hint-text">--:--</span>
+              <button id="btn-sync-publisher-stats" class="secondary-btn btn-sm" type="button" data-i18n="syncNowBtn">Sync Now</button>
+            </div>
+          </div>
+
+          <!-- شبكة بطاقات مؤشرات الأداء (KPI) -->
+          <div id="publisher-kpi-grid" class="stats-grid mb-12">
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="totalImpressionsViewsLabel">Total Views</span>
+              <strong class="stat-value" id="pub-stat-total-views">0</strong>
+              <small class="hint-text" id="pub-stat-single-view" data-i18n="singleViewHighlightLabel">Single View Value (1 view)</small>
+            </div>
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="totalPublisherEarningsLabel">Total Channel Earnings</span>
+              <strong class="stat-value highlight-success" id="pub-stat-total-earned">$0.000000</strong>
+              <small class="hint-text" data-i18n="exactPrecisionLabel">Exact Value (Up to 6 decimals)</small>
+            </div>
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="avgEcpmLabel">Avg. eCPM</span>
+              <strong class="stat-value" id="pub-stat-avg-ecpm">$0.00 / 1K</strong>
+              <small class="hint-text" id="pub-stat-active-channels">0</small>
+            </div>
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="returnRateLabel">Return Rate</span>
+              <strong class="stat-value" id="pub-stat-return-rate">0%</strong>
+              <small class="hint-text" data-i18n="autoSyncEveryMinuteLabel">Auto-sync every 1 minute (1m)</small>
+            </div>
+          </div>
+
+          <!-- ملخص أداء / مخطط بصري مبسط -->
+          <div id="publisher-performance-summary" class="item-card">
+            <div class="item-top mb-12">
+              <strong data-i18n="performanceSummaryTitle">Performance Summary</strong>
+              <span id="publisher-performance-ratio-text" class="hint-text">0%</span>
+            </div>
+            <div id="publisher-visual-chart" class="cards-stack"></div>
+          </div>
+        </div>
+
         <!-- معالج إضافة القناة من 3 خطوات -->
         <div id="add-channel-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
@@ -206,6 +255,55 @@
             <button id="btn-open-publish-logs" class="secondary-btn" type="button" data-i18n="publishLogsBtn">
               📜 Publish Logs
             </button>
+          </div>
+        </div>
+
+        <!-- لوحة إحصائيات المعلن بأسلوب Telegram Ads -->
+        <div id="advertiser-analytics-board" class="collapsible-panel glass-panel mb-12">
+          <!-- شريط حالة التحديث المباشر كل دقيقة -->
+          <div class="item-top mb-12">
+            <div class="row-gap">
+              <strong data-i18n="advertiserAnalyticsTitle">Advertiser Stats</strong>
+              <span id="advertiser-live-badge" class="status-pill status-approved" data-i18n="liveStatusBadge">LIVE • Real-time</span>
+            </div>
+            <div class="row-gap">
+              <span id="advertiser-sync-interval-badge" class="pill" data-i18n="autoSyncInterval1mBadge">Auto-sync 1m</span>
+              <span id="advertiser-last-sync-time" class="hint-text">--:--</span>
+              <button id="btn-sync-advertiser-stats" class="secondary-btn btn-sm" type="button" data-i18n="syncNowBtn">Sync Now</button>
+            </div>
+          </div>
+
+          <!-- شبكة بطاقات مؤشرات الأداء (KPI) -->
+          <div id="advertiser-kpi-grid" class="stats-grid mb-12">
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="totalImpressionsViewsLabel">Total Views</span>
+              <strong class="stat-value" id="adv-stat-total-views">0</strong>
+              <small class="hint-text" id="adv-stat-single-view" data-i18n="singleViewHighlightLabel">Single View Value (1 view)</small>
+            </div>
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="totalSpentBudgetLabel">Total Spent</span>
+              <strong class="stat-value highlight-warning" id="adv-stat-total-spent">$0.000000</strong>
+              <small class="hint-text" id="adv-stat-remaining-budget">$0.000000</small>
+            </div>
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="avgEcpmLabel">Avg. eCPM</span>
+              <strong class="stat-value" id="adv-stat-avg-ecpm">$0.00 / 1K</strong>
+              <small class="hint-text" id="adv-stat-active-campaigns">0</small>
+            </div>
+            <div class="stat-card glass-panel">
+              <span class="stat-label" data-i18n="completionRateLabel">Completion Rate</span>
+              <strong class="stat-value highlight-success" id="adv-stat-completion-rate">0%</strong>
+              <small class="hint-text" data-i18n="autoSyncEveryMinuteLabel">Auto-sync every 1 minute (1m)</small>
+            </div>
+          </div>
+
+          <!-- ملخص أداء / مخطط بصري مبسط -->
+          <div id="advertiser-performance-summary" class="item-card">
+            <div class="item-top mb-12">
+              <strong data-i18n="performanceDetailsTitle">Performance Details</strong>
+              <span id="advertiser-performance-ratio-text" class="hint-text">0%</span>
+            </div>
+            <div id="advertiser-visual-chart" class="cards-stack"></div>
           </div>
         </div>
 
