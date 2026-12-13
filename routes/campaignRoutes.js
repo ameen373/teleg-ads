@@ -33,7 +33,9 @@ import {
   syncCampaignPublishedStats,
   removeCampaignPostsFromChannels,
   dispatchCampaign,
-  syncViewsAndSettle
+  syncViewsAndSettle,
+  getCampaignPreviewData,
+  recordCampaignClick
 } from "../services/campaignService.js";
 import {
   isForceSyncRequested,
@@ -46,6 +48,128 @@ const POST_LOGS_PER_CAMPAIGN_LIMIT = 50;
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+function escapeHtml(rawValue = "") {
+  return String(rawValue ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function isTelegramPreviewCrawler(req) {
+  const queryFlag = String(req.query?.preview ?? req.query?.og ?? "")
+    .trim()
+    .toLowerCase();
+  if (queryFlag === "1" || queryFlag === "true" || queryFlag === "yes") {
+    return true;
+  }
+  const ua = String(req.get("user-agent") || "").toLowerCase();
+  return (
+    ua.includes("telegrambot") ||
+    ua.includes("telegram") ||
+    ua.includes("facebookexternalhit") ||
+    ua.includes("twitterbot") ||
+    ua.includes("whatsapp") ||
+    ua.includes("slackbot") ||
+    ua.includes("discordbot")
+  );
+}
+
+function resolveRequestBaseUrl(req) {
+  const forwardedProto = String(req.get("x-forwarded-proto") || "")
+    .split(",")[0]
+    .trim();
+  const forwardedHost = String(req.get("x-forwarded-host") || req.get("host") || "")
+    .split(",")[0]
+    .trim();
+  const protocol = forwardedProto || req.protocol || "https";
+  if (!forwardedHost) return "";
+  return `${protocol}://${forwardedHost}`;
+}
+
+function renderOpenGraphHtml(preview) {
+  const safeSiteName = escapeHtml(preview.siteName || "TG-Ads");
+  const safeTitle = escapeHtml(preview.title || "إعلان ممول");
+  const safeDescription = escapeHtml(preview.description || safeTitle);
+  const safeImage = escapeHtml(preview.imageUrl || "");
+  const safeUrl = escapeHtml(preview.previewUrl || "");
+  const safeTargetUrl = escapeHtml(preview.targetUrl || "/");
+
+  return `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle}</title>
+  <meta name="description" content="${safeDescription}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="${safeSiteName}" />
+  <meta property="og:title" content="${safeTitle}" />
+  <meta property="og:description" content="${safeDescription}" />
+  <meta property="og:url" content="${safeUrl}" />
+  ${safeImage ? `<meta property="og:image" content="${safeImage}" />` : ""}
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${safeTitle}" />
+  <meta name="twitter:description" content="${safeDescription}" />
+  ${safeImage ? `<meta name="twitter:image" content="${safeImage}" />` : ""}
+</head>
+<body>
+  <main style="font-family:sans-serif;max-width:640px;margin:2rem auto;padding:1.5rem;line-height:1.7;">
+    <p style="color:#666;margin:0 0 0.5rem;">${safeSiteName}</p>
+    <h1 style="margin:0 0 0.75rem;">${safeTitle}</h1>
+    <p style="margin:0 0 1.25rem;">${safeDescription}</p>
+    ${safeImage ? `<img src="${safeImage}" alt="${safeTitle}" style="max-width:100%;height:auto;border-radius:8px;margin-bottom:1.25rem;" />` : ""}
+    <div><a href="${safeTargetUrl}">متابعة إلى الرابط</a></div>
+  </main>
+</body>
+</html>`;
+}
+
+async function handlePublicCampaignPreviewOrRedirect(req, res) {
+  const campaignId = String(req.params.id || req.params.campaignId || "").trim();
+  if (!campaignId) {
+    return res.status(400).send("معرف الإعلان أو الحملة مطلوب");
+  }
+
+  const baseUrl = resolveRequestBaseUrl(req);
+  const preview = await getCampaignPreviewData(campaignId, baseUrl);
+  if (!preview) {
+    return res.status(404).send("الإعلان أو الحملة غير موجودة");
+  }
+
+  if (isTelegramPreviewCrawler(req)) {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    return res.status(200).send(renderOpenGraphHtml(preview));
+  }
+
+  const forwardedIp = String(req.get("x-forwarded-for") || "")
+    .split(",")[0]
+    .trim();
+  const ipAddress = forwardedIp || req.socket?.remoteAddress || "";
+  const userAgent = req.get("user-agent") || "";
+  const referer = req.get("referer") || "";
+
+  await recordCampaignClick(campaignId, {
+    targetUrl: preview.targetUrl,
+    userAgent,
+    ipAddress,
+    referer
+  }).catch((err) => {
+    console.error(
+      `[GET /campaigns/:id/preview recordCampaignClick Error] (${campaignId}):`,
+      err?.message || err
+    );
+  });
+
+  const redirectTarget = preview.targetUrl || "/";
+  return res.redirect(302, redirectTarget);
+}
+
+router.get("/campaigns/:id/preview", asyncHandler(handlePublicCampaignPreviewOrRedirect));
+router.get("/ads/:id/preview", asyncHandler(handlePublicCampaignPreviewOrRedirect));
 
 async function insertTransactionInClient(txRec, nowIso, client) {
   await query(
