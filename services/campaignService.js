@@ -53,8 +53,21 @@ function parseJsonSafe(rawValue, fallback = {}) {
 function normalizeBaseUrl(baseUrl = "") {
   const candidate =
     String(baseUrl || "").trim() ||
-    String(config?.appUrl || config?.publicUrl || config?.baseUrl || "").trim() ||
-    String(process.env.APP_URL || process.env.PUBLIC_URL || process.env.BASE_URL || "").trim();
+    String(
+      config?.appBaseUrl ||
+        config?.appUrl ||
+        config?.publicUrl ||
+        config?.baseUrl ||
+        ""
+    ).trim() ||
+    String(
+      process.env.APP_BASE_URL ||
+        process.env.PUBLIC_BASE_URL ||
+        process.env.APP_URL ||
+        process.env.PUBLIC_URL ||
+        process.env.BASE_URL ||
+        ""
+    ).trim();
 
   if (!candidate) return "";
   try {
@@ -74,12 +87,16 @@ function toAbsoluteMediaUrl(mediaUrl = "", baseUrl = "") {
   return `${normalizedBase}${raw.startsWith("/") ? "" : "/"}${raw}`;
 }
 
-export function buildCampaignPreviewUrl(campaignId, baseUrl = "") {
+export function buildCampaignPreviewUrl(campaignId, baseUrl = "", publisherId = "") {
   const safeId = encodeURIComponent(String(campaignId || "").trim());
   const relativePath = `/api/campaigns/${safeId}/preview`;
   const normalizedBase = normalizeBaseUrl(baseUrl);
-  if (!normalizedBase) return relativePath;
-  return `${normalizedBase}${relativePath}`;
+  const fullUrl = normalizedBase ? `${normalizedBase}${relativePath}` : relativePath;
+
+  const cleanPublisherId = String(publisherId || "").trim();
+  if (!cleanPublisherId) return fullUrl;
+  const sep = fullUrl.includes("?") ? "&" : "?";
+  return `${fullUrl}${sep}ref=${encodeURIComponent(cleanPublisherId)}`;
 }
 
 export async function getCampaignPreviewData(campaignId, baseUrl = "") {
@@ -111,7 +128,9 @@ export async function getCampaignPreviewData(campaignId, baseUrl = "") {
   return {
     id: campaign.id,
     status: String(campaign.status || "active"),
-    siteName: String(config?.appName || process.env.APP_NAME || "TG-Ads").trim(),
+    siteName: String(
+      config?.appName || config?.miniAppShortName || process.env.APP_NAME || "TG-Ads"
+    ).trim(),
     title,
     description,
     imageUrl,
@@ -872,6 +891,13 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   } = lockOutcome;
 
   const formattedText = formatAdvertiserPost(campaign, publisherId);
+  const previewUrl = buildCampaignPreviewUrl(campaign.id, options?.baseUrl || "", publisherId);
+  const hasAbsolutePreviewUrl = /^https?:\/\//i.test(previewUrl);
+  const textWithPreview =
+    hasAbsolutePreviewUrl && !formattedText.includes(previewUrl)
+      ? `${formattedText}\n\n${previewUrl}`
+      : formattedText;
+
   const replyMarkup = campaign.buttonText
     ? {
         inline_keyboard: [
@@ -936,10 +962,15 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     } else {
       sentMessage = await telegramApi("sendMessage", {
         chat_id: channel.chatId,
-        text: formattedText,
+        text: textWithPreview,
         parse_mode: "HTML",
-        disable_web_page_preview: false,
         protect_content: true,
+        link_preview_options: {
+          is_disabled: false,
+          prefer_large_media: true,
+          show_above_text: true,
+          ...(hasAbsolutePreviewUrl ? { url: previewUrl } : {})
+        },
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
