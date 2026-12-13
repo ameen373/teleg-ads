@@ -47,6 +47,9 @@ import {
   loadAndRenderAdminPending
 } from "/js/modules/admin.js";
 
+const LIVE_STATS_SYNC_INTERVAL_MS = 60 * 1000;
+const LIVE_STATS_EVENT_NAME = "tgads:live-stats-updated";
+
 function tr(key, params = {}, fallback = "") {
   if (typeof t === "function") {
     return t(key, params, fallback);
@@ -474,6 +477,22 @@ function isSectionCurrentlyActive(sectionId) {
   return false;
 }
 
+function emitLiveStatsUpdatedEvent(detail = {}) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(LIVE_STATS_EVENT_NAME, {
+        detail: {
+          syncedAt: Date.now(),
+          ...detail
+        }
+      })
+    );
+  } catch {
+    // تجاهل أخطاء إطلاق الحدث المخصص
+  }
+}
+
 export async function bootstrapApp() {
   const tg = window.Telegram?.WebApp;
   if (tg) {
@@ -655,60 +674,159 @@ export async function bootstrapApp() {
   modCtx.channelsCtrl = channelsCtrl;
   modCtx.campaignsCtrl = campaignsCtrl;
 
-  const refreshChannelsSection = async () => {
-    if (typeof channelsCtrl?.loadChannels === "function") {
+  const refreshChannelsSection = async ({ forceReload = true } = {}) => {
+    if (forceReload && typeof channelsCtrl?.loadChannels === "function") {
       await channelsCtrl.loadChannels();
     }
     if (typeof channelsCtrl?.syncLiveChannelStats === "function") {
       await channelsCtrl.syncLiveChannelStats(currentUserId);
+    } else if (typeof channelsCtrl?.renderPublisherAnalyticsBoard === "function") {
+      channelsCtrl.renderPublisherAnalyticsBoard();
     }
   };
 
-  if (typeof window !== "undefined" && !window.__TGADS_APP_LIVE_STATS_BOUND__) {
-    window.__TGADS_APP_LIVE_STATS_BOUND__ = true;
-    window.addEventListener("tg-ads:live-stats-updated", () => {
-      if (isSectionCurrentlyActive("section-campaigns")) {
-        campaignsCtrl?.loadCampaigns?.();
+  const refreshCampaignsSection = async ({ forceReload = true } = {}) => {
+    if (forceReload && typeof campaignsCtrl?.loadCampaigns === "function") {
+      await campaignsCtrl.loadCampaigns();
+    }
+    if (typeof campaignsCtrl?.syncLiveCampaignStats === "function") {
+      await campaignsCtrl.syncLiveCampaignStats();
+    } else if (typeof campaignsCtrl?.renderAdvertiserAnalyticsBoard === "function") {
+      campaignsCtrl.renderAdvertiserAnalyticsBoard();
+    }
+  };
+
+  const syncSectionForNavigation = async (sectionId) => {
+    if (!sectionId) return;
+    if (sectionId === "section-channels") {
+      await refreshChannelsSection({ forceReload: true });
+      return;
+    }
+    if (sectionId === "section-campaigns") {
+      await refreshCampaignsSection({ forceReload: true });
+      return;
+    }
+    if (
+      sectionId === "section-wallet" ||
+      sectionId === "section-referral" ||
+      sectionId === "section-referrals"
+    ) {
+      if (sectionId === "section-wallet" && typeof refreshWallet === "function") {
+        await refreshWallet(currentUserId, incomingRef);
       }
+      await renderReferralSection(currentUserId, botUsername);
+    }
+  };
+
+  const handleLanguageUpdated = async (nextLangCode = "") => {
+    if (nextLangCode && typeof setLanguage === "function") {
+      setLanguage(nextLangCode);
+    }
+    if (typeof applyTranslations === "function") {
+      applyTranslations();
+    }
+    populateSelectOptions();
+
+    const activeChannels = isSectionCurrentlyActive("section-channels");
+    const activeCampaigns = isSectionCurrentlyActive("section-campaigns");
+    const activeWallet = isSectionCurrentlyActive("section-wallet");
+    const activeReferral =
+      isSectionCurrentlyActive("section-referral") ||
+      isSectionCurrentlyActive("section-referrals");
+
+    if (activeChannels) {
+      await refreshChannelsSection({ forceReload: true });
+    } else {
+      channelsCtrl?.renderPublisherAnalyticsBoard?.();
+    }
+
+    if (activeCampaigns) {
+      await refreshCampaignsSection({ forceReload: true });
+    } else {
+      campaignsCtrl?.renderAdvertiserAnalyticsBoard?.();
+    }
+
+    if (activeWallet && typeof refreshWallet === "function") {
+      await refreshWallet(currentUserId, incomingRef);
+    }
+    if (activeReferral) {
+      await renderReferralSection(currentUserId, botUsername);
+    }
+
+    requestAnimationFrame(() => {
+      if (typeof updateActiveNavPill === "function") {
+        updateActiveNavPill();
+      }
+    });
+  };
+
+  if (typeof window !== "undefined") {
+    if (window.__TGADS_APP_LIVE_STATS_HANDLER__) {
+      window.removeEventListener(LIVE_STATS_EVENT_NAME, window.__TGADS_APP_LIVE_STATS_HANDLER__);
+    }
+    window.__TGADS_APP_LIVE_STATS_HANDLER__ = () => {
+      if (isSectionCurrentlyActive("section-campaigns")) {
+        refreshCampaignsSection({ forceReload: false }).catch(() => {});
+      } else if (typeof campaignsCtrl?.renderAdvertiserAnalyticsBoard === "function") {
+        campaignsCtrl.renderAdvertiserAnalyticsBoard();
+      }
+
       if (isSectionCurrentlyActive("section-channels")) {
-        refreshChannelsSection().catch(() => {});
+        refreshChannelsSection({ forceReload: false }).catch(() => {});
       } else if (typeof channelsCtrl?.syncLiveChannelStats === "function") {
         channelsCtrl.syncLiveChannelStats(currentUserId).catch(() => {});
       }
+
       if (isSectionCurrentlyActive("section-wallet") && typeof refreshWallet === "function") {
         refreshWallet(currentUserId, incomingRef).catch(() => {});
       }
-    });
+    };
+    window.addEventListener(LIVE_STATS_EVENT_NAME, window.__TGADS_APP_LIVE_STATS_HANDLER__);
   }
 
-  if (typeof window !== "undefined" && !window.__TGADS_APP_LANG_CHANGE_BOUND__) {
-    window.__TGADS_APP_LANG_CHANGE_BOUND__ = true;
-    window.addEventListener("languagechange", () => {
-      if (typeof applyTranslations === "function") {
-        applyTranslations();
+  if (typeof window !== "undefined") {
+    if (window.__TGADS_APP_LANG_CHANGE_HANDLER__) {
+      window.removeEventListener("languagechange", window.__TGADS_APP_LANG_CHANGE_HANDLER__);
+    }
+    window.__TGADS_APP_LANG_CHANGE_HANDLER__ = () => {
+      handleLanguageUpdated().catch(() => {});
+    };
+    window.addEventListener("languagechange", window.__TGADS_APP_LANG_CHANGE_HANDLER__);
+  }
+
+  if (typeof window !== "undefined") {
+    if (window.__TGADS_APP_MINUTE_SYNC_TIMER_ID__) {
+      clearInterval(window.__TGADS_APP_MINUTE_SYNC_TIMER_ID__);
+      window.__TGADS_APP_MINUTE_SYNC_TIMER_ID__ = null;
+    }
+    window.__TGADS_APP_MINUTE_SYNC_TIMER_ID__ = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
       }
-      populateSelectOptions();
-      if (isSectionCurrentlyActive("section-channels")) {
-        refreshChannelsSection().catch(() => {});
+
+      const promises = [];
+      if (typeof channelsCtrl?.syncLiveChannelStats === "function") {
+        promises.push(channelsCtrl.syncLiveChannelStats(currentUserId).catch(() => {}));
+      } else if (isSectionCurrentlyActive("section-channels")) {
+        promises.push(refreshChannelsSection({ forceReload: false }).catch(() => {}));
       }
-      if (isSectionCurrentlyActive("section-campaigns")) {
-        campaignsCtrl?.loadCampaigns?.();
+
+      if (typeof campaignsCtrl?.syncLiveCampaignStats === "function") {
+        promises.push(campaignsCtrl.syncLiveCampaignStats().catch(() => {}));
+      } else if (isSectionCurrentlyActive("section-campaigns")) {
+        promises.push(refreshCampaignsSection({ forceReload: false }).catch(() => {}));
       }
+
       if (isSectionCurrentlyActive("section-wallet") && typeof refreshWallet === "function") {
-        refreshWallet(currentUserId, incomingRef).catch(() => {});
+        promises.push(refreshWallet(currentUserId, incomingRef).catch(() => {}));
       }
-      if (
-        isSectionCurrentlyActive("section-referral") ||
-        isSectionCurrentlyActive("section-referrals")
-      ) {
-        renderReferralSection(currentUserId, botUsername).catch(() => {});
-      }
-      requestAnimationFrame(() => {
-        if (typeof updateActiveNavPill === "function") {
-          updateActiveNavPill();
-        }
-      });
-    });
+
+      Promise.all(promises)
+        .then(() => {
+          emitLiveStatsUpdatedEvent({ source: "app-interval" });
+        })
+        .catch(() => {});
+    }, LIVE_STATS_SYNC_INTERVAL_MS);
   }
 
   if (typeof initWalletAndReferralModule === "function") {
@@ -742,20 +860,7 @@ export async function bootstrapApp() {
         enforceAdminVisibility(false);
         return;
       }
-      if (sectionId === "section-channels") {
-        refreshChannelsSection().catch(() => {});
-      }
-      if (sectionId === "section-campaigns") campaignsCtrl?.loadCampaigns?.();
-      if (
-        sectionId === "section-wallet" ||
-        sectionId === "section-referral" ||
-        sectionId === "section-referrals"
-      ) {
-        if (sectionId === "section-wallet" && typeof refreshWallet === "function") {
-          refreshWallet(currentUserId, incomingRef).catch(() => {});
-        }
-        renderReferralSection(currentUserId, botUsername).catch(() => {});
-      }
+      syncSectionForNavigation(sectionId).catch(() => {});
     });
   }
 
@@ -771,9 +876,7 @@ export async function bootstrapApp() {
         }
         if (target) {
           activateSection(target);
-          if (target === "section-channels") {
-            refreshChannelsSection().catch(() => {});
-          }
+          syncSectionForNavigation(target).catch(() => {});
         }
       });
     });
@@ -782,10 +885,7 @@ export async function bootstrapApp() {
   const triggerLanguageModal = () => {
     if (typeof openLanguageModal === "function") {
       openLanguageModal(() => {
-        populateSelectOptions();
-        refreshChannelsSection().catch(() => {});
-        campaignsCtrl?.loadCampaigns?.();
-        renderReferralSection(currentUserId, botUsername).catch(() => {});
+        handleLanguageUpdated().catch(() => {});
       });
     }
   };
@@ -796,21 +896,17 @@ export async function bootstrapApp() {
     ?.addEventListener("click", triggerLanguageModal);
 
   document.getElementById("lang-switcher")?.addEventListener("change", (e) => {
-    setLanguage(e.target.value);
-    populateSelectOptions();
+    handleLanguageUpdated(e.target.value).catch(() => {});
   });
 
   const langToggleBtn = document.getElementById("langToggleBtn");
   if (langToggleBtn && typeof getLang === "function") {
     langToggleBtn.addEventListener("click", () => {
       const nextLang = getLang() === "ar" ? "en" : "ar";
-      setLanguage(nextLang);
-      if (typeof applyTranslations === "function") {
-        applyTranslations();
-      }
-      populateSelectOptions();
-      refreshWalletAndReferrals().catch((err) => {
-        if (typeof showAlert === "function") showAlert(err.message, "error");
+      handleLanguageUpdated(nextLang).then(() => {
+        refreshWalletAndReferrals().catch((err) => {
+          if (typeof showAlert === "function") showAlert(err.message, "error");
+        });
       });
     });
   }
@@ -837,11 +933,15 @@ export async function bootstrapApp() {
             referredBy: incomingRef
           });
         }
-        await refreshChannelsSection();
+        await refreshChannelsSection({ forceReload: true });
+        await refreshCampaignsSection({ forceReload: true });
         await refreshWalletAndReferrals();
         await refreshNotificationsSafe(currentUserId);
         if (typeof showAlert === "function") {
-          showAlert(tr("switchedAccount", { uid: currentUserId }, `Switched to account: ${currentUserId}`), "success");
+          showAlert(
+            tr("switchedAccount", { uid: currentUserId }, `Switched to account: ${currentUserId}`),
+            "success"
+          );
         }
       } catch (err) {
         if (typeof showAlert === "function") showAlert(err.message, "error");
