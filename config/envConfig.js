@@ -48,6 +48,24 @@ export function normalizeBotUsername(rawUsername, fallback = "TGAds_bot") {
   return cleaned || fallback;
 }
 
+export function normalizeMiniAppShortName(rawShortName) {
+  return String(rawShortName || "")
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/[^a-zA-Z0-9_]/g, "");
+}
+
+export function normalizeBaseUrl(rawUrl, fallback = "") {
+  const cleaned = String(rawUrl || "")
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .replace(/\/+$/, "");
+
+  if (!cleaned) return fallback;
+  if (/^https?:\/\//i.test(cleaned)) return cleaned;
+  return `https://${cleaned}`;
+}
+
 export const IS_VERCEL = Boolean(process.env.VERCEL);
 export const NODE_ENV = String(process.env.NODE_ENV || "development").trim();
 
@@ -63,6 +81,27 @@ export const BOT_USERNAME = normalizeBotUsername(
   "TGAds_bot"
 );
 export const BOT_LINK = `https://t.me/${BOT_USERNAME}`;
+
+export const MINI_APP_SHORT_NAME = normalizeMiniAppShortName(
+  process.env.MINI_APP_SHORT_NAME || process.env.TELEGRAM_MINI_APP_SHORT_NAME || ""
+);
+export const MINI_APP_LINK = MINI_APP_SHORT_NAME
+  ? `https://t.me/${BOT_USERNAME}/${MINI_APP_SHORT_NAME}`
+  : BOT_LINK;
+
+const PORT_VALUE = parsePositiveNumberEnv(process.env.PORT, 3000);
+const DEFAULT_BASE_URL = IS_VERCEL
+  ? ""
+  : `http://localhost:${PORT_VALUE}`;
+
+export const APP_BASE_URL = normalizeBaseUrl(
+  process.env.APP_BASE_URL ||
+    process.env.PUBLIC_BASE_URL ||
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+    process.env.VERCEL_URL ||
+    "",
+  DEFAULT_BASE_URL
+);
 
 export const VIEWS_CHECK_CHAT_ID = sanitizeEnvId(process.env.VIEWS_CHECK_CHAT_ID || "");
 
@@ -98,9 +137,12 @@ export const dbConfig = {
 export const config = {
   env: NODE_ENV,
   isVercel: IS_VERCEL,
-  port: parsePositiveNumberEnv(process.env.PORT, 3000),
+  port: PORT_VALUE,
   botUsername: BOT_USERNAME,
   botLink: BOT_LINK,
+  miniAppShortName: MINI_APP_SHORT_NAME,
+  miniAppLink: MINI_APP_LINK,
+  appBaseUrl: APP_BASE_URL,
   depositNetwork: String(process.env.DEPOSIT_NETWORK || "USDT - BEP20").trim(),
   withdrawalNetwork: String(process.env.WITHDRAWAL_NETWORK || "USDT - TRC20").trim(),
   depositAddress: String(
