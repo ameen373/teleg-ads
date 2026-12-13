@@ -11,8 +11,10 @@ import {
 } from "../models.js";
 import {
   AUTO_SYNC_INTERVAL_MS,
+  ONE_MINUTE_SYNC_INTERVAL_MS,
   BOT_TOKEN,
   BOT_USERNAME,
+  IS_VERCEL,
   config
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
@@ -28,7 +30,11 @@ import { releaseMatureEarningsForUser } from "../services/walletService.js";
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-const HARD_MIN_INTERVAL_MS = 120 * 1000;
+const DEFAULT_MIN_INTERVAL_MS =
+  Number(ONE_MINUTE_SYNC_INTERVAL_MS) > 0
+    ? Number(ONE_MINUTE_SYNC_INTERVAL_MS)
+    : 60 * 1000;
+const HARD_MIN_INTERVAL_MS = DEFAULT_MIN_INTERVAL_MS;
 const CHANNELS_QUERY_LIMIT = 50;
 const SCHEDULED_CAMPAIGNS_QUERY_LIMIT = 25;
 const PENDING_REWARDS_QUERY_LIMIT = 25;
@@ -86,6 +92,15 @@ function isCampaignBudgetExhausted(camp) {
       Math.max(0, budgetUsd - spentUsd)
   );
   return budgetUsd > 0 && (remainingBudgetUsd <= 0 || spentUsd >= budgetUsd);
+}
+
+function resolveEffectiveIntervalMs(minIntervalMs) {
+  const configuredDefault = Number(AUTO_SYNC_INTERVAL_MS) > 0
+    ? Number(AUTO_SYNC_INTERVAL_MS)
+    : DEFAULT_MIN_INTERVAL_MS;
+  const candidate = Number(minIntervalMs);
+  const baseMs = Number.isFinite(candidate) && candidate > 0 ? candidate : configuredDefault;
+  return Math.max(HARD_MIN_INTERVAL_MS, baseMs);
 }
 
 export async function monitorAllChannelsPermissions() {
@@ -438,6 +453,8 @@ export async function unlockExhaustedCampaignBudgetRewards() {
 }
 
 async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
+  const postsTable = Tables.CAMPAIGN_POSTS || Tables.POSTS || "campaign_posts";
+
   const dueCheckRes = await query(
     `SELECT
        EXISTS(
@@ -460,6 +477,10 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
          )
        ) AS has_campaign_work,
        EXISTS(
+         SELECT 1 FROM ${postsTable}
+         WHERE LOWER(COALESCE(status, '')) = 'published'
+       ) AS has_published_posts,
+       EXISTS(
          SELECT 1 FROM ${Tables.EARNING_HOLDS}
          WHERE released = FALSE AND release_at <= $1::timestamptz
        ) AS has_due_holds,
@@ -469,14 +490,55 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
            : `FALSE AS has_channels`
        }`,
     [nowIso, BUDGET_REWARD_STATUS.PENDING]
-  );
+  ).catch(async () => {
+    return query(
+      `SELECT
+         EXISTS(
+           SELECT 1 FROM ${Tables.CAMPAIGNS}
+           WHERE (
+             LOWER(COALESCE(status, '')) = 'scheduled'
+             AND (
+               (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
+               OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
+             )
+           )
+           OR LOWER(COALESCE(status, '')) = 'active'
+           OR (
+             budget_reward_status = $2
+             AND COALESCE(budget_usd, budget, 0)::numeric > 0
+             AND (
+               COALESCE(remaining_budget_usd, remaining_budget, COALESCE(budget_usd, budget, 0)::numeric - COALESCE(spent_usd, spent, 0)::numeric)::numeric <= 0
+               OR COALESCE(spent_usd, spent, 0)::numeric >= COALESCE(budget_usd, budget, 0)::numeric
+             )
+           )
+         ) AS has_campaign_work,
+         FALSE AS has_published_posts,
+         EXISTS(
+           SELECT 1 FROM ${Tables.EARNING_HOLDS}
+           WHERE released = FALSE AND release_at <= $1::timestamptz
+         ) AS has_due_holds,
+         ${
+           includeChannelPermissions && BOT_TOKEN
+             ? `EXISTS(SELECT 1 FROM ${Tables.CHANNELS}) AS has_channels`
+             : `FALSE AS has_channels`
+         }`,
+      [nowIso, BUDGET_REWARD_STATUS.PENDING]
+    );
+  });
 
   const row = dueCheckRes.rows[0] || {};
-  return Boolean(row.has_campaign_work || row.has_due_holds || row.has_channels);
+  return Boolean(
+    row.has_campaign_work ||
+      row.has_published_posts ||
+      row.has_due_holds ||
+      row.has_channels
+  );
 }
 
-export async function runFullMonitoringCycle() {
-  await monitorAllChannelsPermissions();
+async function runMonitoringSteps({ includeChannelPermissions = false } = {}) {
+  if (includeChannelPermissions) {
+    await monitorAllChannelsPermissions();
+  }
   await activateDueScheduledCampaigns();
   const settleResult = await syncViewsAndSettle();
   const releaseResult = await releaseAllDueMatureEarnings();
@@ -488,20 +550,43 @@ export async function runFullMonitoringCycle() {
   };
 }
 
+export async function runFullMonitoringCycle() {
+  if (passiveCycleInFlight) {
+    return {
+      syncedLogs: 0,
+      releasedUsersCount: 0,
+      unlockedRewardsCount: 0,
+      skipped: true
+    };
+  }
+
+  const now = Date.now();
+  inMemoryLastSyncAt = now;
+  await query(
+    `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
+     VALUES ('monitoring_lock', $1::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+    [JSON.stringify({ lastRunAt: now })]
+  ).catch(() => {});
+
+  passiveCycleInFlight = true;
+  try {
+    return await runMonitoringSteps({ includeChannelPermissions: true });
+  } finally {
+    passiveCycleInFlight = false;
+  }
+}
+
 export async function triggerPassiveMonitoringIfDue({
   includeChannelPermissions = false,
   minIntervalMs = AUTO_SYNC_INTERVAL_MS,
   force = false
 } = {}) {
   const now = Date.now();
-  const hardMinInterval = HARD_MIN_INTERVAL_MS;
-  const effectiveIntervalMs = Math.max(
-    hardMinInterval,
-    Number(minIntervalMs) || AUTO_SYNC_INTERVAL_MS
-  );
+  const effectiveIntervalMs = resolveEffectiveIntervalMs(minIntervalMs);
+  const effectiveIncludePermissions = Boolean(includeChannelPermissions || IS_VERCEL);
 
   if (!force && passiveCycleInFlight) return;
-  if (!force && now - inMemoryLastSyncAt < hardMinInterval) return;
   if (!force && now - inMemoryLastSyncAt < effectiveIntervalMs) return;
 
   if (!force) {
@@ -522,10 +607,16 @@ export async function triggerPassiveMonitoringIfDue({
     try {
       const hasWork = await hasDuePassiveWork(
         new Date(now).toISOString(),
-        includeChannelPermissions
+        effectiveIncludePermissions
       );
       if (!hasWork) {
         inMemoryLastSyncAt = now;
+        await query(
+          `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
+           VALUES ('monitoring_lock', $1::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+          [JSON.stringify({ lastRunAt: now })]
+        ).catch(() => {});
         return;
       }
     } catch {
@@ -543,13 +634,7 @@ export async function triggerPassiveMonitoringIfDue({
 
   passiveCycleInFlight = true;
   try {
-    await activateDueScheduledCampaigns();
-    await syncViewsAndSettle();
-    await releaseAllDueMatureEarnings();
-    await unlockExhaustedCampaignBudgetRewards();
-    if (includeChannelPermissions) {
-      await monitorAllChannelsPermissions();
-    }
+    await runMonitoringSteps({ includeChannelPermissions: effectiveIncludePermissions });
   } catch (err) {
     console.error("[TG-Ads Passive Monitoring Error]:", err.message);
   } finally {
@@ -564,7 +649,6 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
     return res.status(401).json({ error: "Unauthorized cron" });
   }
 
-  inMemoryLastSyncAt = Date.now();
   const viewSync = await runFullMonitoringCycle();
   res.json({
     ok: true,
@@ -576,10 +660,10 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
 });
 
 export function startReleaseEarningsJob() {
-  if (cronJobStarted || process.env.VERCEL) return;
+  if (cronJobStarted || IS_VERCEL || process.env.VERCEL) return;
   cronJobStarted = true;
 
-  cron.schedule("*/2 * * * *", async () => {
+  cron.schedule("* * * * *", async () => {
     try {
       await triggerPassiveMonitoringIfDue({
         includeChannelPermissions: true,
