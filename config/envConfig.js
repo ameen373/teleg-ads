@@ -65,6 +65,16 @@ export const BOT_USERNAME = normalizeBotUsername(
 export const BOT_LINK = `https://t.me/${BOT_USERNAME}`;
 
 export const VIEWS_CHECK_CHAT_ID = sanitizeEnvId(process.env.VIEWS_CHECK_CHAT_ID || "");
+export const HAS_VIEWS_CHECK_CHAT_ID = Boolean(VIEWS_CHECK_CHAT_ID);
+export const IS_VIEWS_CHECK_CHAT_CONFIGURED = HAS_VIEWS_CHECK_CHAT_ID;
+
+export function getViewsCheckChatId() {
+  return VIEWS_CHECK_CHAT_ID;
+}
+
+export function hasViewsCheckChatId() {
+  return HAS_VIEWS_CHECK_CHAT_ID;
+}
 
 // عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام
 export const OWNER_ID = sanitizeEnvId(
@@ -82,6 +92,30 @@ export const EXTRA_ADMIN_IDS = String(process.env.ADMIN_TELEGRAM_IDS || "")
   .filter(Boolean);
 
 export const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
+
+// ثوابت دقة احتساب المشاهدات الصغيرة حتى 6 خانات عشرية
+export const VIEW_PRECISION_DECIMALS = 6;
+export const VIEW_PRECISION_SCALE = 1_000_000;
+export const SINGLE_VIEW_UNITS = 1;
+export const MIN_MICRO_VIEW_AMOUNT = parsePositiveNumberEnv(
+  process.env.MIN_MICRO_VIEW_AMOUNT,
+  1 / VIEW_PRECISION_SCALE
+);
+
+export function roundToViewPrecision(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Number(num.toFixed(VIEW_PRECISION_DECIMALS));
+}
+
+export function calculateSingleViewReward(cpmPrice, precisionDecimals = VIEW_PRECISION_DECIMALS) {
+  const cpm = Number(cpmPrice);
+  if (!Number.isFinite(cpm) || cpm <= 0) return 0;
+  const decimals = Number.isInteger(precisionDecimals) && precisionDecimals >= 0 && precisionDecimals <= 12
+    ? precisionDecimals
+    : VIEW_PRECISION_DECIMALS;
+  return Number((cpm / 1000).toFixed(decimals));
+}
 
 export const dbConfig = {
   connectionString: DATABASE_URL,
@@ -101,6 +135,11 @@ export const config = {
   port: parsePositiveNumberEnv(process.env.PORT, 3000),
   botUsername: BOT_USERNAME,
   botLink: BOT_LINK,
+  viewsCheckChatId: VIEWS_CHECK_CHAT_ID,
+  hasViewsCheckChatId: HAS_VIEWS_CHECK_CHAT_ID,
+  viewPrecisionDecimals: VIEW_PRECISION_DECIMALS,
+  viewPrecisionScale: VIEW_PRECISION_SCALE,
+  minMicroViewAmount: MIN_MICRO_VIEW_AMOUNT,
   depositNetwork: String(process.env.DEPOSIT_NETWORK || "USDT - BEP20").trim(),
   withdrawalNetwork: String(process.env.WITHDRAWAL_NETWORK || "USDT - TRC20").trim(),
   depositAddress: String(
@@ -137,14 +176,17 @@ export const config = {
   jsonBodyLimit: String(process.env.JSON_BODY_LIMIT || "25mb").trim()
 };
 
+// الفاصل الزمني للمزامنة وتحديث الإحصائيات كل دقيقة واحدة افتراضياً (60 * 1000 مللي ثانية)
+export const ONE_MINUTE_SYNC_INTERVAL_MS = 60 * 1000;
 export const AUTO_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
   process.env.AUTO_SYNC_INTERVAL_MS,
-  2 * 60 * 1000
+  ONE_MINUTE_SYNC_INTERVAL_MS
 );
 export const LIVE_STATS_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
   process.env.LIVE_STATS_SYNC_INTERVAL_MS,
-  60 * 1000
+  ONE_MINUTE_SYNC_INTERVAL_MS
 );
+export const STATS_SYNC_INTERVAL_MS = LIVE_STATS_SYNC_INTERVAL_MS;
 export const VIEWS_SYNC_BATCH_SIZE = parsePositiveNumberEnv(
   process.env.VIEWS_SYNC_BATCH_SIZE,
   20
