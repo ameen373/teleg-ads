@@ -50,6 +50,141 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
+function normalizeBaseUrl(baseUrl = "") {
+  const candidate =
+    String(baseUrl || "").trim() ||
+    String(config?.appUrl || config?.publicUrl || config?.baseUrl || "").trim() ||
+    String(process.env.APP_URL || process.env.PUBLIC_URL || process.env.BASE_URL || "").trim();
+
+  if (!candidate) return "";
+  try {
+    const parsed = new URL(candidate);
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return candidate.replace(/\/+$/, "");
+  }
+}
+
+function toAbsoluteMediaUrl(mediaUrl = "", baseUrl = "") {
+  const raw = String(mediaUrl || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const normalizedBase = normalizeBaseUrl(baseUrl);
+  if (!normalizedBase) return raw;
+  return `${normalizedBase}${raw.startsWith("/") ? "" : "/"}${raw}`;
+}
+
+export function buildCampaignPreviewUrl(campaignId, baseUrl = "") {
+  const safeId = encodeURIComponent(String(campaignId || "").trim());
+  const relativePath = `/api/campaigns/${safeId}/preview`;
+  const normalizedBase = normalizeBaseUrl(baseUrl);
+  if (!normalizedBase) return relativePath;
+  return `${normalizedBase}${relativePath}`;
+}
+
+export async function getCampaignPreviewData(campaignId, baseUrl = "") {
+  const safeId = String(campaignId || "").trim();
+  if (!safeId) return null;
+
+  const campRes = await query(
+    `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+    [safeId]
+  );
+  if (campRes.rows.length === 0) return null;
+
+  const campaign = mapCampaignRow(campRes.rows[0]);
+  const rawText = String(campaign.adText || campaign.postText || campaign.content || "").trim();
+  const title = String(campaign.title || rawText || "إعلان ممول").trim().slice(0, 120);
+  const description = (rawText || title).slice(0, 260);
+  const previewUrl = buildCampaignPreviewUrl(campaign.id, baseUrl);
+  const imageUrl =
+    campaign.mediaType === "photo" && campaign.mediaUrl
+      ? toAbsoluteMediaUrl(campaign.mediaUrl, baseUrl)
+      : toAbsoluteMediaUrl(campaign.mediaUrl || "", baseUrl);
+
+  const fallbackTargetUrl =
+    String(campaign.buttonUrl || "").trim() ||
+    buildReferralLink(campaign.advertiserId || "") ||
+    normalizeBaseUrl(baseUrl) ||
+    "/";
+
+  return {
+    id: campaign.id,
+    status: String(campaign.status || "active"),
+    siteName: String(config?.appName || process.env.APP_NAME || "TG-Ads").trim(),
+    title,
+    description,
+    imageUrl,
+    mediaType: String(campaign.mediaType || "none"),
+    buttonText: String(campaign.buttonText || "Open").trim(),
+    targetUrl: fallbackTargetUrl,
+    previewUrl,
+    advertiserId: String(campaign.advertiserId || "").trim()
+  };
+}
+
+export async function recordCampaignClick(campaignId, meta = {}) {
+  const safeId = String(campaignId || "").trim();
+  if (!safeId) {
+    return { recorded: false, clicks: 0 };
+  }
+
+  const nowTs = Date.now();
+  const nowIso = new Date(nowTs).toISOString();
+  const clickId = generateId("clk");
+  const userAgent = String(meta.userAgent || "").slice(0, 500);
+  const ipAddress = String(meta.ipAddress || meta.ip || "").slice(0, 100);
+  const referer = String(meta.referer || "").slice(0, 500);
+  const targetUrl = String(meta.targetUrl || "").slice(0, 1000);
+
+  return withTransaction(async (client) => {
+    const campRes = await query(
+      `SELECT id, stats FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+      [safeId],
+      client
+    );
+    if (campRes.rows.length === 0) {
+      return { recorded: false, clicks: 0 };
+    }
+
+    const prevStats = parseJsonSafe(campRes.rows[0].stats, {});
+    const currentClicks = Number(prevStats.clicks ?? prevStats.totalClicks ?? 0);
+    const nextClicks = (Number.isFinite(currentClicks) ? currentClicks : 0) + 1;
+
+    const nextStats = {
+      ...prevStats,
+      clicks: nextClicks,
+      totalClicks: nextClicks,
+      lastClickAt: nowTs
+    };
+
+    await query(
+      `UPDATE ${Tables.CAMPAIGNS}
+       SET stats = $2::jsonb,
+           updated_at = $3
+       WHERE id = $1`,
+      [safeId, JSON.stringify(nextStats), nowTs],
+      client
+    );
+
+    if (Tables.CAMPAIGN_CLICKS) {
+      await query(
+        `INSERT INTO ${Tables.CAMPAIGN_CLICKS} (
+          id, campaign_id, target_url, user_agent, ip_address, referer, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz)`,
+        [clickId, safeId, targetUrl, userAgent, ipAddress, referer, nowIso],
+        client
+      ).catch(() => {});
+    }
+
+    return {
+      recorded: true,
+      clickId,
+      clicks: nextClicks
+    };
+  });
+}
+
 export function detectMediaKind(mimeType = "", fileName = "") {
   const cleanMime = String(mimeType || "").trim().toLowerCase();
   const cleanName = String(fileName || "").trim().toLowerCase();
