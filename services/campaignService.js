@@ -777,7 +777,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         formData.append("photo", mediaInput.blob, mediaInput.fileName);
         formData.append("caption", formattedText);
         formData.append("parse_mode", "HTML");
-        formData.append("protect_content", "true");
+        formData.append("protect_content", "false");
         if (replyMarkup) {
           formData.append("reply_markup", JSON.stringify(replyMarkup));
         }
@@ -788,7 +788,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           photo: mediaInput.value,
           caption: formattedText,
           parse_mode: "HTML",
-          protect_content: true,
+          protect_content: false,
           ...(replyMarkup ? { reply_markup: replyMarkup } : {})
         });
       }
@@ -800,7 +800,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         formData.append("video", mediaInput.blob, mediaInput.fileName);
         formData.append("caption", formattedText);
         formData.append("parse_mode", "HTML");
-        formData.append("protect_content", "true");
+        formData.append("protect_content", "false");
         if (replyMarkup) {
           formData.append("reply_markup", JSON.stringify(replyMarkup));
         }
@@ -811,7 +811,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           video: mediaInput.value,
           caption: formattedText,
           parse_mode: "HTML",
-          protect_content: true,
+          protect_content: false,
           ...(replyMarkup ? { reply_markup: replyMarkup } : {})
         });
       }
@@ -821,7 +821,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         text: formattedText,
         parse_mode: "HTML",
         disable_web_page_preview: false,
-        protect_content: true,
+        protect_content: false,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
@@ -887,7 +887,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     await sendSystemNotification(
       publisherId,
       isRepublish ? "إعادة نشر إعلان في قناتك عبر TG-Ads" : "نشر إعلان جديد في قناتك عبر TG-Ads",
-      `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع حماية المحتوى وربط الإحالة.`,
+      `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع ربط الإحالة وتتبع المشاهدات.`,
       "campaign"
     );
   }
