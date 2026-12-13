@@ -2144,6 +2144,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
   }
 
+  if (typeof window !== "undefined") {
+    window.syncLiveCampaignStats = syncLiveCampaignStats;
+  }
+
   async function handleSelectCampaignChannelFromExternalEvent(channelId) {
     const cleanChannelId = String(channelId || "").trim();
     if (!cleanChannelId) return;
@@ -2885,6 +2889,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
         liveStatsTimerId = null;
       }
       clearGlobalWatchers();
+      if (typeof window !== "undefined" && window.syncLiveCampaignStats === syncLiveCampaignStats) {
+        delete window.syncLiveCampaignStats;
+      }
     }
   };
 }
