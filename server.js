@@ -83,6 +83,9 @@ app.post("/webhook/telegram", telegramWebhookHandler);
 app.get("/api/cron/sync", cronSyncHandler);
 app.post("/api/cron/run", cronSyncHandler);
 
+// مسارات معاينة الإعلانات/التحويل المباشرة قبل spaFallbackHandler
+app.use("/", campaignRoutes);
+
 // مسارات التطبيق الرئيسية
 app.use("/api", appRoutes);
 app.use("/api", walletRoutes);
