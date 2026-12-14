@@ -499,6 +499,21 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
          )
        ) AS has_campaign_work,
        EXISTS(
+         SELECT 1 FROM ${Tables.POST_LOGS} pl
+         INNER JOIN ${Tables.CAMPAIGNS} c ON c.id = pl.campaign_id
+         WHERE LOWER(COALESCE(pl.status, '')) = 'published'
+           AND pl.message_id IS NOT NULL
+           AND BTRIM(pl.message_id::text) <> ''
+           AND LOWER(COALESCE(c.status, '')) = 'active'
+           AND (
+             COALESCE(c.budget_usd, 0)::numeric <= 0
+             OR COALESCE(
+               c.remaining_budget_usd,
+               COALESCE(c.budget_usd, 0)::numeric - COALESCE(c.spent_budget_usd, 0)::numeric
+             )::numeric > 0
+           )
+       ) AS has_active_published_posts,
+       EXISTS(
          SELECT 1 FROM ${Tables.EARNING_HOLDS}
          WHERE released = FALSE AND release_at <= $1::timestamptz
        ) AS has_due_holds,
@@ -511,7 +526,12 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
   );
 
   const row = dueCheckRes.rows[0] || {};
-  return Boolean(row.has_campaign_work || row.has_due_holds || row.has_channels);
+  return Boolean(
+    row.has_campaign_work ||
+      row.has_active_published_posts ||
+      row.has_due_holds ||
+      row.has_channels
+  );
 }
 
 export async function runFullMonitoringCycle() {
