@@ -18,5 +18,11 @@
       "source": "/(.*)",
       "destination": "/api/dex.js"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/sync",
+      "schedule": "*/5 * * * *"
+    }
   ]
 }
