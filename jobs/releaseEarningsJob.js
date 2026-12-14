@@ -11,10 +11,8 @@ import {
 } from "../models.js";
 import {
   AUTO_SYNC_INTERVAL_MS,
-  ONE_MINUTE_SYNC_INTERVAL_MS,
   BOT_TOKEN,
   BOT_USERNAME,
-  IS_VERCEL,
   config
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
@@ -30,17 +28,15 @@ import { releaseMatureEarningsForUser } from "../services/walletService.js";
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-const DEFAULT_MIN_INTERVAL_MS =
-  Number(ONE_MINUTE_SYNC_INTERVAL_MS) > 0
-    ? Number(ONE_MINUTE_SYNC_INTERVAL_MS)
-    : 60 * 1000;
-const HARD_MIN_INTERVAL_MS = DEFAULT_MIN_INTERVAL_MS;
+const HARD_MIN_INTERVAL_MS = 120 * 1000;
+const PASSIVE_LOCK_STALE_MS = 90 * 1000;
 const CHANNELS_QUERY_LIMIT = 50;
 const SCHEDULED_CAMPAIGNS_QUERY_LIMIT = 25;
 const PENDING_REWARDS_QUERY_LIMIT = 25;
 
 let inMemoryLastSyncAt = 0;
-let passiveCycleInFlight = false;
+let inMemoryCycleStartedAt = 0;
+let activePassiveRunPromise = null;
 let cronJobStarted = false;
 
 function parseJsonSafe(rawValue, fallback = {}) {
@@ -94,17 +90,14 @@ function isCampaignBudgetExhausted(camp) {
   return budgetUsd > 0 && (remainingBudgetUsd <= 0 || spentUsd >= budgetUsd);
 }
 
-function resolveEffectiveIntervalMs(minIntervalMs) {
-  const configuredDefault = Number(AUTO_SYNC_INTERVAL_MS) > 0
-    ? Number(AUTO_SYNC_INTERVAL_MS)
-    : DEFAULT_MIN_INTERVAL_MS;
-  const candidate = Number(minIntervalMs);
-  const baseMs = Number.isFinite(candidate) && candidate > 0 ? candidate : configuredDefault;
-  return Math.max(HARD_MIN_INTERVAL_MS, baseMs);
+function isLockStale(startedAt, nowMs = Date.now()) {
+  const startMs = Number(startedAt || 0);
+  if (!Number.isFinite(startMs) || startMs <= 0) return true;
+  return nowMs - startMs >= PASSIVE_LOCK_STALE_MS;
 }
 
 export async function monitorAllChannelsPermissions() {
-  if (!BOT_TOKEN) return;
+  if (!BOT_TOKEN) return { checkedChannels: 0 };
   const res = await query(
     `SELECT id, chat_id, title, photo_url, subscribers, bot_has_admin, bot_is_admin,
             permissions_verified, status, owner_id, owner_telegram_id, updated_at
@@ -112,11 +105,12 @@ export async function monitorAllChannelsPermissions() {
      LIMIT $1`,
     [CHANNELS_QUERY_LIMIT]
   );
-  if (res.rows.length === 0) return;
+  if (res.rows.length === 0) return { checkedChannels: 0 };
 
   const botInfo = await telegramApi("getMe");
   const BATCH_SIZE = 15;
   const nowTs = Date.now();
+  let checkedChannels = 0;
 
   for (let i = 0; i < res.rows.length; i += BATCH_SIZE) {
     const batch = res.rows.slice(i, i + BATCH_SIZE);
@@ -124,6 +118,7 @@ export async function monitorAllChannelsPermissions() {
       batch.map(async (row) => {
         const ch = mapChannelRow(row);
         if (!ch.chatId) return;
+        checkedChannels += 1;
         try {
           const {
             chatInfo,
@@ -185,7 +180,10 @@ export async function monitorAllChannelsPermissions() {
               "permission_lost"
             );
           }
-        } catch {
+        } catch (err) {
+          console.warn(
+            `[TG-Ads monitorAllChannelsPermissions warning] (channel=${ch.id}): ${err?.message || err}`
+          );
           const alreadyLost =
             ch.status === "permission_lost" &&
             ch.botHasAdmin === false &&
@@ -206,6 +204,8 @@ export async function monitorAllChannelsPermissions() {
       })
     );
   }
+
+  return { checkedChannels };
 }
 
 export async function activateDueScheduledCampaigns() {
@@ -222,7 +222,9 @@ export async function activateDueScheduledCampaigns() {
     [nowIso, SCHEDULED_CAMPAIGNS_QUERY_LIMIT]
   );
 
-  if (schedRes.rows.length === 0) return;
+  if (schedRes.rows.length === 0) return { activatedCount: 0 };
+
+  let activatedCount = 0;
 
   for (const row of schedRes.rows) {
     const camp = mapCampaignRow(row);
@@ -247,14 +249,23 @@ export async function activateDueScheduledCampaigns() {
         }
         return freshData;
       });
-    } catch {
+    } catch (err) {
+      if (err?.message !== "CAMPAIGN_NOT_YET_DUE") {
+        console.error(
+          `[TG-Ads activateDueScheduledCampaigns Error] (${camp.id}):`,
+          err?.message || err
+        );
+      }
       activatedCampaign = null;
     }
 
     if (activatedCampaign) {
+      activatedCount += 1;
       await dispatchCampaign(activatedCampaign);
     }
   }
+
+  return { activatedCount };
 }
 
 export async function releaseAllDueMatureEarnings() {
@@ -266,16 +277,20 @@ export async function releaseAllDueMatureEarnings() {
     [nowIso]
   );
 
-  if (dueRes.rows.length === 0) return { releasedUsersCount: 0 };
+  if (dueRes.rows.length === 0) return { releasedUsersCount: 0, releasedHoldsCount: 0 };
 
   let releasedUsersCount = 0;
+  let releasedHoldsCount = 0;
+
   for (const row of dueRes.rows) {
     const uid = String(row.user_id || "").trim();
     if (!uid) continue;
     try {
       const res = await releaseMatureEarningsForUser(uid);
-      if (res?.releasedHoldsCount > 0) {
+      const count = Number(res?.releasedHoldsCount || 0);
+      if (count > 0) {
         releasedUsersCount += 1;
+        releasedHoldsCount += count;
       }
     } catch (err) {
       console.error(
@@ -285,17 +300,17 @@ export async function releaseAllDueMatureEarnings() {
     }
   }
 
-  return { releasedUsersCount };
+  return { releasedUsersCount, releasedHoldsCount };
 }
 
 export async function unlockExhaustedCampaignBudgetRewards() {
   const campRes = await query(
     `SELECT * FROM ${Tables.CAMPAIGNS}
      WHERE budget_reward_status = $1
-       AND COALESCE(budget_usd, 0)::numeric > 0
+       AND COALESCE(budget_usd, budget, 0)::numeric > 0
        AND (
-         COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
-         OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
+         COALESCE(remaining_budget_usd, remaining_budget, COALESCE(budget_usd, budget, 0)::numeric - COALESCE(spent_usd, spent, 0)::numeric)::numeric <= 0
+         OR COALESCE(spent_usd, spent, 0)::numeric >= COALESCE(budget_usd, budget, 0)::numeric
        )
      LIMIT $2`,
     [BUDGET_REWARD_STATUS.PENDING, PENDING_REWARDS_QUERY_LIMIT]
@@ -453,8 +468,6 @@ export async function unlockExhaustedCampaignBudgetRewards() {
 }
 
 async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
-  const postsTable = Tables.CAMPAIGN_POSTS || Tables.POSTS || "campaign_posts";
-
   const dueCheckRes = await query(
     `SELECT
        EXISTS(
@@ -469,17 +482,13 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
          OR LOWER(COALESCE(status, '')) = 'active'
          OR (
            budget_reward_status = $2
-           AND COALESCE(budget_usd, 0)::numeric > 0
+           AND COALESCE(budget_usd, budget, 0)::numeric > 0
            AND (
-             COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
-             OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
+             COALESCE(remaining_budget_usd, remaining_budget, COALESCE(budget_usd, budget, 0)::numeric - COALESCE(spent_usd, spent, 0)::numeric)::numeric <= 0
+             OR COALESCE(spent_usd, spent, 0)::numeric >= COALESCE(budget_usd, budget, 0)::numeric
            )
          )
        ) AS has_campaign_work,
-       EXISTS(
-         SELECT 1 FROM ${postsTable}
-         WHERE LOWER(COALESCE(status, '')) = 'published'
-       ) AS has_published_posts,
        EXISTS(
          SELECT 1 FROM ${Tables.EARNING_HOLDS}
          WHERE released = FALSE AND release_at <= $1::timestamptz
@@ -490,90 +499,85 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
            : `FALSE AS has_channels`
        }`,
     [nowIso, BUDGET_REWARD_STATUS.PENDING]
-  ).catch(async () => {
-    return query(
-      `SELECT
-         EXISTS(
-           SELECT 1 FROM ${Tables.CAMPAIGNS}
-           WHERE (
-             LOWER(COALESCE(status, '')) = 'scheduled'
-             AND (
-               (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
-               OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
-             )
-           )
-           OR LOWER(COALESCE(status, '')) = 'active'
-           OR (
-             budget_reward_status = $2
-             AND COALESCE(budget_usd, 0)::numeric > 0
-             AND (
-               COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
-               OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
-             )
-           )
-         ) AS has_campaign_work,
-         FALSE AS has_published_posts,
-         EXISTS(
-           SELECT 1 FROM ${Tables.EARNING_HOLDS}
-           WHERE released = FALSE AND release_at <= $1::timestamptz
-         ) AS has_due_holds,
-         ${
-           includeChannelPermissions && BOT_TOKEN
-             ? `EXISTS(SELECT 1 FROM ${Tables.CHANNELS}) AS has_channels`
-             : `FALSE AS has_channels`
-         }`,
-      [nowIso, BUDGET_REWARD_STATUS.PENDING]
-    );
-  });
+  );
 
   const row = dueCheckRes.rows[0] || {};
-  return Boolean(
-    row.has_campaign_work ||
-      row.has_published_posts ||
-      row.has_due_holds ||
-      row.has_channels
-  );
+  return Boolean(row.has_campaign_work || row.has_due_holds || row.has_channels);
 }
 
-async function runMonitoringSteps({ includeChannelPermissions = false } = {}) {
-  if (includeChannelPermissions) {
-    await monitorAllChannelsPermissions();
-  }
-  await activateDueScheduledCampaigns();
+export async function runFullMonitoringCycle() {
+  const permResult = await monitorAllChannelsPermissions();
+  const schedResult = await activateDueScheduledCampaigns();
   const settleResult = await syncViewsAndSettle();
   const releaseResult = await releaseAllDueMatureEarnings();
   const rewardResult = await unlockExhaustedCampaignBudgetRewards();
   return {
-    ...settleResult,
+    checkedChannels: permResult?.checkedChannels || 0,
+    activatedCampaignsCount: schedResult?.activatedCount || 0,
+    syncedLogs: settleResult?.syncedLogs || 0,
+    failedLogs: settleResult?.failedLogs || 0,
+    syncStatus: settleResult?.status || "ok",
     releasedUsersCount: releaseResult?.releasedUsersCount || 0,
+    releasedHoldsCount: releaseResult?.releasedHoldsCount || 0,
     unlockedRewardsCount: rewardResult?.unlockedCount || 0
   };
 }
 
-export async function runFullMonitoringCycle() {
-  if (passiveCycleInFlight) {
-    return {
-      syncedLogs: 0,
-      releasedUsersCount: 0,
-      unlockedRewardsCount: 0,
-      skipped: true
-    };
-  }
-
-  const now = Date.now();
+async function executePassiveCycleBody(now, includeChannelPermissions, force) {
   inMemoryLastSyncAt = now;
+  inMemoryCycleStartedAt = now;
+
   await query(
     `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
      VALUES ('monitoring_lock', $1::jsonb, NOW())
      ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-    [JSON.stringify({ lastRunAt: now })]
-  ).catch(() => {});
+    [JSON.stringify({ lastRunAt: now, startedAt: now, forced: Boolean(force) })]
+  ).catch((lockErr) => {
+    console.warn(
+      "[TG-Ads Passive Monitoring lock update warning]:",
+      lockErr?.message || lockErr
+    );
+  });
 
-  passiveCycleInFlight = true;
   try {
-    return await runMonitoringSteps({ includeChannelPermissions: true });
+    const schedResult = await activateDueScheduledCampaigns();
+    const settleResult = await syncViewsAndSettle();
+    const releaseResult = await releaseAllDueMatureEarnings();
+    const rewardResult = await unlockExhaustedCampaignBudgetRewards();
+    let checkedChannels = 0;
+    if (includeChannelPermissions) {
+      const permResult = await monitorAllChannelsPermissions();
+      checkedChannels = permResult?.checkedChannels || 0;
+    }
+
+    const finishedAt = Date.now();
+    await query(
+      `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
+       VALUES ('monitoring_lock', $1::jsonb, NOW())
+       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [JSON.stringify({ lastRunAt: finishedAt, startedAt: now, completedAt: finishedAt, forced: Boolean(force) })]
+    ).catch(() => {});
+
+    return {
+      ok: true,
+      status: settleResult?.status === "partial_error" ? "partial_error" : "executed",
+      forced: Boolean(force),
+      checkedChannels,
+      activatedCampaignsCount: schedResult?.activatedCount || 0,
+      syncedLogs: settleResult?.syncedLogs || 0,
+      releasedUsersCount: releaseResult?.releasedUsersCount || 0,
+      unlockedRewardsCount: rewardResult?.unlockedCount || 0
+    };
+  } catch (err) {
+    console.error("[TG-Ads Passive Monitoring Error]:", err?.message || err);
+    return {
+      ok: false,
+      status: "error",
+      reason: "passive_cycle_error",
+      error: err?.message || String(err)
+    };
   } finally {
-    passiveCycleInFlight = false;
+    inMemoryCycleStartedAt = 0;
   }
 }
 
@@ -582,63 +586,92 @@ export async function triggerPassiveMonitoringIfDue({
   minIntervalMs = AUTO_SYNC_INTERVAL_MS,
   force = false
 } = {}) {
-  const now = Date.now();
-  const effectiveIntervalMs = resolveEffectiveIntervalMs(minIntervalMs);
-  const effectiveIncludePermissions = Boolean(includeChannelPermissions || IS_VERCEL);
+  if (activePassiveRunPromise) {
+    if (!force) {
+      return { ok: true, status: "coalesced_in_flight", reason: "cycle_already_running" };
+    }
+    try {
+      await activePassiveRunPromise;
+    } catch {
+      // المتابعة لتنفيذ دورة قسرية جديدة بعد انتهاء الدورة الحالية
+    }
+  }
 
-  if (!force && passiveCycleInFlight) return;
-  if (!force && now - inMemoryLastSyncAt < effectiveIntervalMs) return;
+  const now = Date.now();
+  const effectiveIntervalMs = Math.max(
+    HARD_MIN_INTERVAL_MS,
+    Number(minIntervalMs) || AUTO_SYNC_INTERVAL_MS
+  );
 
   if (!force) {
+    if (inMemoryCycleStartedAt > 0 && !isLockStale(inMemoryCycleStartedAt, now)) {
+      return { ok: true, status: "skipped", reason: "in_memory_cycle_active" };
+    }
+    if (inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, now)) {
+      console.warn(
+        `[TG-Ads Passive Monitoring warning]: Clearing stale in-memory lock started at ${inMemoryCycleStartedAt} (age=${now - inMemoryCycleStartedAt}ms).`
+      );
+      inMemoryCycleStartedAt = 0;
+    }
+
+    if (now - inMemoryLastSyncAt < effectiveIntervalMs) {
+      return { ok: true, status: "skipped", reason: "interval_not_elapsed" };
+    }
+
     try {
       const lockRes = await query(
         `SELECT payload FROM ${Tables.SYSTEM_STATE} WHERE id = 'monitoring_lock' LIMIT 1`
       );
       const lockPayload = parseJsonSafe(lockRes.rows[0]?.payload, {});
       const lastRunAt = Number(lockPayload?.lastRunAt || 0);
-      if (now - lastRunAt < effectiveIntervalMs) {
-        inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, lastRunAt);
-        return;
+      const remoteStartedAt = Number(lockPayload?.startedAt || 0);
+      const remoteCompletedAt = Number(lockPayload?.completedAt || 0);
+
+      if (
+        remoteStartedAt > 0 &&
+        remoteCompletedAt < remoteStartedAt &&
+        !isLockStale(remoteStartedAt, now)
+      ) {
+        return { ok: true, status: "skipped", reason: "remote_cycle_active" };
       }
-    } catch {
-      // تجاهل خطأ قراءة القفل والمتابعة مع الفحص الخفيف
+
+      if (lastRunAt > 0 && now - lastRunAt < effectiveIntervalMs) {
+        inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, lastRunAt);
+        return { ok: true, status: "skipped", reason: "db_interval_not_elapsed" };
+      }
+    } catch (lockReadErr) {
+      console.warn(
+        "[TG-Ads Passive Monitoring lock read warning]: Proceeding without lock read ->",
+        lockReadErr?.message || lockReadErr
+      );
     }
 
     try {
       const hasWork = await hasDuePassiveWork(
         new Date(now).toISOString(),
-        effectiveIncludePermissions
+        includeChannelPermissions
       );
       if (!hasWork) {
         inMemoryLastSyncAt = now;
-        await query(
-          `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
-           VALUES ('monitoring_lock', $1::jsonb, NOW())
-           ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-          [JSON.stringify({ lastRunAt: now })]
-        ).catch(() => {});
-        return;
+        return { ok: true, status: "skipped", reason: "no_due_work" };
       }
-    } catch {
-      // في حال تعذر الفحص الخفيف لأي سبب، نسمح بالمتابعة الطبيعية دون تعطيل
+    } catch (dueErr) {
+      console.warn(
+        "[TG-Ads Passive Monitoring due-work check warning]: Proceeding directly ->",
+        dueErr?.message || dueErr
+      );
     }
   }
 
-  inMemoryLastSyncAt = now;
-  await query(
-    `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
-     VALUES ('monitoring_lock', $1::jsonb, NOW())
-     ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-    [JSON.stringify({ lastRunAt: now })]
-  ).catch(() => {});
+  const runPromise = executePassiveCycleBody(now, includeChannelPermissions, force);
+  activePassiveRunPromise = runPromise;
 
-  passiveCycleInFlight = true;
   try {
-    await runMonitoringSteps({ includeChannelPermissions: effectiveIncludePermissions });
-  } catch (err) {
-    console.error("[TG-Ads Passive Monitoring Error]:", err.message);
+    return await runPromise;
   } finally {
-    passiveCycleInFlight = false;
+    if (activePassiveRunPromise === runPromise) {
+      activePassiveRunPromise = null;
+    }
   }
 }
 
@@ -649,9 +682,16 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
     return res.status(401).json({ error: "Unauthorized cron" });
   }
 
+  const forced = isForceSyncRequested(req);
+  if (forced) {
+    inMemoryCycleStartedAt = 0;
+  }
+
+  inMemoryLastSyncAt = Date.now();
   const viewSync = await runFullMonitoringCycle();
   res.json({
     ok: true,
+    forced,
     syncedLogs: viewSync.syncedLogs,
     releasedUsersCount: viewSync.releasedUsersCount,
     unlockedRewardsCount: viewSync.unlockedRewardsCount,
@@ -660,17 +700,17 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
 });
 
 export function startReleaseEarningsJob() {
-  if (cronJobStarted || IS_VERCEL || process.env.VERCEL) return;
+  if (cronJobStarted || process.env.VERCEL) return;
   cronJobStarted = true;
 
-  cron.schedule("* * * * *", async () => {
+  cron.schedule("*/2 * * * *", async () => {
     try {
       await triggerPassiveMonitoringIfDue({
         includeChannelPermissions: true,
         minIntervalMs: AUTO_SYNC_INTERVAL_MS
       });
     } catch (err) {
-      console.error("[TG-Ads releaseEarningsJob cron error]:", err.message);
+      console.error("[TG-Ads releaseEarningsJob cron error]:", err?.message || err);
     }
   });
 }
