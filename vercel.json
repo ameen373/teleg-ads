@@ -7,15 +7,15 @@
   },
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/dex.js"
-    },
-    {
       "source": "/webhook/telegram",
       "destination": "/api/dex.js"
     },
     {
-      "source": "/(.*)",
+      "source": "/api/((?!cron(?:/|$)).*)",
+      "destination": "/api/dex.js"
+    },
+    {
+      "source": "/((?!api(?:/|$)|webhook(?:/|$)).*)",
       "destination": "/api/dex.js"
     }
   ],
