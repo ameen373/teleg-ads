@@ -545,6 +545,7 @@ export async function runFullMonitoringCycle() {
     activatedCampaignsCount: schedResult?.activatedCount || 0,
     syncedLogs: settleResult?.syncedLogs || 0,
     failedLogs: settleResult?.failedLogs || 0,
+    unavailableViewLogs: settleResult?.unavailableViewLogs || 0,
     syncStatus: settleResult?.status || "ok",
     releasedUsersCount: releaseResult?.releasedUsersCount || 0,
     releasedHoldsCount: releaseResult?.releasedHoldsCount || 0,
@@ -553,14 +554,13 @@ export async function runFullMonitoringCycle() {
 }
 
 async function executePassiveCycleBody(now, includeChannelPermissions, force) {
-  inMemoryLastSyncAt = now;
   inMemoryCycleStartedAt = now;
 
   await query(
     `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
      VALUES ('monitoring_lock', $1::jsonb, NOW())
      ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-    [JSON.stringify({ lastRunAt: now, startedAt: now, forced: Boolean(force) })]
+    [JSON.stringify({ lastRunAt: inMemoryLastSyncAt || now, startedAt: now, forced: Boolean(force) })]
   ).catch((lockErr) => {
     console.warn(
       "[TG-Ads Passive Monitoring lock update warning]:",
@@ -580,6 +580,8 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
     }
 
     const finishedAt = Date.now();
+    inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, finishedAt);
+
     await query(
       `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
        VALUES ('monitoring_lock', $1::jsonb, NOW())
@@ -594,6 +596,7 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
       checkedChannels,
       activatedCampaignsCount: schedResult?.activatedCount || 0,
       syncedLogs: settleResult?.syncedLogs || 0,
+      unavailableViewLogs: settleResult?.unavailableViewLogs || 0,
       releasedUsersCount: releaseResult?.releasedUsersCount || 0,
       unlockedRewardsCount: rewardResult?.unlockedCount || 0
     };
@@ -690,6 +693,8 @@ export async function triggerPassiveMonitoringIfDue({
         dueErr?.message || dueErr
       );
     }
+  } else if (inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, now)) {
+    inMemoryCycleStartedAt = 0;
   }
 
   const runPromise = executePassiveCycleBody(now, includeChannelPermissions, force);
@@ -712,16 +717,17 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
   }
 
   const forced = isForceSyncRequested(req);
-  if (forced) {
+  if (forced && inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, Date.now())) {
     inMemoryCycleStartedAt = 0;
   }
 
-  inMemoryLastSyncAt = Date.now();
   const viewSync = await runFullMonitoringCycle();
+  inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, Date.now());
   res.json({
     ok: true,
     forced,
     syncedLogs: viewSync.syncedLogs,
+    unavailableViewLogs: viewSync.unavailableViewLogs,
     releasedUsersCount: viewSync.releasedUsersCount,
     unlockedRewardsCount: viewSync.unlockedRewardsCount,
     timestamp: Date.now()
