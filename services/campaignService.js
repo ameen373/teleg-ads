@@ -50,6 +50,14 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
+function parseNonNegativeIntSafe(rawValue) {
+  if (rawValue === null || rawValue === undefined || rawValue === "") return null;
+  if (typeof rawValue === "boolean") return null;
+  const num = Number(rawValue);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.floor(num);
+}
+
 export function detectMediaKind(mimeType = "", fileName = "") {
   const cleanMime = String(mimeType || "").trim().toLowerCase();
   const cleanName = String(fileName || "").trim().toLowerCase();
@@ -1052,16 +1060,17 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
       disable_notification: true
     });
 
-    if (typeof forwarded?.views === "number" && Number.isFinite(forwarded.views)) {
+    const parsedViews = parseNonNegativeIntSafe(forwarded?.views);
+    if (parsedViews !== null) {
       return {
-        views: Math.max(0, Math.floor(Number(forwarded.views))),
+        views: parsedViews,
         deletedFromChannel: false,
         reason: "ok"
       };
     }
 
     console.warn(
-      `[TG-Ads fetchForwardedMessageViews warning] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}): Telegram response did not include numeric views field.`
+      `[TG-Ads fetchForwardedMessageViews warning] (log=${logId}, checkChat=${checkChatId}, from=${channelChatId}, msg=${messageId}): Telegram response did not include valid numeric views field.`
     );
     return { views: null, deletedFromChannel: false, reason: "views_unavailable" };
   } catch (err) {
@@ -1089,6 +1098,48 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
       });
     }
   }
+}
+
+async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncReason = null, currentViewsValue = null) {
+  await withTransaction(async (client) => {
+    const res = await query(
+      `SELECT id, views, status, extra FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
+      [logId],
+      client
+    );
+    if (res.rows.length === 0) return;
+
+    const row = res.rows[0];
+    if (String(row.status || "").toLowerCase() !== "published") return;
+
+    const prevExtra = parseJsonSafe(row.extra, {});
+    const nextExtra = {
+      ...prevExtra,
+      lastCheckedAt: checkTimestamp,
+      lastViewSyncAt: checkTimestamp,
+      updatedAt: checkTimestamp
+    };
+    if (viewSyncReason) {
+      nextExtra.lastViewSyncReason = viewSyncReason;
+    } else if (prevExtra.lastViewSyncReason) {
+      nextExtra.lastViewSyncReason = null;
+    }
+
+    const nextViews =
+      currentViewsValue !== null && currentViewsValue !== undefined
+        ? Math.max(0, Number(currentViewsValue) || 0)
+        : Math.max(0, Number(row.views) || 0);
+
+    await query(
+      `UPDATE ${Tables.POST_LOGS}
+       SET views = $2,
+           extra = $3::jsonb,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [logId, nextViews, JSON.stringify(nextExtra)],
+      client
+    );
+  });
 }
 
 export async function syncViewsAndSettle() {
@@ -1237,6 +1288,8 @@ export async function syncViewsAndSettle() {
         reason: fetchReason
       } = await fetchForwardedMessageViews(channel.chatId, log.messageId, log.id);
 
+      const attemptTimestamp = Date.now();
+
       if (deletedFromChannel) {
         const baseExtra = parseJsonSafe(rawRow.extra, {});
         await query(
@@ -1250,8 +1303,10 @@ export async function syncViewsAndSettle() {
             JSON.stringify({
               ...baseExtra,
               deletedFromChannel: true,
-              lastCheckedAt: Date.now(),
-              updatedAt: Date.now()
+              lastCheckedAt: attemptTimestamp,
+              lastViewSyncAt: attemptTimestamp,
+              lastViewSyncReason: "message_missing",
+              updatedAt: attemptTimestamp
             })
           ]
         ).catch((updateErr) => {
@@ -1267,8 +1322,9 @@ export async function syncViewsAndSettle() {
         continue;
       }
 
-      if (typeof forwardedViews === "number" && Number.isFinite(forwardedViews)) {
-        const cumulativeViews = previousRunViews + Math.max(0, forwardedViews);
+      const parsedForwardedViews = parseNonNegativeIntSafe(forwardedViews);
+      if (parsedForwardedViews !== null) {
+        const cumulativeViews = previousRunViews + parsedForwardedViews;
         currentViews = Math.max(previousRecordedViews, cumulativeViews, currentViews);
       } else if (fetchReason && fetchReason !== "ok") {
         console.warn(
@@ -1277,7 +1333,19 @@ export async function syncViewsAndSettle() {
       }
 
       const newViews = Math.max(0, currentViews - previousRecordedViews);
-      if (newViews <= 0) continue;
+      if (newViews <= 0) {
+        await touchPostLogViewSyncTimestamps(
+          log.id,
+          attemptTimestamp,
+          parsedForwardedViews === null ? (fetchReason || "views_unavailable") : null,
+          currentViews
+        ).catch((touchErr) => {
+          console.warn(
+            `[TG-Ads syncViewsAndSettle warning] (log=${log.id}): Failed updating lastCheckedAt/lastViewSyncAt -> ${touchErr?.message || touchErr}`
+          );
+        });
+        continue;
+      }
 
       const now = new Date();
       const nowIso = now.toISOString();
@@ -1306,13 +1374,38 @@ export async function syncViewsAndSettle() {
 
         const freshLogRaw = logTxRes.rows[0];
         const freshLogData = mapPostLogRow(freshLogRaw);
+        const prevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
         const latestCountedViews = Math.max(
           0,
           Number(freshLogData.countedViews ?? freshLogData.trackedViews ?? previousRunViews)
         );
         const effectiveCurrentViews = Math.max(latestCountedViews, currentViews);
         const deltaViews = Math.max(0, effectiveCurrentViews - latestCountedViews);
-        if (deltaViews <= 0) return;
+
+        if (deltaViews <= 0) {
+          await query(
+            `UPDATE ${Tables.POST_LOGS}
+             SET views = $2,
+                 extra = $3::jsonb,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [
+              log.id,
+              effectiveCurrentViews,
+              JSON.stringify({
+                ...prevLogExtra,
+                countedViews: effectiveCurrentViews,
+                trackedViews: effectiveCurrentViews,
+                lastCheckedAt: checkTimestamp,
+                lastViewSyncAt: checkTimestamp,
+                lastViewSyncReason: null,
+                updatedAt: checkTimestamp
+              })
+            ],
+            client
+          );
+          return;
+        }
 
         const campData = mapCampaignRow(campTxRes.rows[0]);
         const freshCampStatus = String(campData.status || "").toLowerCase();
@@ -1426,7 +1519,6 @@ export async function syncViewsAndSettle() {
           Number(freshLogData.settledAmount ?? freshLogRaw.earned_usd ?? 0)
         );
         const nextSettledAmount = roundMoney(prevSettledAmount + chargeableCost);
-        const prevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
 
         await query(
           `UPDATE ${Tables.POST_LOGS}
@@ -1447,6 +1539,7 @@ export async function syncViewsAndSettle() {
               settledAmount: nextSettledAmount,
               lastCheckedAt: checkTimestamp,
               lastViewSyncAt: checkTimestamp,
+              lastViewSyncReason: null,
               updatedAt: checkTimestamp
             })
           ],
