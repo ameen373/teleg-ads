@@ -17,14 +17,8 @@ const expandedChannelIds = new Set();
 
 let latestChannelsState = {
   channels: [],
-  preselectedCampaignChannelIds: [],
-  liveStats: null,
-  lastSyncedAt: null
+  preselectedCampaignChannelIds: []
 };
-
-let globalLiveStatsIntervalId = null;
-let globalLanguageWatcherIntervalId = null;
-let lastObservedLang = null;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -148,68 +142,12 @@ function getChannelSubscribersCount(ch) {
 
 function getChannelViewsDelivered(ch) {
   const val = ch?.totalViewsDelivered ?? ch?.viewsDelivered ?? ch?.totalViews ?? 0;
-  const num = Number(val);
-  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+  return Number.isFinite(Number(val)) ? Number(val) : 0;
 }
 
 function getChannelEarnedUsd(ch) {
   const val = ch?.totalEarned ?? ch?.totalEarnedUsd ?? ch?.earnedUsd ?? 0;
-  const num = Number(val);
-  return Number.isFinite(num) ? num : 0;
-}
-
-function getChannelCpmPrice(ch) {
-  const raw = ch?.cpmPrice ?? ch?.cpm ?? ch?.pricePer1k ?? null;
-  if (raw === undefined || raw === null || raw === "") return null;
-  const num = Number(raw);
-  return Number.isFinite(num) && num > 0 ? num : null;
-}
-
-function formatIntegerViews(views) {
-  const safeInt = Number.isFinite(Number(views))
-    ? Math.max(0, Math.round(Number(views)))
-    : 0;
-  try {
-    return safeInt.toLocaleString("en-US", { maximumFractionDigits: 0 });
-  } catch {
-    return String(safeInt);
-  }
-}
-
-function formatExactUsd(amount) {
-  const num = Number(amount);
-  const safeNum = Number.isFinite(num) ? num : 0;
-  if (safeNum === 0) return "$0.000000";
-  const absVal = Math.abs(safeNum);
-  const sign = safeNum < 0 ? "-" : "";
-  if (absVal < 0.01) {
-    return `${sign}$${absVal.toFixed(6)}`;
-  }
-  return `${sign}$${absVal.toFixed(6).replace(/0+$/, "").replace(/\.$/, "") || "0.000000"}`;
-}
-
-function formatShortUsd(amount) {
-  const num = Number(amount);
-  const safeNum = Number.isFinite(num) ? num : 0;
-  return `$${safeNum.toFixed(2)}`;
-}
-
-function formatSyncClock(timestampMs) {
-  const date = timestampMs ? new Date(timestampMs) : new Date();
-  if (Number.isNaN(date.getTime())) return "--:--";
-  try {
-    const lang = typeof getLang === "function" ? getLang() : "ar";
-    return date.toLocaleTimeString(lang === "ar" ? "ar-EG" : "en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit"
-    });
-  } catch {
-    const hh = String(date.getHours()).padStart(2, "0");
-    const mm = String(date.getMinutes()).padStart(2, "0");
-    const ss = String(date.getSeconds()).padStart(2, "0");
-    return `${hh}:${mm}:${ss}`;
-  }
+  return Number.isFinite(Number(val)) ? Number(val) : 0;
 }
 
 function getValidChannelPhotoUrl(ch) {
@@ -314,395 +252,10 @@ function getAuthHeaders(userId = "") {
   return headers;
 }
 
-function computePublisherMetrics(channels = [], liveStats = null) {
-  const registered = (Array.isArray(channels) ? channels : []).filter(isRegisteredChannel);
-
-  let sumViews = 0;
-  let sumEarned = 0;
-  let cpmSum = 0;
-  let cpmCount = 0;
-  let approvedOrActiveCount = 0;
-
-  registered.forEach((ch) => {
-    sumViews += getChannelViewsDelivered(ch);
-    sumEarned += getChannelEarnedUsd(ch);
-    const cpm = getChannelCpmPrice(ch);
-    if (cpm !== null) {
-      cpmSum += cpm;
-      cpmCount += 1;
-    }
-    const st = String(ch?.status || "").toLowerCase();
-    if (st === "approved" || st === "active") {
-      approvedOrActiveCount += 1;
-    }
-  });
-
-  const payloadViewsRaw =
-    liveStats?.totalViewsDelivered ??
-    liveStats?.totalViews ??
-    liveStats?.viewsDelivered ??
-    liveStats?.publisherViews ??
-    null;
-  const payloadViews =
-    payloadViewsRaw !== null && Number.isFinite(Number(payloadViewsRaw))
-      ? Math.max(0, Math.round(Number(payloadViewsRaw)))
-      : null;
-
-  const totalViews =
-    payloadViews !== null && payloadViews > 0 ? payloadViews : sumViews > 0 ? sumViews : (payloadViews ?? 0);
-
-  const payloadEarnedRaw =
-    liveStats?.totalEarned ??
-    liveStats?.totalEarnedUsd ??
-    liveStats?.publisherEarnings ??
-    liveStats?.earnedUsd ??
-    null;
-  const payloadEarned =
-    payloadEarnedRaw !== null && Number.isFinite(Number(payloadEarnedRaw))
-      ? Number(payloadEarnedRaw)
-      : null;
-
-  const totalEarned =
-    payloadEarned !== null && payloadEarned > 0
-      ? payloadEarned
-      : sumEarned > 0
-        ? sumEarned
-        : (payloadEarned ?? 0);
-
-  const avgEcpmRaw =
-    liveStats?.avgEcpm ??
-    liveStats?.averageEcpm ??
-    liveStats?.avgCpm ??
-    null;
-  const avgEcpm =
-    avgEcpmRaw !== null && Number.isFinite(Number(avgEcpmRaw)) && Number(avgEcpmRaw) > 0
-      ? Number(avgEcpmRaw)
-      : cpmCount > 0
-        ? cpmSum / cpmCount
-        : totalViews > 0 && totalEarned > 0
-          ? (totalEarned / totalViews) * 1000
-          : 0;
-
-  const singleViewExact =
-    totalViews > 0
-      ? totalEarned / totalViews
-      : avgEcpm > 0
-        ? avgEcpm / 1000
-        : 0;
-
-  const returnRateRaw =
-    liveStats?.returnRate ??
-    liveStats?.retentionRate ??
-    liveStats?.viewReturnRate ??
-    null;
-  const returnRatePct =
-    returnRateRaw !== null && Number.isFinite(Number(returnRateRaw))
-      ? Math.min(100, Math.max(0, Number(returnRateRaw) <= 1 ? Number(returnRateRaw) * 100 : Number(returnRateRaw)))
-      : registered.length > 0
-        ? Math.min(100, Math.round((approvedOrActiveCount / registered.length) * 100))
-        : 0;
-
-  return {
-    totalViews,
-    totalEarned,
-    avgEcpm,
-    singleViewExact,
-    returnRatePct,
-    registeredCount: registered.length,
-    approvedOrActiveCount,
-    channels: registered
-  };
-}
-
-function ensurePublisherBoardStructure(boardEl) {
-  if (!boardEl) return;
-
-  if (!document.getElementById("publisher-kpi-grid")) {
-    const kpiGrid = document.createElement("div");
-    kpiGrid.id = "publisher-kpi-grid";
-    kpiGrid.className = "stats-grid mb-12";
-    kpiGrid.innerHTML = `
-      <div class="stat-card glass-panel">
-        <span class="stat-label" data-i18n="totalImpressionsViewsLabel">${escapeHtml(
-          safeTranslate("totalImpressionsViewsLabel", "Total Views")
-        )}</span>
-        <strong class="stat-value" id="pub-stat-total-views">0</strong>
-        <small class="hint-text" id="pub-stat-single-view">${escapeHtml(
-          safeTranslate("singleViewHighlightLabel", "Single View Value (1 view)")
-        )}: $0.000000</small>
-      </div>
-      <div class="stat-card glass-panel">
-        <span class="stat-label" data-i18n="totalPublisherEarningsLabel">${escapeHtml(
-          safeTranslate("totalPublisherEarningsLabel", "Total Channel Earnings")
-        )}</span>
-        <strong class="stat-value highlight-success" id="pub-stat-total-earned">$0.000000</strong>
-        <small class="hint-text" id="pub-stat-exact-earnings" data-i18n="exactPrecisionLabel">${escapeHtml(
-          safeTranslate("exactPrecisionLabel", "Exact Value (Up to 6 decimals)")
-        )}</small>
-      </div>
-      <div class="stat-card glass-panel">
-        <span class="stat-label" data-i18n="avgEcpmLabel">${escapeHtml(
-          safeTranslate("avgEcpmLabel", "Avg. eCPM")
-        )}</span>
-        <strong class="stat-value" id="pub-stat-avg-ecpm">$0.00 / 1K</strong>
-        <small class="hint-text" id="pub-stat-active-channels">0</small>
-      </div>
-      <div class="stat-card glass-panel">
-        <span class="stat-label" data-i18n="returnRateLabel">${escapeHtml(
-          safeTranslate("returnRateLabel", "Return Rate")
-        )}</span>
-        <strong class="stat-value" id="pub-stat-return-rate">0%</strong>
-        <small class="hint-text" data-i18n="autoSyncEveryMinuteLabel">${escapeHtml(
-          safeTranslate("autoSyncEveryMinuteLabel", "Auto-sync every 1 minute (1m)")
-        )}</small>
-      </div>
-    `;
-    boardEl.appendChild(kpiGrid);
-  }
-
-  if (!document.getElementById("publisher-performance-summary")) {
-    const summaryEl = document.createElement("div");
-    summaryEl.id = "publisher-performance-summary";
-    summaryEl.className = "item-card";
-    summaryEl.innerHTML = `
-      <div class="item-top mb-12">
-        <strong data-i18n="performanceSummaryTitle">${escapeHtml(
-          safeTranslate("performanceSummaryTitle", "Performance Summary")
-        )}</strong>
-        <span id="publisher-performance-ratio-text" class="hint-text">0%</span>
-      </div>
-      <div id="publisher-visual-chart" class="cards-stack"></div>
-    `;
-    boardEl.appendChild(summaryEl);
-  }
-}
-
-export function renderPublisherAnalyticsBoard(channels = latestChannelsState.channels, liveStats = latestChannelsState.liveStats) {
-  const sectionChannels = document.getElementById("section-channels");
-  if (!sectionChannels) return;
-
-  let boardEl = document.getElementById("publisher-analytics-board");
-  if (!boardEl) {
-    boardEl = document.createElement("div");
-    boardEl.id = "publisher-analytics-board";
-    boardEl.className = "collapsible-panel glass-panel mb-12";
-    boardEl.innerHTML = `
-      <div class="item-top mb-12">
-        <div class="row-gap">
-          <strong data-i18n="publisherAnalyticsTitle">${escapeHtml(
-            safeTranslate("publisherAnalyticsTitle", "Publisher Stats")
-          )}</strong>
-          <span id="publisher-live-badge" class="status-pill status-approved">${escapeHtml(
-            safeTranslate("liveStatusBadge", "LIVE • Real-time")
-          )}</span>
-        </div>
-        <div class="row-gap">
-          <span id="publisher-sync-interval-badge" class="pill">${escapeHtml(
-            safeTranslate("autoSyncInterval1mBadge", "Auto-sync 1m")
-          )}</span>
-          <span id="publisher-last-sync-time" class="hint-text">${escapeHtml(
-            formatSyncClock(latestChannelsState.lastSyncedAt)
-          )}</span>
-          <button id="btn-sync-publisher-stats" class="secondary-btn btn-sm" type="button">${escapeHtml(
-            safeTranslate("syncNowBtn", "Sync Now")
-          )}</button>
-        </div>
-      </div>
-    `;
-
-    const myChannelsPanel = document.getElementById("my-channels-panel");
-    const addPanel = document.getElementById("add-channel-panel");
-    if (addPanel && addPanel.parentElement === sectionChannels) {
-      sectionChannels.insertBefore(boardEl, addPanel);
-    } else if (myChannelsPanel && myChannelsPanel.parentElement === sectionChannels) {
-      sectionChannels.insertBefore(boardEl, myChannelsPanel);
-    } else {
-      sectionChannels.appendChild(boardEl);
-    }
-  }
-
-  ensurePublisherBoardStructure(boardEl);
-
-  const metrics = computePublisherMetrics(channels, liveStats);
-
-  const liveBadgeEl = document.getElementById("publisher-live-badge");
-  if (liveBadgeEl) {
-    liveBadgeEl.textContent = safeTranslate("liveStatusBadge", "LIVE • Real-time");
-  }
-
-  const intervalBadgeEl = document.getElementById("publisher-sync-interval-badge");
-  if (intervalBadgeEl) {
-    intervalBadgeEl.textContent = safeTranslate("autoSyncInterval1mBadge", "Auto-sync 1m");
-  }
-
-  const lastSyncEl = document.getElementById("publisher-last-sync-time");
-  if (lastSyncEl) {
-    lastSyncEl.textContent = formatSyncClock(latestChannelsState.lastSyncedAt || Date.now());
-  }
-
-  const syncBtnEl = document.getElementById("btn-sync-publisher-stats");
-  if (syncBtnEl) {
-    syncBtnEl.textContent = safeTranslate("syncNowBtn", "Sync Now");
-    bindOnceListener(syncBtnEl, "pubSyncBound", "click", async () => {
-      syncBtnEl.disabled = true;
-      try {
-        await syncLiveChannelStats(activeUserId || "", FORCE_SYNC_OPTIONS);
-        showToast(safeTranslate("statsSyncedToast", "Statistics synced"));
-      } catch (err) {
-        showToast(getErrorMessage(err));
-      } finally {
-        syncBtnEl.disabled = false;
-      }
-    });
-  }
-
-  const viewsEl = document.getElementById("pub-stat-total-views");
-  if (viewsEl) {
-    viewsEl.textContent = formatIntegerViews(metrics.totalViews);
-  }
-
-  const singleViewEl = document.getElementById("pub-stat-single-view");
-  if (singleViewEl) {
-    const singleLabel = safeTranslate("singleViewHighlightLabel", "Single View Value (1 view)");
-    singleViewEl.textContent = `${singleLabel}: ${formatExactUsd(metrics.singleViewExact)}`;
-  }
-
-  const earnedEl = document.getElementById("pub-stat-total-earned");
-  if (earnedEl) {
-    earnedEl.textContent = formatExactUsd(metrics.totalEarned);
-  }
-
-  const exactEarningsEl = document.getElementById("pub-stat-exact-earnings");
-  if (exactEarningsEl) {
-    const exactLabel = safeTranslate("exactPrecisionLabel", "Exact Value (Up to 6 decimals)");
-    exactEarningsEl.textContent = `${exactLabel} • ${formatExactUsd(metrics.totalEarned)}`;
-  }
-
-  const avgEcpmEl = document.getElementById("pub-stat-avg-ecpm");
-  if (avgEcpmEl) {
-    avgEcpmEl.textContent = `${formatShortUsd(metrics.avgEcpm)} / 1K`;
-  }
-
-  const activeChannelsEl = document.getElementById("pub-stat-active-channels");
-  if (activeChannelsEl) {
-    const activeWord = safeTranslate("activeChannelsCountLabel", "Active Channels");
-    activeChannelsEl.textContent = `${activeWord}: ${metrics.approvedOrActiveCount} / ${metrics.registeredCount}`;
-  }
-
-  const returnRateEl = document.getElementById("pub-stat-return-rate");
-  if (returnRateEl) {
-    returnRateEl.textContent = `${Math.round(metrics.returnRatePct)}%`;
-  }
-
-  const ratioTextEl = document.getElementById("publisher-performance-ratio-text");
-  if (ratioTextEl) {
-    ratioTextEl.textContent = `${formatIntegerViews(metrics.totalViews)} ${safeTranslate(
-      "viewsWord",
-      "views"
-    )} • ${formatExactUsd(metrics.totalEarned)}`;
-  }
-
-  const chartEl = document.getElementById("publisher-visual-chart");
-  if (chartEl) {
-    if (!metrics.channels.length) {
-      chartEl.innerHTML = `<p class="hint-text">${escapeHtml(
-        safeTranslate("empty_channels", "No channels registered in TG Ads yet.")
-      )}</p>`;
-    } else {
-      const maxViews = Math.max(
-        1,
-        ...metrics.channels.map((ch) => getChannelViewsDelivered(ch))
-      );
-      const viewsWord = escapeHtml(safeTranslate("viewsWord", "views"));
-      const singleViewShort = escapeHtml(safeTranslate("singleViewShort", "1 view"));
-
-      chartEl.innerHTML = metrics.channels
-        .slice(0, 6)
-        .map((ch) => {
-          const chViews = getChannelViewsDelivered(ch);
-          const chEarned = getChannelEarnedUsd(ch);
-          const chSingle = chViews > 0 ? chEarned / chViews : (getChannelCpmPrice(ch) || 0) / 1000;
-          const pct = Math.max(4, Math.min(100, Math.round((chViews / maxViews) * 100)));
-          const title = escapeHtml(getChannelDisplayTitle(ch, true));
-
-          return `
-            <div class="tg-progress-item">
-              <div class="tg-progress-meta">
-                <span class="tg-progress-label">${title}</span>
-                <span class="tg-progress-value">${escapeHtml(
-                  formatIntegerViews(chViews)
-                )} ${viewsWord} • ${escapeHtml(formatExactUsd(chEarned))}</span>
-              </div>
-              <div class="tg-progress-track">
-                <div class="tg-progress-fill is-success" style="width:${pct}%"></div>
-              </div>
-              <div class="hint-text" style="margin-top:2px;">${singleViewShort}: ${escapeHtml(
-                formatExactUsd(chSingle)
-              )}</div>
-            </div>
-          `;
-        })
-        .join("");
-    }
-  }
-}
-
-function clearGlobalTimers() {
-  if (globalLiveStatsIntervalId) {
-    clearInterval(globalLiveStatsIntervalId);
-    globalLiveStatsIntervalId = null;
-  }
-  if (globalLanguageWatcherIntervalId) {
-    clearInterval(globalLanguageWatcherIntervalId);
-    globalLanguageWatcherIntervalId = null;
-  }
-}
-
-function startGlobalBackgroundWatchers() {
-  const currentLang = typeof getLang === "function" ? getLang() : document.documentElement?.lang || "ar";
-  if (lastObservedLang === null) {
-    lastObservedLang = currentLang;
-  }
-
-  if (!globalLanguageWatcherIntervalId && typeof document !== "undefined") {
-    globalLanguageWatcherIntervalId = setInterval(() => {
-      const nextLang =
-        typeof getLang === "function"
-          ? getLang()
-          : document.documentElement?.lang || "ar";
-      if (nextLang !== lastObservedLang) {
-        lastObservedLang = nextLang;
-        renderMyChannelsListElement(
-          document.getElementById("my-channels-list"),
-          latestChannelsState.channels
-        );
-        renderPublisherAnalyticsBoard(
-          latestChannelsState.channels,
-          latestChannelsState.liveStats
-        );
-      }
-    }, 1000);
-  }
-
-  if (!globalLiveStatsIntervalId) {
-    globalLiveStatsIntervalId = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
-        return;
-      }
-      const uid = String(activeUserId || "").trim();
-      if (uid) {
-        syncLiveChannelStats(uid, FORCE_SYNC_OPTIONS).catch(() => {});
-      }
-    }, LIVE_STATS_INTERVAL_MS);
-  }
-}
-
 export function getActiveChannelsState() {
   return {
     channels: [...latestChannelsState.channels],
-    preselectedCampaignChannelIds: [...latestChannelsState.preselectedCampaignChannelIds],
-    liveStats: latestChannelsState.liveStats,
-    lastSyncedAt: latestChannelsState.lastSyncedAt
+    preselectedCampaignChannelIds: [...latestChannelsState.preselectedCampaignChannelIds]
   };
 }
 
@@ -814,7 +367,7 @@ function hasChannelStatsChanged(prevList = [], nextList = []) {
     if (!oldCh) return true;
     return (
       getChannelViewsDelivered(oldCh) !== getChannelViewsDelivered(ch) ||
-      getChannelEarnedUsd(oldCh).toFixed(6) !== getChannelEarnedUsd(ch).toFixed(6) ||
+      getChannelEarnedUsd(oldCh).toFixed(4) !== getChannelEarnedUsd(ch).toFixed(4) ||
       getChannelSubscribersCount(oldCh) !== getChannelSubscribersCount(ch) ||
       String(oldCh?.status || "") !== String(ch?.status || "") ||
       String(oldCh?.cpmPrice ?? "") !== String(ch?.cpmPrice ?? "")
@@ -847,36 +400,28 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
     const matched = statsById.get(id) || (perChannelMap ? perChannelMap[id] : null);
     if (!matched) return ch;
 
-    const nextViewsRaw =
+    const nextViews =
       matched.totalViewsDelivered ??
       matched.viewsDelivered ??
       matched.totalViews ??
       ch.totalViewsDelivered;
-    const nextEarnedRaw =
+    const nextEarned =
       matched.totalEarned ??
       matched.totalEarnedUsd ??
       matched.earnedUsd ??
       ch.totalEarned;
 
-    const parsedViews = Number(nextViewsRaw);
-    const parsedEarned = Number(nextEarnedRaw);
-
     return {
       ...ch,
-      ...(Number.isFinite(parsedViews)
-        ? { totalViewsDelivered: Math.max(0, Math.round(parsedViews)) }
-        : {}),
-      ...(Number.isFinite(parsedEarned) ? { totalEarned: parsedEarned } : {}),
-      ...(matched.subscribers !== undefined && Number.isFinite(Number(matched.subscribers))
-        ? { subscribers: Number(matched.subscribers) }
-        : {}),
+      ...(nextViews !== undefined ? { totalViewsDelivered: Number(nextViews) } : {}),
+      ...(nextEarned !== undefined ? { totalEarned: Number(nextEarned) } : {}),
+      ...(matched.subscribers !== undefined ? { subscribers: Number(matched.subscribers) } : {}),
       ...(matched.status !== undefined ? { status: matched.status } : {})
     };
   });
 }
 
 function renderMyChannelsListElement(container, channels) {
-  renderPublisherAnalyticsBoard(channels, latestChannelsState.liveStats);
   if (!container) return;
 
   // الحفاظ على قيم القوائم المنسدلة المفتوحة حالياً أثناء إعادة الرسم حتى لا تُغلق التفاصيل
@@ -917,7 +462,6 @@ function renderMyChannelsListElement(container, channels) {
   const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
   const deliveredViewsLabel = escapeHtml(safeTranslate("channelDeliveredViewsLabel", "Views delivered"));
   const earningsLabel = escapeHtml(safeTranslate("channelEarningsLabel", "Earnings"));
-  const exactValueLabel = escapeHtml(safeTranslate("exactValueLabel", "Exact value"));
   const botAdminPermLabel = escapeHtml(safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission"));
   const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
   const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
@@ -933,7 +477,7 @@ function renderMyChannelsListElement(container, channels) {
       const displayTitle = getChannelDisplayTitle(ch, true);
       const title = escapeHtml(displayTitle);
       const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
-      const subscribers = formatIntegerViews(getChannelSubscribersCount(ch));
+      const subscribers = getChannelSubscribersCount(ch);
       const hasCpm =
         ch?.cpmPrice !== undefined &&
         ch?.cpmPrice !== null &&
@@ -946,9 +490,7 @@ function renderMyChannelsListElement(container, channels) {
       const lang = escapeHtml(ch?.language || safeTranslate("notSpecified", "Not specified"));
       const category = escapeHtml(getCategoryLabel(ch?.category));
       const views = getChannelViewsDelivered(ch);
-      const viewsFormatted = escapeHtml(formatIntegerViews(views));
-      const earnedNum = getChannelEarnedUsd(ch);
-      const earnedExactFormatted = escapeHtml(formatExactUsd(earnedNum));
+      const earned = getChannelEarnedUsd(ch).toFixed(2);
       const safeId = escapeHtml(chId);
       const botAdminOk = isBotAdminInChannel(ch);
       const publishHereBtnHtml = buildPublishHereButtonHtml(
@@ -981,7 +523,7 @@ function renderMyChannelsListElement(container, channels) {
 
           <p class="hint-text">${subscribersLabel}: ${subscribers} | ${cpmPer1kLabel}: ${cpmText}</p>
           <p class="hint-text">${languageLabel}: ${lang} | ${categoryLabel}: ${category}</p>
-          <p class="hint-text">${deliveredViewsLabel}: <strong>${viewsFormatted}</strong> | ${earningsLabel}: <strong>${earnedExactFormatted}</strong> (${exactValueLabel})</p>
+          <p class="hint-text">${deliveredViewsLabel}: ${views} | ${earningsLabel}: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
             <div>${botAdminPermLabel}: <strong>${botAdminOk ? yesLabel : noLabel}</strong></div>
@@ -1009,23 +551,15 @@ function renderMyChannelsListElement(container, channels) {
     .join("");
 }
 
-export async function syncLiveChannelStats(userId = "", options = FORCE_SYNC_OPTIONS) {
+export async function syncLiveChannelStats(userId = "") {
   try {
     const uid = String(userId || activeUserId || "").trim();
-    if (!uid) {
-      renderPublisherAnalyticsBoard(latestChannelsState.channels, latestChannelsState.liveStats);
-      return null;
-    }
+    if (!uid) return null;
     activeUserId = uid;
 
-    const syncOpts =
-      options && typeof options === "object"
-        ? { ...options, forceSync: options.forceSync !== false }
-        : FORCE_SYNC_OPTIONS;
-
     const [liveData, freshChannelsRes] = await Promise.all([
-      fetchLiveStats(uid, syncOpts).catch(() => null),
-      fetchMyChannels(uid, syncOpts).catch(() => null)
+      fetchLiveStats(uid, PASSIVE_SYNC_OPTIONS).catch(() => null),
+      fetchMyChannels(uid, PASSIVE_SYNC_OPTIONS).catch(() => null)
     ]);
 
     const freshChannels = Array.isArray(freshChannelsRes?.channels)
@@ -1037,27 +571,16 @@ export async function syncLiveChannelStats(userId = "", options = FORCE_SYNC_OPT
       ? mergeChannelsWithLiveStats(baseChannels, liveData).filter(isRegisteredChannel)
       : baseChannels;
 
-    if (liveData && typeof liveData === "object") {
-      latestChannelsState.liveStats = liveData;
-    }
-    latestChannelsState.lastSyncedAt = Date.now();
-
     if (hasChannelStatsChanged(latestChannelsState.channels, nextChannels)) {
       latestChannelsState.channels = nextChannels;
       renderMyChannelsListElement(
         document.getElementById("my-channels-list"),
         latestChannelsState.channels
       );
-    } else {
-      renderPublisherAnalyticsBoard(
-        latestChannelsState.channels,
-        latestChannelsState.liveStats
-      );
     }
 
     return liveData || (freshChannels ? { channels: nextChannels } : null);
   } catch {
-    renderPublisherAnalyticsBoard(latestChannelsState.channels, latestChannelsState.liveStats);
     return null;
   }
 }
@@ -1068,10 +591,6 @@ export async function loadAndRenderMyChannels(userId) {
     const data = await fetchMyChannels(activeUserId || userId, FORCE_SYNC_OPTIONS);
     const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
     latestChannelsState.channels = rawChannels.filter(isRegisteredChannel);
-    if (data && typeof data === "object" && data.liveStats) {
-      latestChannelsState.liveStats = data.liveStats;
-    }
-    latestChannelsState.lastSyncedAt = Date.now();
     renderMyChannelsListElement(
       document.getElementById("my-channels-list"),
       latestChannelsState.channels
@@ -1082,8 +601,6 @@ export async function loadAndRenderMyChannels(userId) {
 }
 
 export function initChannelsModule(apiServiceOrCtx) {
-  clearGlobalTimers();
-
   const isContextObj =
     apiServiceOrCtx &&
     typeof apiServiceOrCtx === "object" &&
@@ -1135,8 +652,6 @@ export function initChannelsModule(apiServiceOrCtx) {
   let lastNotifiedDetectionErrorKey = "";
 
   resetChannelSetupInputsWithoutDefaults();
-  renderPublisherAnalyticsBoard(moduleState.channels, moduleState.liveStats);
-  startGlobalBackgroundWatchers();
 
   function resolveUserId() {
     if (isContextObj && apiServiceOrCtx.userId) {
@@ -1268,17 +783,12 @@ export function initChannelsModule(apiServiceOrCtx) {
       isRegisteredChannel
     );
 
-    moduleState.liveStats = liveData;
-    moduleState.lastSyncedAt = Date.now();
-
     if (hasChannelStatsChanged(prevChannels, nextChannels)) {
       moduleState.channels = nextChannels;
       if (isContextObj) {
         apiServiceOrCtx.myChannels = nextChannels;
       }
       renderMyChannelsList();
-    } else {
-      renderPublisherAnalyticsBoard(moduleState.channels, moduleState.liveStats);
     }
   }
 
@@ -1293,7 +803,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
       const uid = resolveUserId();
       if (uid) {
-        syncLiveChannelStats(uid, FORCE_SYNC_OPTIONS).catch(() => {});
+        syncLiveChannelStats(uid).catch(() => {});
       }
     });
   }
@@ -1307,7 +817,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         if (document.visibilityState === "visible") {
           const uid = resolveUserId();
           if (uid) {
-            syncLiveChannelStats(uid, FORCE_SYNC_OPTIONS).catch(() => {});
+            syncLiveChannelStats(uid).catch(() => {});
           }
         }
       });
@@ -1324,7 +834,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
       const uid = resolveUserId();
       if (uid) {
-        syncLiveChannelStats(uid, FORCE_SYNC_OPTIONS).catch(() => {});
+        syncLiveChannelStats(uid).catch(() => {});
       }
     }, LIVE_STATS_INTERVAL_MS);
   }
@@ -1489,7 +999,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     const title = escapeHtml(displayTitle);
     const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
     const username = escapeHtml(getChannelUsernameText(ch));
-    const subs = formatIntegerViews(getChannelSubscribersCount(ch));
+    const subs = getChannelSubscribersCount(ch);
     const isAdmin = isBotAdminInChannel(ch);
     const adminBadgeText = escapeHtml(
       isAdmin
@@ -1576,9 +1086,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       const opt = document.createElement("option");
       const val = getChannelId(ch);
       opt.value = val;
-      opt.textContent = `${getChannelDisplayTitle(ch)} (${formatIntegerViews(
-        getChannelSubscribersCount(ch)
-      )} ${subscribersWord})`;
+      opt.textContent = `${getChannelDisplayTitle(ch)} (${getChannelSubscribersCount(ch)} ${subscribersWord})`;
       if (selectedDetectedChannel && getChannelId(selectedDetectedChannel) === val) {
         opt.selected = true;
       }
@@ -1698,12 +1206,10 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (typeof apiService?.getMyChannels === "function") {
         if (userId) {
           try {
-            const res = await apiService.getMyChannels(userId, FORCE_SYNC_OPTIONS);
+            const res = await apiService.getMyChannels(userId, PASSIVE_SYNC_OPTIONS);
             if (Array.isArray(res?.channels)) {
               const registeredOnly = res.channels.filter(isRegisteredChannel);
               moduleState.channels = registeredOnly;
-              if (res?.liveStats) moduleState.liveStats = res.liveStats;
-              moduleState.lastSyncedAt = Date.now();
               if (isContextObj) {
                 apiServiceOrCtx.myChannels = registeredOnly;
               }
@@ -1717,13 +1223,11 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
 
       if (typeof apiService?.getChannels === "function") {
-        const res = await apiService.getChannels(FORCE_SYNC_OPTIONS);
+        const res = await apiService.getChannels(PASSIVE_SYNC_OPTIONS);
         const channels = Array.isArray(res?.channels)
           ? res.channels.filter(isRegisteredChannel)
           : moduleState.channels.filter(isRegisteredChannel);
         moduleState.channels = channels;
-        if (res?.liveStats) moduleState.liveStats = res.liveStats;
-        moduleState.lastSyncedAt = Date.now();
         if (isContextObj) {
           apiServiceOrCtx.myChannels = channels;
         }
@@ -1732,12 +1236,10 @@ export function initChannelsModule(apiServiceOrCtx) {
         return { channels: [...moduleState.channels] };
       }
 
-      const data = await fetchMyChannels(userId, FORCE_SYNC_OPTIONS);
+      const data = await fetchMyChannels(userId, PASSIVE_SYNC_OPTIONS);
       const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
       const registeredOnly = rawChannels.filter(isRegisteredChannel);
       moduleState.channels = registeredOnly;
-      if (data?.liveStats) moduleState.liveStats = data.liveStats;
-      moduleState.lastSyncedAt = Date.now();
       if (isContextObj) {
         apiServiceOrCtx.myChannels = registeredOnly;
       }
@@ -2038,21 +1540,10 @@ export function initChannelsModule(apiServiceOrCtx) {
   return {
     loadChannels,
     syncLiveChannelStats,
-    renderPublisherAnalyticsBoard,
     selectChannelForCampaign,
     getActiveChannelsState: () => ({
       channels: [...moduleState.channels],
-      preselectedCampaignChannelIds: [...moduleState.preselectedCampaignChannelIds],
-      liveStats: moduleState.liveStats,
-      lastSyncedAt: moduleState.lastSyncedAt
-    }),
-    destroy: () => {
-      stopPolling();
-      if (liveStatsTimerId) {
-        clearInterval(liveStatsTimerId);
-        liveStatsTimerId = null;
-      }
-      clearGlobalTimers();
-    }
+      preselectedCampaignChannelIds: [...moduleState.preselectedCampaignChannelIds]
+    })
   };
 }
