@@ -57,7 +57,9 @@ export const DATABASE_URL = String(
   .trim()
   .replace(/^['"]|['"]$/g, "");
 
-export const BOT_TOKEN = String(process.env.BOT_TOKEN || "").trim();
+export const BOT_TOKEN = String(process.env.BOT_TOKEN || "")
+  .trim()
+  .replace(/^['"]|['"]$/g, "");
 export const BOT_USERNAME = normalizeBotUsername(
   process.env.BOT_USERNAME || process.env.TG_ADS_BOT_USERNAME,
   "TGAds_bot"
@@ -145,9 +147,9 @@ export const LIVE_STATS_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
   process.env.LIVE_STATS_SYNC_INTERVAL_MS,
   60 * 1000
 );
-export const VIEWS_SYNC_BATCH_SIZE = parsePositiveNumberEnv(
-  process.env.VIEWS_SYNC_BATCH_SIZE,
-  20
+export const VIEWS_SYNC_BATCH_SIZE = Math.max(
+  1,
+  Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 20))
 );
 
 export function isUserAdmin(uid) {
