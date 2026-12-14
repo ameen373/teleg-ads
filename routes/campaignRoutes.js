@@ -11,8 +11,7 @@ import {
 } from "../models.js";
 import {
   BOT_TOKEN,
-  MEDIA_STORAGE_CHAT_ID,
-  VIEW_PRECISION_DECIMALS
+  MEDIA_STORAGE_CHAT_ID
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import {
@@ -44,153 +43,6 @@ import {
 const router = express.Router();
 const CAMPAIGNS_LIST_LIMIT = 50;
 const POST_LOGS_PER_CAMPAIGN_LIMIT = 50;
-const PRECISION_DECIMALS =
-  Number.isInteger(VIEW_PRECISION_DECIMALS) && VIEW_PRECISION_DECIMALS >= 6
-    ? VIEW_PRECISION_DECIMALS
-    : 6;
-
-function roundPreciseAmount(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return 0;
-  const rounded = Number(num.toFixed(PRECISION_DECIMALS));
-  return Object.is(rounded, -0) ? 0 : rounded;
-}
-
-function resolveCampaignViews(docData) {
-  const stats = docData?.stats || {};
-  const candidates = [
-    docData?.totalViews,
-    docData?.total_views,
-    stats?.totalViews,
-    stats?.views
-  ].map((v) => Number(v));
-
-  let maxViews = 0;
-  for (const val of candidates) {
-    if (Number.isFinite(val) && val > maxViews) {
-      maxViews = val;
-    }
-  }
-  return maxViews;
-}
-
-function resolveCampaignSpent(docData) {
-  const candidates = [
-    docData?.spentUsd,
-    docData?.spentBudgetUsd,
-    docData?.spentBudget,
-    docData?.spentAmount,
-    docData?.spent
-  ].map((v) => Number(v));
-
-  for (const val of candidates) {
-    if (Number.isFinite(val) && val >= 0) {
-      return roundPreciseAmount(val);
-    }
-  }
-  return 0;
-}
-
-function resolveCampaignBudget(docData) {
-  const candidates = [
-    docData?.budgetUsd,
-    docData?.budgetAmount,
-    docData?.budget
-  ].map((v) => Number(v));
-
-  for (const val of candidates) {
-    if (Number.isFinite(val) && val >= 0) {
-      return roundPreciseAmount(val);
-    }
-  }
-  return 0;
-}
-
-function resolveCampaignRemaining(docData, budgetUsd, spentUsd) {
-  const candidates = [
-    docData?.remainingBudgetUsd,
-    docData?.remainingBudget,
-    docData?.remaining_budget_usd,
-    docData?.remaining_budget
-  ].map((v) => Number(v));
-
-  for (const val of candidates) {
-    if (Number.isFinite(val) && val >= 0) {
-      return roundPreciseAmount(val);
-    }
-  }
-  return roundPreciseAmount(Math.max(0, budgetUsd - spentUsd));
-}
-
-function enrichCampaignMetrics(docData, overrides = {}) {
-  const budgetUsd = resolveCampaignBudget(docData);
-  const spentUsd = resolveCampaignSpent(docData);
-  const remainingBudgetUsd = resolveCampaignRemaining(docData, budgetUsd, spentUsd);
-  const totalViews = resolveCampaignViews(docData);
-  const storedStats = docData?.stats || {};
-  const channelsPublished =
-    overrides.channelsPublished !== undefined
-      ? Number(overrides.channelsPublished)
-      : Number(storedStats.channelsPublished ?? 0);
-
-  const mergedStats = {
-    ...storedStats,
-    totalViews,
-    spentUsd,
-    spentBudgetUsd: spentUsd,
-    remainingBudgetUsd,
-    channelsPublished
-  };
-
-  return {
-    ...docData,
-    budget: budgetUsd,
-    budgetUsd,
-    spentAmount: spentUsd,
-    spentBudget: spentUsd,
-    spentUsd,
-    remainingBudget: remainingBudgetUsd,
-    remainingBudgetUsd,
-    totalViews,
-    stats: mergedStats
-  };
-}
-
-function isPeriodicRefreshRequested(req) {
-  const raw = String(
-    req?.query?.refresh ??
-      req?.query?.periodicSync ??
-      req?.query?.autoSync ??
-      req?.query?.live ??
-      ""
-  )
-    .trim()
-    .toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes";
-}
-
-async function runCampaignSyncIfRequestedOrDue(req, options = {}) {
-  const force = isForceSyncRequested(req);
-  const periodic = isPeriodicRefreshRequested(req);
-  const includeChannelPermissions = Boolean(options?.includeChannelPermissions);
-
-  if (force || periodic) {
-    await triggerPassiveMonitoringIfDue({
-      force: true,
-      includeChannelPermissions
-    }).catch((err) => {
-      console.warn("[campaignRoutes sync error]:", err?.message || err);
-    });
-    return;
-  }
-
-  await triggerPassiveMonitoringIfDue({
-    force: false,
-    includeChannelPermissions
-  }).catch((err) => {
-    console.warn("[campaignRoutes passive sync error]:", err?.message || err);
-  });
-}
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
@@ -266,7 +118,9 @@ router.get(
   "/campaigns/budget-rewards",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await runCampaignSyncIfRequestedOrDue(req);
+    if (isForceSyncRequested(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
 
     const requestedStatus = String(req.query?.status || "")
       .trim()
@@ -305,7 +159,9 @@ router.get(
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
     }
 
-    await runCampaignSyncIfRequestedOrDue(req);
+    if (isForceSyncRequested(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
 
     const campRes = await query(
       `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
@@ -343,7 +199,9 @@ router.get(
   "/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await runCampaignSyncIfRequestedOrDue(req);
+    if (isForceSyncRequested(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
 
     const includeLogs =
       String(req.query?.includeLogs ?? req.query?.withLogs ?? "")
@@ -365,9 +223,16 @@ router.get(
     const campaigns = await Promise.all(
       campRes.rows.map(async (row) => {
         const docData = mapCampaignRow(row);
+        const storedStats = docData.stats || {};
 
         if (!includeLogs) {
-          return enrichCampaignMetrics(docData);
+          return {
+            ...docData,
+            stats: {
+              ...storedStats,
+              channelsPublished: Number(storedStats.channelsPublished ?? 0)
+            }
+          };
         }
 
         const logsRes = await query(
@@ -377,17 +242,11 @@ router.get(
 
         const postLogs = logsRes.rows.map((lRow) => {
           const logData = mapPostLogRow(lRow);
-          const countedViews = Number(
-            logData.countedViews ?? logData.trackedViews ?? logData.views ?? 0
-          );
-          const settledAmount = roundPreciseAmount(
-            logData.settledAmount ?? logData.earnedUsd ?? 0
-          );
           return {
             id: logData.id,
             channelId: logData.channelId,
-            countedViews: Number.isFinite(countedViews) ? countedViews : 0,
-            settledAmount,
+            countedViews: logData.countedViews ?? logData.trackedViews ?? 0,
+            settledAmount: logData.settledAmount ?? 0,
             status: logData.status || "published",
             publishedAt: logData.publishedAt
           };
@@ -397,12 +256,12 @@ router.get(
           (l) => String(l.status || "").toLowerCase() === "published"
         ).length;
 
-        const enriched = enrichCampaignMetrics(docData, {
-          channelsPublished: actualPublishedCount
-        });
-
         return {
-          ...enriched,
+          ...docData,
+          stats: {
+            ...storedStats,
+            channelsPublished: actualPublishedCount
+          },
           logs: postLogs,
           postLogs
         };
@@ -655,8 +514,8 @@ router.post(
         [campaignId]
       );
       const latestCampaign = freshRes.rows[0]
-        ? enrichCampaignMetrics(mapCampaignRow(freshRes.rows[0]))
-        : enrichCampaignMetrics(created.campaign);
+        ? mapCampaignRow(freshRes.rows[0])
+        : created.campaign;
 
       return res.status(201).json({
         success: true,
@@ -742,8 +601,8 @@ router.patch(
         const nextStatusLower = String(nextStatus).toLowerCase();
 
         const currBudget = roundMoney(curr.budgetUsd ?? 0);
-        const currSpent = roundPreciseAmount(curr.spentUsd ?? 0);
-        const currRemaining = roundPreciseAmount(
+        const currSpent = roundMoney(curr.spentUsd ?? 0);
+        const currRemaining = roundMoney(
           curr.remainingBudgetUsd ?? Math.max(0, currBudget - currSpent)
         );
 
@@ -806,12 +665,12 @@ router.patch(
               );
             }
             nextBudget = requestedBudget;
-            nextRemaining = roundPreciseAmount(currRemaining + diff);
+            nextRemaining = roundMoney(currRemaining + diff);
           } else if (diff < 0) {
             const reduction = roundMoney(Math.abs(diff));
             const maxReducible = Math.min(reduction, currRemaining);
-            nextBudget = roundPreciseAmount(Math.max(currSpent, currBudget - maxReducible));
-            nextRemaining = roundPreciseAmount(Math.max(0, currRemaining - maxReducible));
+            nextBudget = roundMoney(Math.max(currSpent, currBudget - maxReducible));
+            nextRemaining = roundMoney(Math.max(0, currRemaining - maxReducible));
 
             if (
               maxReducible > 0 &&
@@ -974,14 +833,18 @@ router.patch(
         [campaignId]
       );
       const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const finalData = enrichCampaignMetrics(mapCampaignRow(finalRes.rows[0]), {
-        channelsPublished: publishedCount
-      });
+      const finalData = mapCampaignRow(finalRes.rows[0]);
 
       return res.json({
         success: true,
         id: campaignId,
-        campaign: finalData,
+        campaign: {
+          ...finalData,
+          stats: {
+            ...(finalData.stats || {}),
+            channelsPublished: publishedCount
+          }
+        },
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
         dispatchSummary
@@ -1037,7 +900,7 @@ router.post(
 
         const targetOwnerId = String(camp.advertiserId || req.uid);
         const currBudget = roundMoney(camp.budgetUsd ?? 0);
-        const currRemaining = roundPreciseAmount(camp.remainingBudgetUsd ?? 0);
+        const currRemaining = roundMoney(camp.remainingBudgetUsd ?? 0);
 
         if (addBudget > 0) {
           const uRes = await query(
@@ -1055,7 +918,7 @@ router.post(
           }
           const nextBal = roundMoney(currentBal - addBudget);
           const nextBudget = roundMoney(currBudget + addBudget);
-          const nextRemaining = roundPreciseAmount(currRemaining + addBudget);
+          const nextRemaining = roundMoney(currRemaining + addBudget);
           const campaignTitle = camp.title || campaignId;
 
           const spendTx = createTransactionRecord({
@@ -1138,14 +1001,18 @@ router.post(
         [campaignId]
       );
       const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const updatedData = enrichCampaignMetrics(mapCampaignRow(updatedRes.rows[0]), {
-        channelsPublished: publishedCount
-      });
+      const updatedData = mapCampaignRow(updatedRes.rows[0]);
 
       res.json({
         success: true,
         id: campaignId,
-        campaign: updatedData,
+        campaign: {
+          ...updatedData,
+          stats: {
+            ...(updatedData.stats || {}),
+            channelsPublished: publishedCount
+          }
+        },
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
         dispatchSummary
@@ -1162,7 +1029,7 @@ router.post(
   asyncHandler(async (req, res) => {
     const campaignId = (req.params.campaignId || "").toString().trim();
     const providedSpentUsd =
-      req.body?.spentUsd !== undefined ? roundPreciseAmount(req.body.spentUsd) : null;
+      req.body?.spentUsd !== undefined ? roundMoney(req.body.spentUsd) : null;
 
     if (!campaignId) {
       return res.status(400).json({ error: "معرف الحملة مطلوب" });
@@ -1208,13 +1075,13 @@ router.post(
           throw new Error("تمت تسوية هذه الحملة مسبقاً");
         }
 
-        const budgetUsd = resolveCampaignBudget(campaignData);
+        const budgetUsd = roundMoney(campaignData.budgetUsd ?? 0);
         const spentUsd =
           providedSpentUsd !== null
-            ? roundPreciseAmount(Math.min(budgetUsd, Math.max(0, providedSpentUsd)))
-            : resolveCampaignSpent(campaignData);
+            ? Math.min(budgetUsd, Math.max(0, providedSpentUsd))
+            : roundMoney(campaignData.spentUsd ?? 0);
 
-        const refundAmount = roundPreciseAmount(Math.max(0, budgetUsd - spentUsd));
+        const refundAmount = roundMoney(Math.max(0, budgetUsd - spentUsd));
         const uRes = await query(
           `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
           [campaignData.advertiserId],
@@ -1228,8 +1095,8 @@ router.post(
         const advertiserData = mapUserRow(uRes.rows[0]);
         const currentBal = roundMoney(advertiserData.balanceUsd ?? 0);
         const nextBalance = roundMoney(currentBal + refundAmount);
-        const nextTotalSpent = roundPreciseAmount(
-          Math.max(0, Number(advertiserData.totalSpentUsd || 0) - refundAmount)
+        const nextTotalSpent = roundMoney(
+          Math.max(0, (advertiserData.totalSpentUsd || 0) - refundAmount)
         );
 
         await query(
@@ -1356,7 +1223,7 @@ router.delete(
         const freshCampaign = mapCampaignRow(freshRes.rows[0]);
         const freshStatusLower = String(freshCampaign.status || "").toLowerCase();
         const freshIsDraft = freshStatusLower === "draft";
-        const remainingBudgetUsd = roundPreciseAmount(freshCampaign.remainingBudgetUsd ?? 0);
+        const remainingBudgetUsd = roundMoney(freshCampaign.remainingBudgetUsd ?? 0);
         const notSettled = !freshCampaign.settled;
 
         let refundedAmountUsd = 0;
@@ -1374,8 +1241,8 @@ router.delete(
             const userData = mapUserRow(uRes.rows[0]);
             const currentBal = roundMoney(userData.balanceUsd ?? 0);
             const nextBal = roundMoney(currentBal + remainingBudgetUsd);
-            const nextTotalSpent = roundPreciseAmount(
-              Math.max(0, Number(userData.totalSpentUsd || 0) - remainingBudgetUsd)
+            const nextTotalSpent = roundMoney(
+              Math.max(0, (userData.totalSpentUsd || 0) - remainingBudgetUsd)
             );
 
             await query(
