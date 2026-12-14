@@ -479,7 +479,16 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
              OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
            )
          )
-         OR LOWER(COALESCE(status, '')) = 'active'
+         OR (
+           LOWER(COALESCE(status, '')) = 'active'
+           AND (
+             COALESCE(budget_usd, 0)::numeric <= 0
+             OR COALESCE(
+               remaining_budget_usd,
+               COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric
+             )::numeric > 0
+           )
+         )
          OR (
            budget_reward_status = $2
            AND COALESCE(budget_usd, 0)::numeric > 0
