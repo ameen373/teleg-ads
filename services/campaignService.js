@@ -53,6 +53,11 @@ function parseJsonSafe(rawValue, fallback = {}) {
 function parseNonNegativeIntSafe(rawValue) {
   if (rawValue === null || rawValue === undefined || rawValue === "") return null;
   if (typeof rawValue === "boolean") return null;
+  if (typeof rawValue === "string") {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return null;
+    if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  }
   const num = Number(rawValue);
   if (!Number.isFinite(num) || num < 0) return null;
   return Math.floor(num);
@@ -1113,11 +1118,14 @@ async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncRea
     if (String(row.status || "").toLowerCase() !== "published") return;
 
     const prevExtra = parseJsonSafe(row.extra, {});
+    const safeCheckTs = Number.isFinite(Number(checkTimestamp))
+      ? Number(checkTimestamp)
+      : Date.now();
     const nextExtra = {
       ...prevExtra,
-      lastCheckedAt: checkTimestamp,
-      lastViewSyncAt: checkTimestamp,
-      updatedAt: checkTimestamp
+      lastCheckedAt: safeCheckTs,
+      lastViewSyncAt: safeCheckTs,
+      updatedAt: safeCheckTs
     };
     if (viewSyncReason) {
       nextExtra.lastViewSyncReason = viewSyncReason;
@@ -1125,10 +1133,12 @@ async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncRea
       nextExtra.lastViewSyncReason = null;
     }
 
+    const parsedCurrentViews = parseNonNegativeIntSafe(currentViewsValue);
+    const parsedExistingViews = parseNonNegativeIntSafe(row.views) ?? 0;
     const nextViews =
-      currentViewsValue !== null && currentViewsValue !== undefined
-        ? Math.max(0, Number(currentViewsValue) || 0)
-        : Math.max(0, Number(row.views) || 0);
+      parsedCurrentViews !== null
+        ? Math.max(parsedExistingViews, parsedCurrentViews)
+        : parsedExistingViews;
 
     await query(
       `UPDATE ${Tables.POST_LOGS}
@@ -1161,7 +1171,7 @@ export async function syncViewsAndSettle() {
 
   const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || 15;
   const batchLimit = Math.min(MAX_VIEWS_SYNC_BATCH_LIMIT, Math.max(1, configuredBatch));
-  const candidatePoolLimit = Math.min(batchLimit * 2, batchLimit + 10);
+  const candidatePoolLimit = Math.min(batchLimit * 3, batchLimit + 20);
 
   let logsRes;
   try {
@@ -1201,7 +1211,8 @@ export async function syncViewsAndSettle() {
     .sort((a, b) => {
       const aChecked = toTimeMs(a.data.lastCheckedAt ?? a.data.lastViewSyncAt ?? 0);
       const bChecked = toTimeMs(b.data.lastCheckedAt ?? b.data.lastViewSyncAt ?? 0);
-      return aChecked - bChecked;
+      if (aChecked !== bChecked) return aChecked - bChecked;
+      return String(a.data.id || "").localeCompare(String(b.data.id || ""));
     })
     .slice(0, batchLimit);
 
@@ -1375,9 +1386,13 @@ export async function syncViewsAndSettle() {
         const freshLogRaw = logTxRes.rows[0];
         const freshLogData = mapPostLogRow(freshLogRaw);
         const prevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
+        const latestPreviousRunViews = Math.max(
+          0,
+          Number(freshLogData.previousRunViews ?? previousRunViews)
+        );
         const latestCountedViews = Math.max(
           0,
-          Number(freshLogData.countedViews ?? freshLogData.trackedViews ?? previousRunViews)
+          Number(freshLogData.countedViews ?? freshLogData.trackedViews ?? latestPreviousRunViews)
         );
         const effectiveCurrentViews = Math.max(latestCountedViews, currentViews);
         const deltaViews = Math.max(0, effectiveCurrentViews - latestCountedViews);
@@ -1394,6 +1409,7 @@ export async function syncViewsAndSettle() {
               effectiveCurrentViews,
               JSON.stringify({
                 ...prevLogExtra,
+                previousRunViews: latestPreviousRunViews,
                 countedViews: effectiveCurrentViews,
                 trackedViews: effectiveCurrentViews,
                 lastCheckedAt: checkTimestamp,
@@ -1533,6 +1549,7 @@ export async function syncViewsAndSettle() {
             nextSettledAmount,
             JSON.stringify({
               ...prevLogExtra,
+              previousRunViews: latestPreviousRunViews,
               countedViews: effectiveCurrentViews,
               trackedViews: effectiveCurrentViews,
               unbilledCostUsd: nextUnbilledCostUsd,
