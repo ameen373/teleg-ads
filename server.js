@@ -27,6 +27,54 @@ import adminRoutes from "./routes/adminRoutes.js";
 
 const globalForServer = globalThis;
 
+function extractCronSecret(req) {
+  const bearerHeader = req.headers?.authorization;
+  const bearerSecret =
+    typeof bearerHeader === "string"
+      ? bearerHeader.replace(/^Bearer\s+/i, "").trim()
+      : "";
+  const headerSecret = String(req.headers?.["x-cron-secret"] || "").trim();
+  const querySecret = String(req.query?.secret || "").trim();
+  return headerSecret || bearerSecret || querySecret || "";
+}
+
+function authorizeCronRequest(req, res, next) {
+  const configuredSecret = String(process.env.CRON_SECRET || "").trim();
+  if (!configuredSecret) {
+    return next();
+  }
+
+  const providedSecret = extractCronSecret(req);
+  if (!providedSecret || providedSecret !== configuredSecret) {
+    console.warn(
+      `[TG-Ads Cron Auth Warning] Unauthorized cron attempt on ${req.method} ${req.originalUrl || req.url}`
+    );
+    return res.status(401).json({
+      ok: false,
+      error: "Unauthorized cron request"
+    });
+  }
+
+  return next();
+}
+
+function invokeCronSyncRoute(req, res, next) {
+  Promise.resolve(cronSyncHandler(req, res, next)).catch((err) => {
+    console.error(
+      `[TG-Ads Cron Route Error] (${req.method} ${req.originalUrl || req.url}):`,
+      err?.message || err
+    );
+    if (res.headersSent) {
+      return next(err);
+    }
+    return res.status(500).json({
+      ok: false,
+      error: "Cron synchronization failed",
+      message: err?.message || "Unexpected server error during cron execution"
+    });
+  });
+}
+
 const app = express();
 
 app.disable("x-powered-by");
@@ -80,8 +128,9 @@ app.use(
 app.get("/api/bot/setup-webhook", setupWebhookHandler);
 app.post("/api/bot/webhook", telegramWebhookHandler);
 app.post("/webhook/telegram", telegramWebhookHandler);
-app.get("/api/cron/sync", cronSyncHandler);
-app.post("/api/cron/run", cronSyncHandler);
+
+app.all("/api/cron/sync", authorizeCronRequest, invokeCronSyncRoute);
+app.all("/api/cron/run", authorizeCronRequest, invokeCronSyncRoute);
 
 // مسارات التطبيق الرئيسية
 app.use("/api", appRoutes);
