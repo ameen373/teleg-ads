@@ -1162,16 +1162,31 @@ async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncRea
     const safeCheckTs = Number.isFinite(Number(checkTimestamp))
       ? Number(checkTimestamp)
       : Date.now();
+    const prevUnavailableCount = parseNonNegativeIntSafe(prevExtra.viewsUnavailableCount) ?? 0;
+    const isUnavailableReason =
+      viewSyncReason === "views_unavailable" ||
+      viewSyncReason === "telegram_forward_error" ||
+      viewSyncReason === "missing_views_check_chat_id";
+    const nextUnavailableCount = isUnavailableReason
+      ? prevUnavailableCount + 1
+      : viewSyncReason
+        ? prevUnavailableCount
+        : 0;
     const nextExtra = {
       ...prevExtra,
       lastCheckedAt: safeCheckTs,
       lastViewSyncAt: safeCheckTs,
+      viewsUnavailableCount: nextUnavailableCount,
       updatedAt: safeCheckTs
     };
     if (viewSyncReason) {
       nextExtra.lastViewSyncReason = viewSyncReason;
-    } else if (prevExtra.lastViewSyncReason) {
+      if (isUnavailableReason) {
+        nextExtra.lastViewsUnavailableAt = safeCheckTs;
+      }
+    } else {
       nextExtra.lastViewSyncReason = null;
+      nextExtra.viewsUnavailableCount = 0;
     }
 
     const parsedCurrentViews = parseNonNegativeIntSafe(currentViewsValue);
@@ -1387,7 +1402,7 @@ export async function syncViewsAndSettle() {
       } else {
         unavailableViewLogs += 1;
         console.info(
-          `[TG-Ads syncViewsAndSettle info] (log=${log.id}, campaign=${campaignId}, channel=${channelId}, chatId=${channel.chatId}, messageId=${log.messageId}): Views unavailable (${effectiveReason}); preserving existing recorded views (${previousRecordedViews}) and continuing sync for remaining logs.`
+          `[TG-Ads syncViewsAndSettle info] (log=${log.id}, campaign=${campaignId}, channel=${channelId}, chatId=${channel.chatId}, messageId=${log.messageId}): Views unavailable (${effectiveReason}); recording sync attempt without fabricating views or freezing settlement queue.`
         );
         await touchPostLogViewSyncTimestamps(
           log.id,
@@ -1474,6 +1489,7 @@ export async function syncViewsAndSettle() {
                 lastCheckedAt: checkTimestamp,
                 lastViewSyncAt: checkTimestamp,
                 lastViewSyncReason: null,
+                viewsUnavailableCount: 0,
                 updatedAt: checkTimestamp
               })
             ],
@@ -1616,6 +1632,7 @@ export async function syncViewsAndSettle() {
               lastCheckedAt: checkTimestamp,
               lastViewSyncAt: checkTimestamp,
               lastViewSyncReason: null,
+              viewsUnavailableCount: 0,
               updatedAt: checkTimestamp
             })
           ],
