@@ -8,7 +8,7 @@ import {
 } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
 import { telegramApi } from "./telegramBot.js";
-import { sendSystemNotification } from "./botNotifications.js";
+import { sendSystemNotification, notifyAdminIncident } from "./botNotifications.js";
 import {
   buildOpenButtonMarkup,
   buildPlatformPromoText,
@@ -26,6 +26,81 @@ const VERIFIED_OR_REGISTERED_STATUSES = new Set([
   "pending_admin",
   "pending_review"
 ]);
+
+function buildMiniAppMaintenanceMessage(languageCode = "ar") {
+  const isEn = String(languageCode || "").toLowerCase().startsWith("en");
+  if (isEn) {
+    return (
+      "🛠 <b>TG-Ads Mini App Under Maintenance</b>\n\n" +
+      "The TG-Ads Mini App is currently undergoing maintenance and will be back online as soon as possible.\n" +
+      "Thank you for your patience."
+    );
+  }
+  return (
+    "🛠 <b>التطبيق المصغر TG-Ads قيد الصيانة</b>\n\n" +
+    "التطبيق المصغر قيد الصيانة حالياً وسيعود للعمل في أقرب وقت ممكن.\n" +
+    "نشكركم على تفهمكم وصبركم."
+  );
+}
+
+async function checkMiniAppMaintenanceState() {
+  const envFlag = String(
+    process.env.MAINTENANCE_MODE ??
+      process.env.APP_MAINTENANCE_MODE ??
+      process.env.TG_ADS_MAINTENANCE ??
+      ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (envFlag === "1" || envFlag === "true" || envFlag === "on" || envFlag === "enabled") {
+    return { maintenance: true, source: "env" };
+  }
+
+  try {
+    const res = await query(
+      `SELECT value, payload FROM ${Tables.SYSTEM_SETTINGS}
+       WHERE key IN ('maintenance_mode', 'maintenance', 'app_maintenance')
+       LIMIT 1`
+    );
+    const row = res?.rows?.[0];
+    if (row) {
+      const rawVal = String(row.value ?? "").trim().toLowerCase();
+      const payloadEnabled =
+        row.payload && typeof row.payload === "object"
+          ? Boolean(row.payload.enabled ?? row.payload.maintenance)
+          : false;
+      if (rawVal === "1" || rawVal === "true" || rawVal === "on" || payloadEnabled) {
+        return {
+          maintenance: true,
+          source: "db",
+          message:
+            row.payload && typeof row.payload === "object" && row.payload.message
+              ? String(row.payload.message).trim()
+              : ""
+        };
+      }
+    }
+  } catch {
+    // تجاهل في حال عدم وجود جدول الإعدادات أو عدم الحاجة إليه
+  }
+
+  return { maintenance: false };
+}
+
+async function sendMaintenanceReply(chatId, languageCode = "ar", customMessage = "") {
+  if (!BOT_TOKEN || !chatId) return;
+  const text = customMessage
+    ? `🛠 <b>TG-Ads</b>\n\n${customMessage}`
+    : buildMiniAppMaintenanceMessage(languageCode);
+
+  await telegramApi("sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    disable_web_page_preview: true
+  }).catch(() => {});
+}
 
 export async function handleBotMyChatMemberUpdate(update) {
   try {
@@ -318,6 +393,70 @@ export async function setupWebhookHandler(req, res, next) {
 export async function telegramWebhookHandler(req, res, next) {
   try {
     const update = req.body || {};
+    const maintenanceState = await checkMiniAppMaintenanceState();
+
+    if (maintenanceState?.maintenance) {
+      await notifyAdminIncident({
+        incidentKey: "mini_app_maintenance_mode",
+        source: "bot/botCommands.js",
+        enabled: true,
+        message:
+          "التطبيق المصغر TG-Ads في وضع الصيانة حالياً وتم إشعار المستخدمين برسالة العودة القريبة."
+      });
+
+      if (update.inline_query && BOT_TOKEN && update.inline_query.id) {
+        const iq = update.inline_query;
+        const isEnQuery = String(iq.from?.language_code || "").toLowerCase().startsWith("en");
+        await telegramApi("answerInlineQuery", {
+          inline_query_id: iq.id,
+          cache_time: 5,
+          is_personal: true,
+          results: [
+            {
+              type: "article",
+              id: "maintenance_notice",
+              title: isEnQuery ? "Mini App Under Maintenance" : "التطبيق المصغر قيد الصيانة",
+              description: isEnQuery
+                ? "Under maintenance; will return as soon as possible"
+                : "قيد الصيانة وسيعود للعمل في أقرب وقت ممكن",
+              input_message_content: {
+                message_text: buildMiniAppMaintenanceMessage(iq.from?.language_code),
+                parse_mode: "HTML",
+                disable_web_page_preview: true
+              }
+            }
+          ]
+        }).catch(() => {});
+      }
+
+      if (update.message?.chat?.id) {
+        await sendMaintenanceReply(
+          update.message.chat.id,
+          update.message.from?.language_code,
+          maintenanceState.message
+        );
+      } else if (update.callback_query?.message?.chat?.id) {
+        await sendMaintenanceReply(
+          update.callback_query.message.chat.id,
+          update.callback_query.from?.language_code,
+          maintenanceState.message
+        );
+        if (update.callback_query.id) {
+          const isEnCb = String(update.callback_query.from?.language_code || "")
+            .toLowerCase()
+            .startsWith("en");
+          await telegramApi("answerCallbackQuery", {
+            callback_query_id: update.callback_query.id,
+            text: isEnCb
+              ? "The Mini App is under maintenance and will return as soon as possible."
+              : "التطبيق المصغر قيد الصيانة وسيعود للعمل في أقرب وقت ممكن.",
+            show_alert: true
+          }).catch(() => {});
+        }
+      }
+
+      return res.status(200).json({ ok: true, maintenance: true });
+    }
 
     if (update.my_chat_member) {
       await handleBotMyChatMemberUpdate(update.my_chat_member);
@@ -406,6 +545,11 @@ export async function telegramWebhookHandler(req, res, next) {
     await triggerPassiveMonitoringIfDue();
     return res.status(200).json({ ok: true });
   } catch (err) {
+    await notifyAdminIncident({
+      incidentKey: `webhook_error:${err?.code || err?.name || "runtime"}`,
+      source: "bot/botCommands.js:telegramWebhookHandler",
+      message: `تم رصد عطل أثناء معالجة تحديث البوت: ${err?.message || String(err)}`
+    });
     return next(err);
   }
 }
