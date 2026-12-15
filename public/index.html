@@ -13,6 +13,22 @@
     <span class="loader-text" data-i18n="appName">TG Ads</span>
   </div>
 
+  <!-- شاشة وضع الصيانة (مخفية افتراضياً وتظهر عند الصيانة اليدوية أو التلقائية) -->
+  <div id="maintenance-screen" class="maintenance-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="maintenance-title">
+    <div class="maintenance-card glass-panel">
+      <div class="maintenance-icon" aria-hidden="true">🛠️</div>
+      <h2 id="maintenance-title" class="maintenance-title" data-i18n="maintenanceTitle">Application Under Maintenance</h2>
+      <p id="maintenance-message" class="maintenance-message" data-i18n="maintenanceMessage">
+        The application is currently undergoing maintenance and will be back online as soon as possible.
+      </p>
+      <div class="maintenance-actions">
+        <button id="btn-retry-maintenance" class="primary-btn full-width" type="button" data-i18n="maintenanceRetryBtn">
+          Retry Connection
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div id="app-container" class="app-wrapper app-shell hidden">
     <!-- Top Header -->
     <header class="top-bar topbar glass-panel">
