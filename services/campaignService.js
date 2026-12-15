@@ -63,6 +63,51 @@ function parseNonNegativeIntSafe(rawValue) {
   return Math.floor(num);
 }
 
+function isValidTelegramChatId(rawChatId) {
+  if (rawChatId === null || rawChatId === undefined || typeof rawChatId === "boolean") {
+    return false;
+  }
+  const str = String(rawChatId).trim();
+  if (!str) return false;
+  if (/^-?\d+$/.test(str)) {
+    const num = Number(str);
+    return Number.isSafeInteger(num) && num !== 0;
+  }
+  return /^@[A-Za-z0-9_]{4,}$/.test(str);
+}
+
+function isValidTelegramMessageId(rawMessageId) {
+  if (rawMessageId === null || rawMessageId === undefined || typeof rawMessageId === "boolean") {
+    return false;
+  }
+  if (typeof rawMessageId === "string") {
+    const trimmed = rawMessageId.trim();
+    if (!/^\d+$/.test(trimmed)) return false;
+    const num = Number(trimmed);
+    return Number.isSafeInteger(num) && num > 0;
+  }
+  if (typeof rawMessageId === "number") {
+    return Number.isSafeInteger(rawMessageId) && rawMessageId > 0;
+  }
+  return false;
+}
+
+function formatErrorDetails(err) {
+  const errMsg = err?.message || (err !== undefined && err !== null ? String(err) : "Unknown error");
+  const causeMsg =
+    err?.cause?.message ||
+    (err?.cause !== undefined && err?.cause !== null ? String(err.cause) : "");
+  const errCode = err?.code || err?.cause?.code || "";
+  const parts = [errMsg];
+  if (causeMsg && causeMsg !== errMsg) {
+    parts.push(`cause: ${causeMsg}`);
+  }
+  if (errCode && !parts.join(" ").includes(String(errCode))) {
+    parts.push(`code: ${errCode}`);
+  }
+  return parts.join(" | ");
+}
+
 export function detectMediaKind(mimeType = "", fileName = "") {
   const cleanMime = String(mimeType || "").trim().toLowerCase();
   const cleanName = String(fileName || "").trim().toLowerCase();
@@ -1081,12 +1126,33 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
     };
   }
 
+  const chatIdValid = isValidTelegramChatId(channelChatId);
+  const messageIdValid = isValidTelegramMessageId(messageId);
+  if (!chatIdValid || !messageIdValid) {
+    const invalidReason = !chatIdValid
+      ? "invalid_channel_chat_id"
+      : "invalid_message_id";
+    console.warn(
+      `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, chatIdValid=${chatIdValid}, messageIdValid=${messageIdValid}): Invalid channelChatId or messageId before forwardMessage; skipping with reason=${invalidReason}.`
+    );
+    return {
+      views: null,
+      deletedFromChannel: false,
+      reason: invalidReason
+    };
+  }
+
+  const normalizedChatId =
+    typeof channelChatId === "string" ? channelChatId.trim() : channelChatId;
+  const normalizedMessageId =
+    typeof messageId === "string" ? Number(messageId.trim()) : messageId;
+
   let forwarded = null;
   try {
     forwarded = await telegramApi("forwardMessage", {
       chat_id: checkChatId,
-      from_chat_id: channelChatId,
-      message_id: messageId,
+      from_chat_id: normalizedChatId,
+      message_id: normalizedMessageId,
       disable_notification: true
     });
 
@@ -1112,10 +1178,11 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
       reason: "views_unavailable"
     };
   } catch (err) {
+    const detailedErr = formatErrorDetails(err);
     const errMsg = err?.message || String(err);
-    if (isTelegramMessageMissingError(errMsg)) {
+    if (isTelegramMessageMissingError(errMsg) || isTelegramMessageMissingError(detailedErr)) {
       console.warn(
-        `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Original message appears deleted or missing on Telegram (${errMsg}).`
+        `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Original message appears deleted or missing on Telegram (${detailedErr}).`
       );
       return {
         views: null,
@@ -1125,7 +1192,7 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
     }
 
     console.error(
-      `[TG-Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${errMsg}`
+      `[TG-Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${detailedErr}`
     );
     return {
       views: null,
@@ -1139,7 +1206,7 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
         message_id: forwarded.message_id
       }).catch((cleanupErr) => {
         console.warn(
-          `[TG-Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${cleanupErr?.message || cleanupErr}`
+          `[TG-Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
         );
       });
     }
