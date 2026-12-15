@@ -35,6 +35,13 @@ export const ar = {
   cpmNotSet: "غير محدد",
   channelLabel: "قناة",
 
+  // وضع الصيانة
+  maintenanceTitle: "التطبيق قيد الصيانة",
+  maintenanceMessage: "التطبيق قيد الصيانة حالياً وسيعود للعمل في أقرب وقت ممكن.",
+  maintenanceRetryBtn: "إعادة المحاولة",
+  maintenanceRetryingToast: "جاري التحقق من حالة الخادم...",
+  maintenanceStillActiveToast: "التطبيق لا يزال قيد الصيانة، سنعود في أقرب وقت ممكن.",
+
   // التنقل
   nav_account: "حسابي",
   nav_channels: "قنواتي",
@@ -522,7 +529,7 @@ export const ar = {
   withdrawalStepUpdateError: "تعذر تحديث مرحلة السحب",
   withdrawalRejectNote: "تم رفض طلب السحب وإرجاع الرصيد",
   withdrawalRejectedSuccess: "تم رفض السحب وإرجاع المبلغ للأرباح المتاحة",
-  withdrawalRejectError: "تعذر رفض طلب السحب",
+  withdrawalRejectError: "تعذر رفض السحب",
   financeOpenError: "تعذر فتح لوحة مالية TG Ads",
   supportInboxTitle: "صندوق رسائل الدعم الفني - TG Ads",
   supportLoadingMessages: "جاري تحميل رسائل المستخدمين...",
