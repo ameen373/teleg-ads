@@ -35,6 +35,13 @@ export const en = {
   cpmNotSet: "Not set",
   channelLabel: "Channel",
 
+  // Maintenance Mode
+  maintenanceTitle: "Application Under Maintenance",
+  maintenanceMessage: "The application is currently undergoing maintenance and will be back online as soon as possible.",
+  maintenanceRetryBtn: "Retry Connection",
+  maintenanceRetryingToast: "Checking server status...",
+  maintenanceStillActiveToast: "The application is still under maintenance and will be back as soon as possible.",
+
   // Navigation
   nav_account: "Account",
   nav_channels: "Channels",
