@@ -14,6 +14,85 @@ function resolveApiErrorMessage(key, fallbackText, params = {}) {
   return fallbackText;
 }
 
+function isMaintenanceResponse(status, data) {
+  if (status === 503) return true;
+  if (data && typeof data === "object") {
+    if (data.maintenance === true) return true;
+    const code = String(data.code || data.error || "").toUpperCase();
+    if (code === "MAINTENANCE_MODE" || code === "SERVICE_UNAVAILABLE") return true;
+  }
+  return false;
+}
+
+function isCriticalNetworkFailure(error, url = "") {
+  if (error instanceof TypeError) return true;
+  const msg = String(error instanceof Error ? error.message : error || "").toLowerCase();
+  const isNetworkPattern =
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("load failed") ||
+    msg.includes("network request failed") ||
+    msg.includes("err_internet_disconnected") ||
+    msg.includes("err_name_not_resolved") ||
+    msg.includes("err_connection_refused") ||
+    msg.includes("err_connection_reset") ||
+    msg.includes("err_timed_out");
+  if (!isNetworkPattern) return false;
+  const cleanUrl = String(url || "");
+  return cleanUrl.includes("/api/") || cleanUrl.endsWith("/api") || cleanUrl.startsWith("/api");
+}
+
+async function triggerMaintenanceOverlay(payload = {}) {
+  if (typeof window === "undefined") return;
+  const detail = {
+    maintenance: true,
+    message:
+      typeof payload?.message === "string" && payload.message.trim()
+        ? payload.message.trim()
+        : "",
+    status: payload?.status ?? 503,
+    criticalNetworkError: payload?.criticalNetworkError === true
+  };
+
+  try {
+    window.__TG_ADS_MAINTENANCE_ACTIVE__ = true;
+    window.dispatchEvent(new CustomEvent("tg-ads:maintenance", { detail }));
+  } catch {
+    // تجاهل أخطاء إطلاق الحدث
+  }
+
+  try {
+    const uiMod = await import("/js/modules/ui.js");
+    if (typeof uiMod?.showMaintenanceScreen === "function") {
+      uiMod.showMaintenanceScreen(detail);
+    } else if (typeof uiMod?.renderMaintenanceScreen === "function") {
+      uiMod.renderMaintenanceScreen(detail);
+    } else if (typeof uiMod?.toggleMaintenanceOverlay === "function") {
+      uiMod.toggleMaintenanceOverlay(true, detail);
+    }
+  } catch {
+    // تجاهل أخطاء استيراد واجهة الصيانة في حال عدم توفرها بعد
+  }
+}
+
+function buildMaintenanceResult(data = {}, status = 503, fallbackMessage = "") {
+  const message =
+    typeof data?.message === "string" && data.message.trim()
+      ? data.message.trim()
+      : fallbackMessage ||
+        resolveApiErrorMessage(
+          "maintenanceMessage",
+          "The application is currently undergoing maintenance and will be back online as soon as possible."
+        );
+  return {
+    ok: false,
+    maintenance: true,
+    status,
+    message,
+    data: data && typeof data === "object" ? data : {}
+  };
+}
+
 function getDefaultInitData() {
   try {
     return window?.Telegram?.WebApp?.initData || "";
@@ -101,6 +180,17 @@ async function executeHttpRequest(
     });
 
     const data = await response.json().catch(() => ({}));
+
+    if (isMaintenanceResponse(response.status, data)) {
+      const maintRes = buildMaintenanceResult(data, response.status);
+      await triggerMaintenanceOverlay({
+        message: maintRes.message,
+        status: response.status,
+        criticalNetworkError: false
+      });
+      return maintRes;
+    }
+
     if (!response.ok) {
       const serverMsg =
         typeof data?.error === "string" && data.error.trim()
@@ -115,6 +205,16 @@ async function executeHttpRequest(
     }
     return data;
   } catch (error) {
+    if (isCriticalNetworkFailure(error, url)) {
+      const maintRes = buildMaintenanceResult({}, 503);
+      await triggerMaintenanceOverlay({
+        message: maintRes.message,
+        status: 503,
+        criticalNetworkError: true
+      });
+      return maintRes;
+    }
+
     const rawMsg = error instanceof Error ? error.message : String(error || "");
     const message = rawMsg
       ? resolveApiErrorMessage(rawMsg, rawMsg)
@@ -546,11 +646,13 @@ export class ApiService {
 
   async getDepositHistory(userId = "") {
     const overview = await this.fetchWalletOverview(userId);
+    if (overview?.maintenance) return [];
     return Array.isArray(overview?.deposits) ? overview.deposits : [];
   }
 
   async getWithdrawalHistory(userId = "") {
     const overview = await this.fetchWalletOverview(userId);
+    if (overview?.maintenance) return [];
     return Array.isArray(overview?.withdrawals) ? overview.withdrawals : [];
   }
 
