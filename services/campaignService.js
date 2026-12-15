@@ -38,6 +38,13 @@ import {
 
 const DEFAULT_QUERY_LIMIT = 200;
 const MAX_VIEWS_SYNC_BATCH_LIMIT = 25;
+const MAX_FORWARD_VIEW_RETRIES = 2;
+const FORWARD_VIEW_RETRY_DELAY_MS = 600;
+
+function sleepMs(ms) {
+  const delay = Math.max(0, Number(ms) || 0);
+  return new Promise((resolve) => setTimeout(resolve, delay));
+}
 
 function parseJsonSafe(rawValue, fallback = {}) {
   if (!rawValue) return fallback;
@@ -1147,70 +1154,95 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
   const normalizedMessageId =
     typeof messageId === "string" ? Number(messageId.trim()) : messageId;
 
-  let forwarded = null;
-  try {
-    forwarded = await telegramApi("forwardMessage", {
-      chat_id: checkChatId,
-      from_chat_id: normalizedChatId,
-      message_id: normalizedMessageId,
-      disable_notification: true
-    });
+  let lastUnavailableSourceKind = "unknown";
+  let lastUnavailableResponseKeys = [];
+  let lastUnavailableRawViews = "undefined";
+  let lastTransientError = null;
 
-    const parsedViews = parseNonNegativeIntSafe(forwarded?.views);
-    if (parsedViews !== null) {
-      return {
-        views: parsedViews,
-        deletedFromChannel: false,
-        reason: "ok"
-      };
-    }
+  for (let attempt = 0; attempt <= MAX_FORWARD_VIEW_RETRIES; attempt += 1) {
+    let forwarded = null;
+    try {
+      forwarded = await telegramApi("forwardMessage", {
+        chat_id: checkChatId,
+        from_chat_id: normalizedChatId,
+        message_id: normalizedMessageId,
+        disable_notification: true
+      });
 
-    const sourceKind = detectForwardedSourceKind(forwarded);
-    const responseKeys =
-      forwarded && typeof forwarded === "object" ? Object.keys(forwarded) : [];
+      const parsedViews = parseNonNegativeIntSafe(forwarded?.views);
+      if (parsedViews !== null) {
+        return {
+          views: parsedViews,
+          deletedFromChannel: false,
+          reason: "ok"
+        };
+      }
 
-    console.warn(
-      `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, sourceKind=${sourceKind}, rawViews=${String(forwarded?.views)}, responseKeys=[${responseKeys.join(", ")}]): Forwarded message returned no valid numeric views count; returning views_unavailable.`
-    );
-    return {
-      views: null,
-      deletedFromChannel: false,
-      reason: "views_unavailable"
-    };
-  } catch (err) {
-    const detailedErr = formatErrorDetails(err);
-    const errMsg = err?.message || String(err);
-    if (isTelegramMessageMissingError(errMsg) || isTelegramMessageMissingError(detailedErr)) {
+      lastUnavailableSourceKind = detectForwardedSourceKind(forwarded);
+      lastUnavailableResponseKeys =
+        forwarded && typeof forwarded === "object" ? Object.keys(forwarded) : [];
+      lastUnavailableRawViews = String(forwarded?.views);
+
+      if (attempt < MAX_FORWARD_VIEW_RETRIES) {
+        await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
+        continue;
+      }
+
       console.warn(
-        `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Original message appears deleted or missing on Telegram (${detailedErr}).`
+        `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, sourceKind=${lastUnavailableSourceKind}, rawViews=${lastUnavailableRawViews}, responseKeys=[${lastUnavailableResponseKeys.join(", ")}]): Forwarded message returned no valid numeric views count; returning views_unavailable.`
       );
       return {
         views: null,
-        deletedFromChannel: true,
-        reason: "message_missing"
+        deletedFromChannel: false,
+        reason: "views_unavailable"
       };
-    }
-
-    console.error(
-      `[TG-Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${detailedErr}`
-    );
-    return {
-      views: null,
-      deletedFromChannel: false,
-      reason: "telegram_forward_error"
-    };
-  } finally {
-    if (forwarded?.message_id) {
-      await telegramApi("deleteMessage", {
-        chat_id: checkChatId,
-        message_id: forwarded.message_id
-      }).catch((cleanupErr) => {
+    } catch (err) {
+      const detailedErr = formatErrorDetails(err);
+      const errMsg = err?.message || String(err);
+      if (isTelegramMessageMissingError(errMsg) || isTelegramMessageMissingError(detailedErr)) {
         console.warn(
-          `[TG-Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
+          `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Original message appears deleted or missing on Telegram (${detailedErr}).`
         );
-      });
+        return {
+          views: null,
+          deletedFromChannel: true,
+          reason: "message_missing"
+        };
+      }
+
+      lastTransientError = detailedErr;
+      if (attempt < MAX_FORWARD_VIEW_RETRIES) {
+        await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
+        continue;
+      }
+
+      console.error(
+        `[TG-Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${lastTransientError}`
+      );
+      return {
+        views: null,
+        deletedFromChannel: false,
+        reason: "telegram_forward_error"
+      };
+    } finally {
+      if (forwarded?.message_id) {
+        await telegramApi("deleteMessage", {
+          chat_id: checkChatId,
+          message_id: forwarded.message_id
+        }).catch((cleanupErr) => {
+          console.warn(
+            `[TG-Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
+          );
+        });
+      }
     }
   }
+
+  return {
+    views: null,
+    deletedFromChannel: false,
+    reason: lastTransientError ? "telegram_forward_error" : "views_unavailable"
+  };
 }
 
 async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncReason = null, currentViewsValue = null) {
@@ -1348,32 +1380,44 @@ export async function syncViewsAndSettle() {
 
     try {
       let campaign = campaignCache.get(campaignId);
-      if (!campaign) {
-        const cRes = await query(
-          `SELECT id, title, status, advertiser_id, budget_usd, spent_budget_usd, remaining_budget_usd,
-                  budget_reward_tier_id, budget_reward_rate, budget_reward_percentage,
-                  budget_reward_amount_usd, budget_reward_status, budget_reward_claimed, total_views, stats
-           FROM ${Tables.CAMPAIGNS}
-           WHERE id = $1
-           LIMIT 1`,
-          [campaignId]
-        );
-        campaign = cRes.rows[0] ? mapCampaignRow(cRes.rows[0]) : null;
-        campaignCache.set(campaignId, campaign);
-      }
-
       let channel = channelCache.get(channelId);
-      if (!channel) {
-        const chRes = await query(
-          `SELECT id, chat_id, status, bot_has_admin, bot_is_admin, cpm_price,
-                  owner_id, owner_telegram_id, total_views_delivered, total_earned
-           FROM ${Tables.CHANNELS}
-           WHERE id = $1
-           LIMIT 1`,
-          [channelId]
-        );
-        channel = chRes.rows[0] ? mapChannelRow(chRes.rows[0]) : null;
-        channelCache.set(channelId, channel);
+
+      const needCampaign = !campaign;
+      const needChannel = !channel;
+
+      if (needCampaign || needChannel) {
+        const [cRes, chRes] = await Promise.all([
+          needCampaign
+            ? query(
+                `SELECT id, title, status, advertiser_id, budget_usd, spent_budget_usd, remaining_budget_usd,
+                        budget_reward_tier_id, budget_reward_rate, budget_reward_percentage,
+                        budget_reward_amount_usd, budget_reward_status, budget_reward_claimed, total_views, stats
+                 FROM ${Tables.CAMPAIGNS}
+                 WHERE id = $1
+                 LIMIT 1`,
+                [campaignId]
+              )
+            : Promise.resolve(null),
+          needChannel
+            ? query(
+                `SELECT id, chat_id, status, bot_has_admin, bot_is_admin, cpm_price,
+                        owner_id, owner_telegram_id, total_views_delivered, total_earned
+                 FROM ${Tables.CHANNELS}
+                 WHERE id = $1
+                 LIMIT 1`,
+                [channelId]
+              )
+            : Promise.resolve(null)
+        ]);
+
+        if (needCampaign) {
+          campaign = cRes?.rows?.[0] ? mapCampaignRow(cRes.rows[0]) : null;
+          campaignCache.set(campaignId, campaign);
+        }
+        if (needChannel) {
+          channel = chRes?.rows?.[0] ? mapChannelRow(chRes.rows[0]) : null;
+          channelCache.set(channelId, channel);
+        }
       }
 
       if (!campaign || !channel) {
