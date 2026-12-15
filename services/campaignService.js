@@ -40,6 +40,9 @@ const DEFAULT_QUERY_LIMIT = 200;
 const MAX_VIEWS_SYNC_BATCH_LIMIT = 25;
 const MAX_FORWARD_VIEW_RETRIES = 2;
 const FORWARD_VIEW_RETRY_DELAY_MS = 600;
+const EMBED_VIEWS_FETCH_TIMEOUT_MS = 7000;
+const EMBED_USER_AGENT =
+  "Mozilla/5.0 (compatible; TG-Ads-ViewsSync/1.0; +https://t.me)";
 
 function sleepMs(ms) {
   const delay = Math.max(0, Number(ms) || 0);
@@ -68,6 +71,109 @@ function parseNonNegativeIntSafe(rawValue) {
   const num = Number(rawValue);
   if (!Number.isFinite(num) || num < 0) return null;
   return Math.floor(num);
+}
+
+function parseFormattedViewsCount(rawText) {
+  if (rawText === null || rawText === undefined) return null;
+  const cleaned = String(rawText)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/[\u00a0\u2000-\u200b\u202f\u205f\ufeff]/g, " ")
+    .trim();
+  if (!cleaned) return null;
+
+  const directInt = parseNonNegativeIntSafe(cleaned);
+  if (directInt !== null) return directInt;
+
+  const normalized = cleaned.replace(/,/g, "").replace(/\s+/g, "");
+  const suffixMatch = normalized.match(/^(\d+(?:\.\d+)?)([KkMm])$/);
+  if (suffixMatch) {
+    const baseNum = Number(suffixMatch[1]);
+    if (!Number.isFinite(baseNum) || baseNum < 0) return null;
+    const suffix = suffixMatch[2].toUpperCase();
+    const multiplier = suffix === "M" ? 1000000 : 1000;
+    return Math.floor(baseNum * multiplier);
+  }
+
+  if (/^\d+$/.test(normalized)) {
+    return parseNonNegativeIntSafe(normalized);
+  }
+
+  return null;
+}
+
+function sanitizeChannelUsernameForEmbed(rawUsername) {
+  if (!rawUsername || typeof rawUsername !== "string") return "";
+  const cleaned = rawUsername.trim().replace(/^@+/, "");
+  if (!/^[A-Za-z0-9_]{4,64}$/.test(cleaned)) {
+    return "";
+  }
+  return cleaned;
+}
+
+function extractViewsFromEmbedHtml(htmlText) {
+  if (!htmlText || typeof htmlText !== "string") return null;
+
+  const viewsClassMatch = htmlText.match(
+    /<[^>]*class=["'][^"']*\btgme_widget_message_views\b[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i
+  );
+  if (viewsClassMatch && viewsClassMatch[1]) {
+    const textOnly = viewsClassMatch[1].replace(/<[^>]+>/g, " ").trim();
+    const parsed = parseFormattedViewsCount(textOnly);
+    if (parsed !== null) return parsed;
+  }
+
+  const dataViewsMatch = htmlText.match(
+    /data-views=["']([^"']+)["']/i
+  );
+  if (dataViewsMatch && dataViewsMatch[1]) {
+    const parsed = parseFormattedViewsCount(dataViewsMatch[1]);
+    if (parsed !== null) return parsed;
+  }
+
+  return null;
+}
+
+async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId, safeChatId) {
+  const embedUrl = `https://t.me/${cleanUsername}/${numericMessageId}?embed=1`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), EMBED_VIEWS_FETCH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(embedUrl, {
+      method: "GET",
+      signal: controller.signal,
+      headers: {
+        "User-Agent": EMBED_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9,ar;q=0.8"
+      }
+    });
+
+    if (!res.ok) {
+      console.warn(
+        `[TG-Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Embed HTTP status ${res.status}`
+      );
+      return null;
+    }
+
+    const htmlBody = await res.text();
+    const parsedViews = extractViewsFromEmbedHtml(htmlBody);
+    if (parsedViews === null) {
+      console.warn(
+        `[TG-Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): No valid views count found in embed HTML.`
+      );
+      return null;
+    }
+
+    return parsedViews;
+  } catch (embedErr) {
+    console.warn(
+      `[TG-Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Failed fetching/parsing embed page -> ${formatErrorDetails(embedErr)}`
+    );
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 function isValidTelegramChatId(rawChatId) {
@@ -1115,7 +1221,12 @@ function detectForwardedSourceKind(forwardedMsg) {
   return "no_forward_metadata";
 }
 
-export async function fetchForwardedMessageViews(channelChatId, messageId, logId = "") {
+export async function fetchForwardedMessageViews(
+  channelChatId,
+  messageId,
+  logId = "",
+  channelUsername = ""
+) {
   const safeLogId = String(logId || "").trim() || "unknown_log";
   const safeChatId = String(channelChatId ?? "").trim() || "unknown_chat";
   const safeMessageId = String(messageId ?? "").trim() || "unknown_msg";
@@ -1154,6 +1265,12 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
   const normalizedMessageId =
     typeof messageId === "string" ? Number(messageId.trim()) : messageId;
 
+  const cleanUsername = sanitizeChannelUsernameForEmbed(channelUsername);
+  const canTryEmbedFallback =
+    Boolean(cleanUsername) &&
+    Number.isSafeInteger(normalizedMessageId) &&
+    normalizedMessageId > 0;
+
   let lastUnavailableSourceKind = "unknown";
   let lastUnavailableResponseKeys = [];
   let lastUnavailableRawViews = "undefined";
@@ -1191,6 +1308,23 @@ export async function fetchForwardedMessageViews(channelChatId, messageId, logId
       console.warn(
         `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, sourceKind=${lastUnavailableSourceKind}, rawViews=${lastUnavailableRawViews}, responseKeys=[${lastUnavailableResponseKeys.join(", ")}]): Forwarded message returned no valid numeric views count; returning views_unavailable.`
       );
+
+      if (canTryEmbedFallback) {
+        const embedViews = await fetchEmbedMessageViews(
+          cleanUsername,
+          normalizedMessageId,
+          safeLogId,
+          safeChatId
+        );
+        if (embedViews !== null) {
+          return {
+            views: embedViews,
+            deletedFromChannel: false,
+            reason: "ok"
+          };
+        }
+      }
+
       return {
         views: null,
         deletedFromChannel: false,
@@ -1400,7 +1534,7 @@ export async function syncViewsAndSettle() {
             : Promise.resolve(null),
           needChannel
             ? query(
-                `SELECT id, chat_id, status, bot_has_admin, bot_is_admin, cpm_price,
+                `SELECT id, chat_id, username, status, bot_has_admin, bot_is_admin, cpm_price,
                         owner_id, owner_telegram_id, total_views_delivered, total_earned
                  FROM ${Tables.CHANNELS}
                  WHERE id = $1
@@ -1465,7 +1599,12 @@ export async function syncViewsAndSettle() {
         views: forwardedViews,
         deletedFromChannel,
         reason: fetchReason
-      } = await fetchForwardedMessageViews(channel.chatId, log.messageId, log.id);
+      } = await fetchForwardedMessageViews(
+        channel.chatId,
+        log.messageId,
+        log.id,
+        channel.username
+      );
 
       const attemptTimestamp = Date.now();
 
