@@ -1,9 +1,5 @@
 import pg from "pg";
 import { DATABASE_URL, dbConfig } from "./envConfig.js";
-import {
-  clearAutoMaintenanceIfHealthy,
-  reportCriticalFailure
-} from "../services/maintenanceService.js";
 
 const { Pool, types } = pg;
 
@@ -25,37 +21,6 @@ export function sanitizeDbError(err) {
   if (err?.code) sanitized.code = err.code;
   if (err?.statusCode) sanitized.statusCode = err.statusCode;
   return sanitized;
-}
-
-function isDbOutageError(err) {
-  const code = String(err?.code || "").toUpperCase();
-  if (
-    code === "ECONNREFUSED" ||
-    code === "ETIMEDOUT" ||
-    code === "ENOTFOUND" ||
-    code === "ECONNRESET" ||
-    code === "EPIPE" ||
-    code === "57P01" ||
-    code === "57P02" ||
-    code === "57P03" ||
-    code === "53300" ||
-    code === "08000" ||
-    code === "08003" ||
-    code === "08006"
-  ) {
-    return true;
-  }
-
-  const msg = String(err?.message || "").toLowerCase();
-  return (
-    msg.includes("connection terminated") ||
-    msg.includes("connection timeout") ||
-    msg.includes("connect etimedout") ||
-    msg.includes("connect econnrefused") ||
-    msg.includes("remaining connection slots are reserved") ||
-    msg.includes("shutting down") ||
-    msg.includes("ssl connection has been closed")
-  );
 }
 
 function resolveSslConfig() {
@@ -97,9 +62,6 @@ function createNeonPool() {
   poolInstance.on("error", (err) => {
     const safeErr = sanitizeDbError(err);
     console.error("[TG-Ads Neon Pool Error]:", safeErr.message);
-    if (isDbOutageError(err)) {
-      reportCriticalFailure("db_connection_failed", safeErr);
-    }
   });
 
   return poolInstance;
@@ -160,15 +122,9 @@ export async function query(text, params = [], client = null) {
   }
   const runner = client || getPool();
   try {
-    const result = await runner.query(text, params);
-    clearAutoMaintenanceIfHealthy();
-    return result;
+    return await runner.query(text, params);
   } catch (err) {
-    const safeErr = sanitizeDbError(err);
-    if (isDbOutageError(err)) {
-      reportCriticalFailure("db_connection_failed", safeErr);
-    }
-    throw safeErr;
+    throw sanitizeDbError(err);
   }
 }
 
@@ -180,17 +136,7 @@ export async function withTransaction(callback) {
     throw new TypeError("withTransaction requires a callback function");
   }
   const activePool = getPool();
-  let client;
-  try {
-    client = await activePool.connect();
-  } catch (err) {
-    const safeErr = sanitizeDbError(err);
-    if (isDbOutageError(err)) {
-      reportCriticalFailure("db_connection_failed", safeErr);
-    }
-    throw safeErr;
-  }
-
+  const client = await activePool.connect();
   let transactionStarted = false;
   try {
     await client.query("BEGIN");
@@ -198,17 +144,12 @@ export async function withTransaction(callback) {
     const result = await callback(client);
     await client.query("COMMIT");
     transactionStarted = false;
-    clearAutoMaintenanceIfHealthy();
     return result;
   } catch (err) {
     if (transactionStarted) {
       await client.query("ROLLBACK").catch(() => {});
     }
-    const safeErr = sanitizeDbError(err);
-    if (isDbOutageError(err)) {
-      reportCriticalFailure("db_connection_failed", safeErr);
-    }
-    throw safeErr;
+    throw sanitizeDbError(err);
   } finally {
     client.release();
   }
@@ -227,18 +168,12 @@ export async function checkNeonHealth(forceRefresh = false) {
       ok: isOk,
       checkedAt: now
     };
-    if (isOk) {
-      clearAutoMaintenanceIfHealthy();
-    } else {
-      reportCriticalFailure("db_connection_failed", new Error("Health check returned unexpected result"));
-    }
     return isOk;
-  } catch (err) {
+  } catch {
     cachedHealthStatus = {
       ok: false,
       checkedAt: now
     };
-    reportCriticalFailure("db_connection_failed", err);
     return false;
   }
 }
