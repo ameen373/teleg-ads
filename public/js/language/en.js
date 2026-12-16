@@ -35,13 +35,6 @@ export const en = {
   cpmNotSet: "Not set",
   channelLabel: "Channel",
 
-  // Maintenance Mode
-  maintenanceTitle: "App Under Maintenance",
-  maintenanceScheduledDesc: "We are currently performing scheduled maintenance to improve performance and stability. We will be back as soon as possible.",
-  maintenanceOutageDesc: "We are experiencing a temporary issue connecting to the server or database. Service recovery is in progress.",
-  maintenanceRetryBtn: "Retry",
-  maintenanceChecking: "Checking...",
-
   // Navigation
   nav_account: "Account",
   nav_channels: "Channels",
