@@ -136,16 +136,7 @@ export const config = {
     process.env.INIT_DATA_MAX_AGE_SECONDS,
     86400
   ),
-  jsonBodyLimit: String(process.env.JSON_BODY_LIMIT || "25mb").trim(),
-  maintenanceMode: parseBooleanEnv(process.env.MAINTENANCE_MODE, false),
-  maintenanceAutoOnDbError: parseBooleanEnv(
-    process.env.MAINTENANCE_AUTO_ON_DB_ERROR,
-    true
-  ),
-  maintenanceDbRetryIntervalMs: parsePositiveNumberEnv(
-    process.env.MAINTENANCE_DB_RETRY_INTERVAL_MS,
-    15000
-  )
+  jsonBodyLimit: String(process.env.JSON_BODY_LIMIT || "25mb").trim()
 };
 
 export const AUTO_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
