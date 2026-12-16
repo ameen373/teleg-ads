@@ -54,95 +54,6 @@ function tr(key, params = {}, fallback = "") {
   return fallback || key;
 }
 
-async function callUiMaintenanceHandler(actionName, ...args) {
-  try {
-    const uiMod = await import("/js/modules/ui.js");
-    if (typeof uiMod?.[actionName] === "function") {
-      return await uiMod[actionName](...args);
-    }
-  } catch {
-    // تجاهل في حال عدم تعريف الدالة بعد
-  }
-  return undefined;
-}
-
-async function checkMaintenanceStatusOnBoot(apiClient) {
-  let maintenancePayload = null;
-
-  try {
-    const metaRes =
-      typeof fetchMeta === "function"
-        ? await fetchMeta()
-        : typeof apiClient?.getMeta === "function"
-          ? await apiClient.getMeta()
-          : null;
-
-    if (metaRes?.maintenance === true) {
-      maintenancePayload = metaRes;
-    }
-  } catch {
-    // في حال فشل الاستعلام الأولي، نتحقق من المسار الصحي كفحص احتياطي
-  }
-
-  if (!maintenancePayload) {
-    try {
-      const healthUrl =
-        typeof window !== "undefined" && window.location?.origin
-          ? `${window.location.origin}/api/health`
-          : "/api/health";
-      const resp = await fetch(healthUrl, { cache: "no-store" });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.status === 503 || data?.maintenance === true) {
-        maintenancePayload = {
-          maintenance: true,
-          status: resp.status,
-          message:
-            typeof data?.message === "string" && data.message.trim()
-              ? data.message.trim()
-              : ""
-        };
-      }
-    } catch {
-      // في حال فشل الاتصال بالخادم، تترك معالجة الأخطاء الحرجة أو تعيد حالة غير مؤكدة
-    }
-  }
-
-  if (maintenancePayload?.maintenance === true) {
-    window.__TG_ADS_MAINTENANCE_ACTIVE__ = true;
-    const message =
-      typeof maintenancePayload.message === "string" && maintenancePayload.message.trim()
-        ? maintenancePayload.message.trim()
-        : tr(
-            "maintenanceMessage",
-            {},
-            "The application is currently undergoing maintenance and will be back online as soon as possible."
-          );
-
-    await callUiMaintenanceHandler("showMaintenanceScreen", {
-      maintenance: true,
-      message,
-      status: maintenancePayload.status ?? 503
-    });
-    await callUiMaintenanceHandler("renderMaintenanceScreen", {
-      maintenance: true,
-      message,
-      status: maintenancePayload.status ?? 503
-    });
-    await callUiMaintenanceHandler("toggleMaintenanceOverlay", true, {
-      maintenance: true,
-      message,
-      status: maintenancePayload.status ?? 503
-    });
-
-    return { maintenance: true, message };
-  }
-
-  window.__TG_ADS_MAINTENANCE_ACTIVE__ = false;
-  await callUiMaintenanceHandler("hideMaintenanceScreen");
-  await callUiMaintenanceHandler("toggleMaintenanceOverlay", false);
-  return { maintenance: false };
-}
-
 function generateFallbackAvatar(name) {
   const initial = encodeURIComponent((name || "U").charAt(0).toUpperCase());
   return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="%232aabee"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="white" font-size="52" font-family="sans-serif" font-weight="bold">${initial}</text></svg>`;
@@ -451,14 +362,14 @@ function applyMetaToSelects(meta, currentBotUsername) {
 }
 
 async function renderReferralSection(userId, botUsername = "adTelega_bot") {
-  if (!userId || window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
+  if (!userId) return;
   try {
     const activeLang = typeof getLang === "function" ? getLang() : "ar";
     const data =
       typeof fetchReferrals === "function"
         ? await fetchReferrals(userId, activeLang)
         : null;
-    if (!data || data?.maintenance) return;
+    if (!data) return;
 
     if (data.referralLink && typeof setInvitePayloadCache === "function") {
       setInvitePayloadCache(data);
@@ -517,16 +428,16 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
 }
 
 async function refreshNotificationsSafe(userId) {
-  if (!userId || window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
+  if (!userId) return;
   try {
-    let data = null;
+    let items = [];
     if (typeof fetchNotifications === "function") {
-      data = await fetchNotifications(userId);
+      const data = await fetchNotifications(userId);
+      items = Array.isArray(data?.notifications) ? data.notifications : [];
     } else if (typeof defaultApiClient?.getNotifications === "function") {
-      data = await defaultApiClient.getNotifications(userId);
+      const data = await defaultApiClient.getNotifications(userId);
+      items = Array.isArray(data?.notifications) ? data.notifications : [];
     }
-    if (!data || data?.maintenance) return;
-    const items = Array.isArray(data?.notifications) ? data.notifications : [];
     if (typeof renderNotifications === "function") {
       renderNotifications(items);
     }
@@ -640,21 +551,9 @@ export async function bootstrapApp() {
   let officialChannelUrl = "https://t.me/TGAdsOfficial";
   let botUsername = "adTelega_bot";
 
-  const maintenanceCheck = await checkMaintenanceStatusOnBoot(apiClient);
-  if (maintenanceCheck?.maintenance) {
-    enforceAdminVisibility(false);
-    document.getElementById("app-loader")?.classList.add("hidden");
-    return;
-  }
-
   if (typeof fetchMeta === "function") {
     try {
       const meta = await fetchMeta();
-      if (meta?.maintenance) {
-        enforceAdminVisibility(false);
-        document.getElementById("app-loader")?.classList.add("hidden");
-        return;
-      }
       botUsername = applyMetaToSelects(meta, botUsername);
     } catch {
       // عدم إيقاف التطبيق عند فشل جلب بيانات الميتا
@@ -662,11 +561,6 @@ export async function bootstrapApp() {
   } else if (typeof defaultApiClient?.getMeta === "function") {
     try {
       const meta = await defaultApiClient.getMeta();
-      if (meta?.maintenance) {
-        enforceAdminVisibility(false);
-        document.getElementById("app-loader")?.classList.add("hidden");
-        return;
-      }
       botUsername = applyMetaToSelects(meta, botUsername);
     } catch {
       // تجاهل أخطاء جلب الميتا
@@ -684,11 +578,6 @@ export async function bootstrapApp() {
       referredBy: incomingRef || undefined,
       lang: detectedLang
     });
-    if (syncResponse?.maintenance) {
-      enforceAdminVisibility(false);
-      document.getElementById("app-loader")?.classList.add("hidden");
-      return;
-    }
     if (syncResponse?.userId || syncResponse?.uid || syncResponse?.id) {
       const syncedId = String(syncResponse.userId || syncResponse.uid || syncResponse.id).trim();
       if (!secretTelegramId && syncedId && !resolveUserId(tgUser)) {
@@ -723,11 +612,6 @@ export async function bootstrapApp() {
         referredBy: incomingRef,
         lang: detectedLang
       });
-      if (initRes?.maintenance) {
-        enforceAdminVisibility(false);
-        document.getElementById("app-loader")?.classList.add("hidden");
-        return;
-      }
       if (initRes?.isOwner === true || initRes?.user?.role === "owner") {
         isOwner = true;
       }
@@ -742,7 +626,6 @@ export async function bootstrapApp() {
   enforceAdminVisibility(isOwner);
 
   const refreshWalletAndReferrals = async () => {
-    if (window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
     if (typeof refreshWallet === "function") {
       await refreshWallet(currentUserId, incomingRef);
     }
@@ -773,7 +656,6 @@ export async function bootstrapApp() {
   modCtx.campaignsCtrl = campaignsCtrl;
 
   const refreshChannelsSection = async () => {
-    if (window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
     if (typeof channelsCtrl?.loadChannels === "function") {
       await channelsCtrl.loadChannels();
     }
@@ -785,7 +667,6 @@ export async function bootstrapApp() {
   if (typeof window !== "undefined" && !window.__TGADS_APP_LIVE_STATS_BOUND__) {
     window.__TGADS_APP_LIVE_STATS_BOUND__ = true;
     window.addEventListener("tg-ads:live-stats-updated", () => {
-      if (window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
       if (isSectionCurrentlyActive("section-campaigns")) {
         campaignsCtrl?.loadCampaigns?.();
       }
@@ -807,10 +688,6 @@ export async function bootstrapApp() {
         applyTranslations();
       }
       populateSelectOptions();
-      if (window.__TG_ADS_MAINTENANCE_ACTIVE__) {
-        checkMaintenanceStatusOnBoot(apiClient).catch(() => {});
-        return;
-      }
       if (isSectionCurrentlyActive("section-channels")) {
         refreshChannelsSection().catch(() => {});
       }
@@ -861,7 +738,6 @@ export async function bootstrapApp() {
 
   if (typeof initNavigation === "function") {
     initNavigation((sectionId) => {
-      if (window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
       if (sectionId === "section-admin" && !isOwner) {
         enforceAdminVisibility(false);
         return;
@@ -888,7 +764,6 @@ export async function bootstrapApp() {
       if (btn.dataset.sectionBound) return;
       btn.dataset.sectionBound = "true";
       btn.addEventListener("click", () => {
-        if (window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
         const target = btn.getAttribute("data-section") || btn.getAttribute("data-target");
         if (target === "section-admin" && !isOwner) {
           enforceAdminVisibility(false);
@@ -908,10 +783,6 @@ export async function bootstrapApp() {
     if (typeof openLanguageModal === "function") {
       openLanguageModal(() => {
         populateSelectOptions();
-        if (window.__TG_ADS_MAINTENANCE_ACTIVE__) {
-          checkMaintenanceStatusOnBoot(apiClient).catch(() => {});
-          return;
-        }
         refreshChannelsSection().catch(() => {});
         campaignsCtrl?.loadCampaigns?.();
         renderReferralSection(currentUserId, botUsername).catch(() => {});
@@ -938,10 +809,6 @@ export async function bootstrapApp() {
         applyTranslations();
       }
       populateSelectOptions();
-      if (window.__TG_ADS_MAINTENANCE_ACTIVE__) {
-        checkMaintenanceStatusOnBoot(apiClient).catch(() => {});
-        return;
-      }
       refreshWalletAndReferrals().catch((err) => {
         if (typeof showAlert === "function") showAlert(err.message, "error");
       });
@@ -951,7 +818,6 @@ export async function bootstrapApp() {
   const switchBtn = document.getElementById("switchUserBtn");
   if (switchBtn && uidInput) {
     switchBtn.addEventListener("click", async () => {
-      if (window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
       const nextUid = uidInput.value.trim();
       if (!nextUid) return;
       currentUserId = nextUid;
@@ -986,7 +852,6 @@ export async function bootstrapApp() {
   const refreshBtn = document.getElementById("refreshWalletBtn");
   if (refreshBtn) {
     refreshBtn.addEventListener("click", async () => {
-      if (window.__TG_ADS_MAINTENANCE_ACTIVE__) return;
       try {
         await refreshWalletAndReferrals();
         if (typeof showAlert === "function") {
