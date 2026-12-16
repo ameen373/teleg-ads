@@ -13,19 +13,19 @@
     <span class="loader-text" data-i18n="appName">TG Ads</span>
   </div>
 
-  <!-- شاشة وضع الصيانة (مخفية افتراضياً وتظهر عند الصيانة اليدوية أو التلقائية) -->
-  <div id="maintenance-screen" class="maintenance-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="maintenance-title">
+  <!-- شاشة وضع الصيانة (مخفية افتراضياً) -->
+  <div id="maintenanceScreen" class="maintenance-screen hidden" role="alert" aria-live="assertive">
     <div class="maintenance-card glass-panel">
-      <div class="maintenance-icon" aria-hidden="true">🛠️</div>
-      <h2 id="maintenance-title" class="maintenance-title" data-i18n="maintenanceTitle">Application Under Maintenance</h2>
-      <p id="maintenance-message" class="maintenance-message" data-i18n="maintenanceMessage">
-        The application is currently undergoing maintenance and will be back online as soon as possible.
-      </p>
-      <div class="maintenance-actions">
-        <button id="btn-retry-maintenance" class="primary-btn full-width" type="button" data-i18n="maintenanceRetryBtn">
-          Retry Connection
-        </button>
+      <div class="maintenance-icon-wrap" aria-hidden="true">
+        <span id="maintenanceIcon" class="maintenance-icon">🛠️</span>
       </div>
+      <h1 id="maintenanceTitle" class="maintenance-title" data-i18n="maintenanceTitle">App Under Maintenance</h1>
+      <p id="maintenanceDescription" class="maintenance-description" data-i18n="maintenanceScheduledDesc">
+        We are currently performing scheduled maintenance to improve performance and stability. We will be back as soon as possible.
+      </p>
+      <button id="maintenanceRetryBtn" class="primary-btn full-width maintenance-retry-btn" type="button" data-i18n="maintenanceRetryBtn">
+        Retry
+      </button>
     </div>
   </div>
 
