@@ -35,13 +35,6 @@ export const ar = {
   cpmNotSet: "غير محدد",
   channelLabel: "قناة",
 
-  // وضع الصيانة
-  maintenanceTitle: "التطبيق قيد الصيانة",
-  maintenanceScheduledDesc: "نقوم حالياً بأعمال صيانة مجدولة لتحسين الأداء والاستقرار. سنعود للعمل في أقرب وقت ممكن.",
-  maintenanceOutageDesc: "نواجه حالياً عطلاً مؤقتاً في الاتصال بالخادم أو قاعدة البيانات. نعمل على استعادة الخدمة تلقائياً.",
-  maintenanceRetryBtn: "إعادة المحاولة",
-  maintenanceChecking: "جاري التحقق...",
-
   // التنقل
   nav_account: "حسابي",
   nav_channels: "قنواتي",
@@ -529,7 +522,7 @@ export const ar = {
   withdrawalStepUpdateError: "تعذر تحديث مرحلة السحب",
   withdrawalRejectNote: "تم رفض طلب السحب وإرجاع الرصيد",
   withdrawalRejectedSuccess: "تم رفض السحب وإرجاع المبلغ للأرباح المتاحة",
-  withdrawalRejectError: "تعذر رفض السحب",
+  withdrawalRejectError: "تعذر رفض طلب السحب",
   financeOpenError: "تعذر فتح لوحة مالية TG Ads",
   supportInboxTitle: "صندوق رسائل الدعم الفني - TG Ads",
   supportLoadingMessages: "جاري تحميل رسائل المستخدمين...",
@@ -575,4 +568,4 @@ export const ar = {
   backupCreateError: "تعذر إنشاء النسخة الاحتياطية"
 };
 
-export default en;
+export default ar;
