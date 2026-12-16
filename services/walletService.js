@@ -1,4 +1,3 @@
-
 import crypto from "crypto";
 import {
   USER_ROLES,
@@ -7,6 +6,7 @@ import {
   BUDGET_REWARD_STATUS,
   roundMoney,
   roundExact,
+  calculatePublisherCommission,
   calculateBudgetReward,
   createUserRecord,
   mapUserRow,
@@ -251,6 +251,273 @@ export async function ensureUserDoc(uid, extra = {}) {
 
     return mapUserRow(updRes.rows[0]);
   });
+}
+
+export async function recordPublisherEarningHold(
+  publisherId,
+  grossAmount,
+  {
+    sourceType = "ad_payout",
+    sourceId = "",
+    campaignId = null,
+    notes = "أرباح إعلانية",
+    client = null
+  } = {}
+) {
+  const safePublisherId = String(publisherId || "").trim();
+  const { grossAmountUsd, platformFeeUsd, netAmountUsd } =
+    calculatePublisherCommission(grossAmount);
+
+  if (!safePublisherId || netAmountUsd <= 0) {
+    return {
+      ok: false,
+      grossAmountUsd,
+      platformFeeUsd,
+      netAmountUsd
+    };
+  }
+
+  const runInTx = async (txClient) => {
+    const userRes = await query(
+      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+      [safePublisherId],
+      txClient
+    );
+    if (userRes.rows.length === 0) {
+      return {
+        ok: false,
+        grossAmountUsd,
+        platformFeeUsd,
+        netAmountUsd
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const holdId = generateId("hold");
+    const txId = generateId("tx");
+
+    const holdRecord = createEarningHoldRecord({
+      id: holdId,
+      userId: safePublisherId,
+      sourceType,
+      sourceId,
+      grossAmountUsd,
+      platformFeeUsd,
+      netAmountUsd,
+      released: false,
+      earnedAt: nowIso
+    });
+
+    const transactionRecord = createTransactionRecord({
+      id: txId,
+      userId: safePublisherId,
+      userTelegramId: safePublisherId,
+      walletType: "publisher",
+      type: TRANSACTION_TYPES.EARNING,
+      status: TRANSACTION_STATUS.PENDING,
+      amountUsd: netAmountUsd,
+      feeUsd: 0,
+      netAmountUsd,
+      campaignId: campaignId || null,
+      notes: String(notes || "أرباح إعلانية"),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    await query(
+      `INSERT INTO ${Tables.EARNING_HOLDS} (
+        id, user_id, source_type, source_id, gross_amount_usd, platform_fee_usd,
+        commission_paid_usd, net_amount_usd, released, earned_at, release_at, released_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10::timestamptz, $11::timestamptz, $12
+      )`,
+      [
+        holdRecord.id,
+        holdRecord.userId,
+        holdRecord.sourceType,
+        holdRecord.sourceId,
+        holdRecord.grossAmountUsd,
+        holdRecord.platformFeeUsd,
+        holdRecord.platformFeeUsd,
+        holdRecord.netAmountUsd,
+        holdRecord.released,
+        holdRecord.earnedAt,
+        holdRecord.releaseAt,
+        holdRecord.releasedAt
+      ],
+      txClient
+    );
+
+    await query(
+      `INSERT INTO ${Tables.TRANSACTIONS} (
+        id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+        network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+        created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10, $11, $12, $13, $14, $15,
+        $16::timestamptz, $17::timestamptz
+      )`,
+      [
+        transactionRecord.id,
+        transactionRecord.userId,
+        transactionRecord.walletType,
+        transactionRecord.type,
+        transactionRecord.status,
+        transactionRecord.amountUsd,
+        transactionRecord.feeUsd,
+        transactionRecord.netAmountUsd,
+        transactionRecord.network,
+        transactionRecord.address,
+        transactionRecord.txid,
+        transactionRecord.campaignId,
+        transactionRecord.rewardClaimId,
+        transactionRecord.fromUserId,
+        transactionRecord.notes,
+        nowIso,
+        nowIso
+      ],
+      txClient
+    );
+
+    await query(
+      `UPDATE ${Tables.USERS}
+       SET pending_earnings_usd = ROUND((COALESCE(pending_earnings_usd, 0) + $2)::numeric, 2),
+           total_earned_usd = ROUND((COALESCE(total_earned_usd, 0) + $2)::numeric, 2),
+           updated_at = $3::timestamptz
+       WHERE telegram_user_id = $1`,
+      [safePublisherId, netAmountUsd, nowIso],
+      txClient
+    );
+
+    return {
+      ok: true,
+      holdId,
+      transactionId: txId,
+      grossAmountUsd,
+      platformFeeUsd,
+      netAmountUsd
+    };
+  };
+
+  if (client) {
+    return runInTx(client);
+  }
+  return withTransaction(runInTx);
+}
+
+export async function creditPublisherNetEarning(
+  publisherId,
+  grossAmount,
+  {
+    campaignId = null,
+    notes = "أرباح إعلانية",
+    client = null
+  } = {}
+) {
+  const safePublisherId = String(publisherId || "").trim();
+  const { grossAmountUsd, platformFeeUsd, netAmountUsd } =
+    calculatePublisherCommission(grossAmount);
+
+  if (!safePublisherId || netAmountUsd <= 0) {
+    return {
+      ok: false,
+      grossAmountUsd,
+      platformFeeUsd,
+      netAmountUsd
+    };
+  }
+
+  const runInTx = async (txClient) => {
+    const userRes = await query(
+      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+      [safePublisherId],
+      txClient
+    );
+    if (userRes.rows.length === 0) {
+      return {
+        ok: false,
+        grossAmountUsd,
+        platformFeeUsd,
+        netAmountUsd
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const txId = generateId("tx");
+
+    const transactionRecord = createTransactionRecord({
+      id: txId,
+      userId: safePublisherId,
+      userTelegramId: safePublisherId,
+      walletType: "publisher",
+      type: TRANSACTION_TYPES.EARNING,
+      status: TRANSACTION_STATUS.COMPLETED,
+      amountUsd: netAmountUsd,
+      feeUsd: 0,
+      netAmountUsd,
+      campaignId: campaignId || null,
+      notes: String(notes || "أرباح إعلانية"),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    await query(
+      `INSERT INTO ${Tables.TRANSACTIONS} (
+        id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+        network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+        created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10, $11, $12, $13, $14, $15,
+        $16::timestamptz, $17::timestamptz
+      )`,
+      [
+        transactionRecord.id,
+        transactionRecord.userId,
+        transactionRecord.walletType,
+        transactionRecord.type,
+        transactionRecord.status,
+        transactionRecord.amountUsd,
+        transactionRecord.feeUsd,
+        transactionRecord.netAmountUsd,
+        transactionRecord.network,
+        transactionRecord.address,
+        transactionRecord.txid,
+        transactionRecord.campaignId,
+        transactionRecord.rewardClaimId,
+        transactionRecord.fromUserId,
+        transactionRecord.notes,
+        nowIso,
+        nowIso
+      ],
+      txClient
+    );
+
+    await query(
+      `UPDATE ${Tables.USERS}
+       SET available_earnings_usd = ROUND((COALESCE(available_earnings_usd, 0) + $2)::numeric, 2),
+           total_earned_usd = ROUND((COALESCE(total_earned_usd, 0) + $2)::numeric, 2),
+           updated_at = $3::timestamptz
+       WHERE telegram_user_id = $1`,
+      [safePublisherId, netAmountUsd, nowIso],
+      txClient
+    );
+
+    return {
+      ok: true,
+      transactionId: txId,
+      grossAmountUsd,
+      platformFeeUsd,
+      netAmountUsd
+    };
+  };
+
+  if (client) {
+    return runInTx(client);
+  }
+  return withTransaction(runInTx);
 }
 
 export async function releaseMatureEarningsForUser(uid) {
