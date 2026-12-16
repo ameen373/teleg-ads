@@ -1,14 +1,15 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import { config, isUserAdmin, sanitizeEnvId } from "./config/envConfig.js";
+import { config } from "./config/envConfig.js";
+import { checkNeonHealth } from "./config/neonConfig.js";
+import { maintenanceMiddleware } from "./middlewares/maintenanceMiddleware.js";
 import {
   publicDir,
   applyStaticContentType,
   apiNotFoundHandler,
   spaFallbackHandler,
-  globalErrorHandler,
-  getMaintenanceStatus
+  globalErrorHandler
 } from "./middlewares/errorMiddleware.js";
 import {
   setupWebhookHandler,
@@ -76,140 +77,6 @@ function invokeCronSyncRoute(req, res, next) {
   });
 }
 
-function extractTelegramUserIdFromRequest(req) {
-  const directCandidate =
-    req.headers?.["x-telegram-user-id"] ||
-    req.headers?.["x-user-id"] ||
-    req.query?.user_id ||
-    req.query?.telegram_id ||
-    req.body?.user_id ||
-    req.body?.telegram_id ||
-    "";
-
-  const sanitizedDirect = sanitizeEnvId(directCandidate);
-  if (sanitizedDirect) {
-    return sanitizedDirect;
-  }
-
-  const initDataRaw = String(
-    req.headers?.["x-telegram-init-data"] || req.body?.initData || ""
-  ).trim();
-  if (initDataRaw) {
-    try {
-      const params = new URLSearchParams(initDataRaw);
-      const userJson = params.get("user");
-      if (userJson) {
-        const parsedUser = JSON.parse(userJson);
-        const sanitizedInitUser = sanitizeEnvId(parsedUser?.id);
-        if (sanitizedInitUser) {
-          return sanitizedInitUser;
-        }
-      }
-    } catch {
-      // تجاهل أخطاء تحليل initData غير الموثقة في فحص الصيانة
-    }
-  }
-
-  return "";
-}
-
-function isMaintenanceBypassed(req) {
-  // السماح لطلبات Cron والمصادقة الإدارية والأدمن بالمرور عند الحاجة
-  const pathName = String(req.path || req.originalUrl || "").split("?")[0];
-  if (pathName.startsWith("/api/cron/")) {
-    return true;
-  }
-
-  const providedAdminKey = String(
-    req.headers?.["x-admin-api-key"] || req.query?.admin_key || ""
-  ).trim();
-  if (config.adminApiKey && providedAdminKey && providedAdminKey === config.adminApiKey) {
-    return true;
-  }
-
-  const userId = extractTelegramUserIdFromRequest(req);
-  if (userId && isUserAdmin(userId)) {
-    return true;
-  }
-
-  return false;
-}
-
-function maintenanceGuardMiddleware(req, res, next) {
-  const status = getMaintenanceStatus();
-  if (!status.active || isMaintenanceBypassed(req)) {
-    return next();
-  }
-
-  const wantsJson =
-    req.path.startsWith("/api/") ||
-    req.xhr ||
-    (typeof req.headers?.accept === "string" &&
-      req.headers.accept.includes("application/json"));
-
-  if (wantsJson) {
-    return res.status(503).json({
-      ok: false,
-      error: status.message,
-      message: status.message,
-      maintenance: true,
-      maintenanceMode: status.source
-    });
-  }
-
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-  return res.status(503).send(
-    `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>وضع الصيانة - TG Ads</title>
-  <style>
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #0f172a;
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      padding: 24px;
-      box-sizing: border-box;
-    }
-    .card {
-      max-width: 460px;
-      width: 100%;
-      background: #1e293b;
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      border-radius: 16px;
-      padding: 28px;
-      text-align: center;
-      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
-    }
-    h1 {
-      margin: 0 0 12px;
-      font-size: 1.4rem;
-    }
-    p {
-      margin: 0;
-      color: #cbd5e1;
-      line-height: 1.7;
-      font-size: 1rem;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>التطبيق قيد الصيانة</h1>
-    <p>${status.message}</p>
-  </div>
-</body>
-</html>`
-  );
-}
-
 const app = express();
 
 app.disable("x-powered-by");
@@ -245,8 +112,14 @@ app.use((err, req, res, next) => {
   return next(err);
 });
 
-// التحقق من تفعيل وضع الصيانة قبل خدمة المسارات والواجهة
-app.use(maintenanceGuardMiddleware);
+// فحص صحة الاتصال بقاعدة البيانات عند بدء التشغيل لتحديث حالة الصيانة تلقائياً
+if (!globalForServer.__tgAdsStartupHealthChecked) {
+  globalForServer.__tgAdsStartupHealthChecked = true;
+  void checkNeonHealth(true).catch(() => {});
+}
+
+// اعتراض الطلبات بوضع الصيانة قبل الملفات الثابتة ومسارات التطبيق مع استثناء مسارات الإدارة
+app.use(maintenanceMiddleware);
 
 app.use(
   express.static(publicDir, {
@@ -300,6 +173,6 @@ if (!config.isVercel && !globalForServer.__tgAdsHttpServerStarted) {
 export default app;
 
 // روابط الملف:
-// يستورد من: express وcors وhelmet و./config/envConfig.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js.
+// يستورد من: express وcors وhelmet و./config/envConfig.js و./config/neonConfig.js و./middlewares/maintenanceMiddleware.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js.
 // يصدّر: app الافتراضي لـ Express (لتوافقه مع Vercel وapi/dex.js)، ويشغّل الخادم محلياً عند عدم وجود بيئة Vercel.
 // يرتبط بـ: جميع وحدات المشروع (config وmiddlewares وservices وbot وjobs وroutes) وملفات الواجهة في public/.
