@@ -6,6 +6,7 @@ import {
   BUDGET_REWARD_STATUS,
   roundMoney,
   roundExact,
+  calculatePublisherCommission,
   calculateBudgetReward,
   createEarningHoldRecord,
   createTransactionRecord,
@@ -1827,8 +1828,19 @@ export async function syncViewsAndSettle() {
           }
         }
 
+        const publisherCommission =
+          chargeableCost > 0
+            ? calculatePublisherCommission(chargeableCost, config.platformFeeRate)
+            : {
+                grossAmountUsd: 0,
+                platformFeeUsd: 0,
+                netAmountUsd: 0
+              };
+
         const netPublisherEarnings =
-          chargeableCost > 0 ? roundMoney(Math.max(0, chargeableCost - referralCommission)) : 0;
+          chargeableCost > 0
+            ? roundMoney(Math.max(0, publisherCommission.netAmountUsd - referralCommission))
+            : 0;
         const nextSpent =
           chargeableCost > 0 ? roundMoney(prevSpent + chargeableCost) : prevSpent;
         const newRemainingBudget =
@@ -2003,8 +2015,9 @@ export async function syncViewsAndSettle() {
               userId: txPublisherId,
               sourceType: "ad_payout",
               sourceId: log.id,
-              grossAmountUsd: chargeableCost,
-              commissionPaidUsd: referralCommission,
+              grossAmountUsd: publisherCommission.grossAmountUsd,
+              platformFeeUsd: publisherCommission.platformFeeUsd,
+              commissionPaidUsd: publisherCommission.platformFeeUsd,
               netAmountUsd: netPublisherEarnings,
               released: false,
               earnedAt: nowIso,
@@ -2013,15 +2026,16 @@ export async function syncViewsAndSettle() {
 
             await query(
               `INSERT INTO ${Tables.EARNING_HOLDS} (
-                id, user_id, source_type, source_id, gross_amount_usd, commission_paid_usd,
-                net_amount_usd, released, earned_at, release_at, released_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8::timestamptz, $9::timestamptz, NULL)`,
+                id, user_id, source_type, source_id, gross_amount_usd, platform_fee_usd,
+                commission_paid_usd, net_amount_usd, released, earned_at, release_at, released_at
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9::timestamptz, $10::timestamptz, NULL)`,
               [
                 holdRec.id,
                 holdRec.userId,
                 holdRec.sourceType,
                 holdRec.sourceId,
                 holdRec.grossAmountUsd,
+                holdRec.platformFeeUsd,
                 holdRec.commissionPaidUsd,
                 holdRec.netAmountUsd,
                 holdRec.earnedAt,
@@ -2039,7 +2053,7 @@ export async function syncViewsAndSettle() {
               type: TRANSACTION_TYPES.EARNING,
               status: TRANSACTION_STATUS.COMPLETED,
               amountUsd: netPublisherEarnings,
-              feeUsd: referralCommission,
+              feeUsd: 0,
               netAmountUsd: netPublisherEarnings,
               campaignId: log.campaignId,
               notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُتاح للسحب بعد ${config.earningsHoldHours} ساعة`,
