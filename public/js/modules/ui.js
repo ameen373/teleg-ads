@@ -66,6 +66,8 @@ function bindMaintenanceRetryButton(onRetry) {
 }
 
 export function showMaintenanceScreen({ reason = "scheduled", retryAfter = null, onRetry = null } = {}) {
+  document.getElementById("app-loader")?.classList.add("hidden");
+
   const screenEl = document.getElementById("maintenanceScreen");
   if (!screenEl) return;
 
@@ -144,9 +146,13 @@ export function hideMaintenanceScreen() {
   if (retryBtn) {
     retryBtn.disabled = false;
   }
-  if (!screenEl) return;
+  if (!screenEl) {
+    document.getElementById("app-container")?.classList.remove("hidden");
+    return;
+  }
   delete screenEl.dataset.maintenanceReason;
   screenEl.classList.add("hidden");
+  document.getElementById("app-container")?.classList.remove("hidden");
 }
 
 function isAdminTarget(targetOrSection) {
