@@ -28,7 +28,6 @@ import {
   generateId,
   sortByCreatedAtDesc
 } from "../services/walletService.js";
-import * as maintenanceService from "../services/maintenanceService.js";
 import {
   setLastSyncTimestamp,
   runFullMonitoringCycle,
@@ -40,59 +39,21 @@ const router = express.Router();
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-router.get(
-  "/admin/maintenance",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
-  asyncHandler(async (_req, res) => {
-    const status =
-      typeof maintenanceService.getMaintenanceStatus === "function"
-        ? await maintenanceService.getMaintenanceStatus()
-        : typeof maintenanceService.getMaintenanceState === "function"
-          ? await maintenanceService.getMaintenanceState()
-          : {
-              manualEnabled: Boolean(maintenanceService.isManualMaintenance?.()),
-              enabled: Boolean(maintenanceService.isMaintenanceEnabled?.())
-            };
-
-    return res.json({
-      success: true,
-      maintenance: status,
-      manualEnabled: Boolean(status?.manualEnabled ?? status?.enabled)
-    });
-  })
-);
-
-router.post(
-  "/admin/maintenance",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
-  asyncHandler(async (req, res) => {
-    const rawEnabled = req.body?.enabled ?? req.body?.manualEnabled;
-    if (typeof rawEnabled !== "boolean") {
-      return res.status(400).json({ error: "enabled must be a boolean" });
-    }
-
-    if (typeof maintenanceService.setManualMaintenance !== "function") {
-      return res.status(500).json({ error: "maintenanceService.setManualMaintenance is unavailable" });
-    }
-
-    const updated = await maintenanceService.setManualMaintenance(rawEnabled);
-
-    await logSecurityEvent("ADMIN_MAINTENANCE_TOGGLED", {
-      adminId: req.uid,
-      manualEnabled: rawEnabled,
-      ip: req.ip,
-      path: req.path
-    });
-
-    return res.json({
-      success: true,
-      manualEnabled: rawEnabled,
-      maintenance: updated ?? { manualEnabled: rawEnabled, enabled: rawEnabled }
-    });
-  })
-);
+async function queryPlatformEarningsSummary() {
+  const holdsRes = await query(
+    `SELECT
+       COALESCE(SUM(gross_amount_usd), 0)::numeric AS total_gross,
+       COALESCE(SUM(COALESCE(platform_fee_usd, commission_paid_usd, 0)), 0)::numeric AS total_fee,
+       COALESCE(SUM(net_amount_usd), 0)::numeric AS total_net
+     FROM ${Tables.EARNING_HOLDS}`
+  );
+  const row = holdsRes.rows?.[0] || {};
+  return {
+    totalGrossEarnings: roundMoney(Number(row.total_gross || 0)),
+    totalPlatformFee: roundMoney(Number(row.total_fee || 0)),
+    totalNetEarnings: roundMoney(Number(row.total_net || 0))
+  };
+}
 
 router.get(
   "/admin/support",
@@ -204,10 +165,15 @@ router.get(
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
     await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
-    const [usersCountRes, channelsCountRes, allCampRes] = await Promise.all([
+    const [usersCountRes, channelsCountRes, allCampRes, platformEarnings] = await Promise.all([
       query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.USERS}`),
       query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CHANNELS}`),
-      query(`SELECT * FROM ${Tables.CAMPAIGNS}`)
+      query(`SELECT * FROM ${Tables.CAMPAIGNS}`),
+      queryPlatformEarningsSummary().catch(() => ({
+        totalGrossEarnings: 0,
+        totalPlatformFee: 0,
+        totalNetEarnings: 0
+      }))
     ]);
 
     let activeCampaigns = 0;
@@ -233,7 +199,15 @@ router.get(
       totalUsers: Number(usersCountRes.rows[0]?.count || 0),
       totalChannels: Number(channelsCountRes.rows[0]?.count || 0),
       activeCampaigns,
-      totalVolume
+      totalVolume,
+      totalGrossEarnings: platformEarnings.totalGrossEarnings,
+      totalPlatformFee: platformEarnings.totalPlatformFee,
+      totalNetEarnings: platformEarnings.totalNetEarnings,
+      platformRevenue: {
+        grossAmount: platformEarnings.totalGrossEarnings,
+        platformFee: platformEarnings.totalPlatformFee,
+        netAmount: platformEarnings.totalNetEarnings
+      }
     });
   })
 );
@@ -467,9 +441,14 @@ router.get(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (_req, res) => {
-    const [depRes, wdRes] = await Promise.all([
+    const [depRes, wdRes, platformEarnings] = await Promise.all([
       query(`SELECT * FROM ${Tables.DEPOSITS} ORDER BY created_at DESC LIMIT 50`),
-      query(`SELECT * FROM ${Tables.WITHDRAWALS} ORDER BY created_at DESC LIMIT 50`)
+      query(`SELECT * FROM ${Tables.WITHDRAWALS} ORDER BY created_at DESC LIMIT 50`),
+      queryPlatformEarningsSummary().catch(() => ({
+        totalGrossEarnings: 0,
+        totalPlatformFee: 0,
+        totalNetEarnings: 0
+      }))
     ]);
 
     const deposits = sortByCreatedAtDesc(depRes.rows.map((r) => mapDepositRow(r))).slice(0, 50);
@@ -479,7 +458,12 @@ router.get(
 
     return res.json({
       deposits,
-      withdrawals
+      withdrawals,
+      platformRevenue: {
+        grossAmount: platformEarnings.totalGrossEarnings,
+        platformFee: platformEarnings.totalPlatformFee,
+        netAmount: platformEarnings.totalNetEarnings
+      }
     });
   })
 );
