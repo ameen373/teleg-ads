@@ -4,9 +4,11 @@ import {
   BUDGET_REWARD_STATUS,
   roundMoney,
   roundExact,
+  calculatePublisherCommission,
   calculateBudgetReward,
   mapChannelRow,
   mapCampaignRow,
+  mapEarningHoldRow,
   mapUserRow
 } from "../models.js";
 import {
@@ -271,7 +273,8 @@ export async function activateDueScheduledCampaigns() {
 export async function releaseAllDueMatureEarnings() {
   const nowIso = new Date().toISOString();
   const dueRes = await query(
-    `SELECT DISTINCT user_id FROM ${Tables.EARNING_HOLDS}
+    `SELECT id, user_id, gross_amount_usd, net_amount_usd, release_at, released
+     FROM ${Tables.EARNING_HOLDS}
      WHERE released = FALSE AND release_at <= $1::timestamptz
      LIMIT 50`,
     [nowIso]
@@ -279,12 +282,44 @@ export async function releaseAllDueMatureEarnings() {
 
   if (dueRes.rows.length === 0) return { releasedUsersCount: 0, releasedHoldsCount: 0 };
 
+  const usersToRelease = new Map();
+
+  for (const row of dueRes.rows) {
+    const hold = mapEarningHoldRow(row);
+    const uid = String(hold?.userId || "").trim();
+    if (!uid) continue;
+
+    const grossSource =
+      Number(hold.grossAmountUsd || 0) > 0
+        ? hold.grossAmountUsd
+        : hold.netAmountUsd;
+    const { grossAmountUsd, platformFeeUsd, netAmountUsd } =
+      calculatePublisherCommission(grossSource, config.platformFeeRate);
+    const effectiveNet =
+      Number(hold.netAmountUsd || 0) > 0 && Number(hold.grossAmountUsd || 0) <= 0
+        ? roundMoney(hold.netAmountUsd)
+        : netAmountUsd;
+
+    if (!usersToRelease.has(uid)) {
+      usersToRelease.set(uid, {
+        userId: uid,
+        grossAmountUsd: 0,
+        platformFeeUsd: 0,
+        netAmountUsd: 0
+      });
+    }
+
+    const acc = usersToRelease.get(uid);
+    acc.grossAmountUsd = roundMoney(acc.grossAmountUsd + grossAmountUsd);
+    acc.platformFeeUsd = roundMoney(acc.platformFeeUsd + platformFeeUsd);
+    acc.netAmountUsd = roundMoney(acc.netAmountUsd + effectiveNet);
+  }
+
   let releasedUsersCount = 0;
   let releasedHoldsCount = 0;
 
-  for (const row of dueRes.rows) {
-    const uid = String(row.user_id || "").trim();
-    if (!uid) continue;
+  for (const [uid, breakdown] of usersToRelease.entries()) {
+    if (breakdown.netAmountUsd <= 0) continue;
     try {
       const res = await releaseMatureEarningsForUser(uid);
       const count = Number(res?.releasedHoldsCount || 0);
