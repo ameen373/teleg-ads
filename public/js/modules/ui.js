@@ -2,6 +2,7 @@ import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "/js/lan
 
 let alertTimer = null;
 let toastTimer = null;
+let maintenanceRetryHandler = null;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -22,6 +23,130 @@ function safeT(key, params = {}, fallback = "") {
   } catch {
     return fallback || key;
   }
+}
+
+function normalizeMaintenanceReason(reason) {
+  const raw = String(reason ?? "").trim().toLowerCase();
+  if (
+    raw === "db" ||
+    raw === "database" ||
+    raw === "server" ||
+    raw === "server_error" ||
+    raw === "db_error" ||
+    raw === "database_error" ||
+    raw === "service_unavailable" ||
+    raw === "outage" ||
+    raw === "incident"
+  ) {
+    return "server";
+  }
+  return "scheduled";
+}
+
+function bindMaintenanceRetryButton(onRetry) {
+  const retryBtn = document.getElementById("maintenanceRetryBtn");
+  if (!retryBtn) return;
+
+  if (typeof onRetry === "function") {
+    maintenanceRetryHandler = onRetry;
+  }
+
+  if (retryBtn.dataset.maintenanceRetryBound !== "true") {
+    retryBtn.dataset.maintenanceRetryBound = "true";
+    retryBtn.addEventListener("click", () => {
+      if (typeof maintenanceRetryHandler !== "function") return;
+      retryBtn.disabled = true;
+      Promise.resolve()
+        .then(() => maintenanceRetryHandler())
+        .finally(() => {
+          retryBtn.disabled = false;
+        });
+    });
+  }
+}
+
+export function showMaintenanceScreen({ reason = "scheduled", retryAfter = null, onRetry = null } = {}) {
+  const screenEl = document.getElementById("maintenanceScreen");
+  if (!screenEl) return;
+
+  const iconEl = document.getElementById("maintenanceIcon");
+  const titleEl = document.getElementById("maintenanceTitle");
+  const descEl = document.getElementById("maintenanceDescription");
+  const retryBtn = document.getElementById("maintenanceRetryBtn");
+
+  const normalizedReason = normalizeMaintenanceReason(reason);
+  const isServerIssue = normalizedReason === "server";
+
+  const retrySeconds =
+    retryAfter !== null && retryAfter !== undefined && Number.isFinite(Number(retryAfter)) && Number(retryAfter) > 0
+      ? Math.ceil(Number(retryAfter))
+      : null;
+
+  const titleKey = isServerIssue ? "maintenanceServerTitle" : "maintenanceScheduledTitle";
+  const descKey = isServerIssue ? "maintenanceServerDesc" : "maintenanceScheduledDesc";
+
+  const defaultTitle = isServerIssue
+    ? "Temporary Server or Database Issue"
+    : "App Under Maintenance";
+  const defaultDesc = isServerIssue
+    ? "We are experiencing a temporary server or database issue and working to restore service immediately."
+    : "We are currently performing scheduled maintenance to improve performance and stability. We will be back as soon as possible.";
+
+  let titleText = safeT(titleKey, {}, safeT("maintenanceTitle", {}, defaultTitle));
+  if (!titleText || titleText === titleKey || titleText === "maintenanceTitle") {
+    titleText = defaultTitle;
+  }
+
+  let descText = safeT(descKey, { seconds: retrySeconds, retryAfter: retrySeconds }, safeT("maintenanceDescription", {}, defaultDesc));
+  if (!descText || descText === descKey || descText === "maintenanceDescription") {
+    descText = defaultDesc;
+  }
+
+  if (retrySeconds !== null) {
+    const retryAfterText = safeT(
+      "maintenanceRetryAfter",
+      { seconds: retrySeconds, minutes: Math.max(1, Math.ceil(retrySeconds / 60)) },
+      `Estimated retry in ~${retrySeconds}s.`
+    );
+    if (retryAfterText && !descText.includes(String(retrySeconds))) {
+      descText = `${descText} ${retryAfterText}`.trim();
+    }
+  }
+
+  if (iconEl) {
+    iconEl.textContent = isServerIssue ? "⚠️" : "🛠️";
+  }
+
+  if (titleEl) {
+    titleEl.textContent = titleText;
+  }
+
+  if (descEl) {
+    descEl.textContent = descText;
+  }
+
+  if (retryBtn) {
+    const retryLabel = safeT("maintenanceRetryBtn", {}, "Retry");
+    if (retryLabel && retryLabel !== "maintenanceRetryBtn") {
+      retryBtn.textContent = retryLabel;
+    }
+    retryBtn.disabled = false;
+  }
+
+  bindMaintenanceRetryButton(onRetry);
+  screenEl.dataset.maintenanceReason = normalizedReason;
+  screenEl.classList.remove("hidden");
+}
+
+export function hideMaintenanceScreen() {
+  const screenEl = document.getElementById("maintenanceScreen");
+  const retryBtn = document.getElementById("maintenanceRetryBtn");
+  if (retryBtn) {
+    retryBtn.disabled = false;
+  }
+  if (!screenEl) return;
+  delete screenEl.dataset.maintenanceReason;
+  screenEl.classList.add("hidden");
 }
 
 function isAdminTarget(targetOrSection) {
