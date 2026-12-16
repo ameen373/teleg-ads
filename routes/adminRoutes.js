@@ -28,6 +28,7 @@ import {
   generateId,
   sortByCreatedAtDesc
 } from "../services/walletService.js";
+import * as maintenanceService from "../services/maintenanceService.js";
 import {
   setLastSyncTimestamp,
   runFullMonitoringCycle,
@@ -38,6 +39,60 @@ const router = express.Router();
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+router.get(
+  "/admin/maintenance",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (_req, res) => {
+    const status =
+      typeof maintenanceService.getMaintenanceStatus === "function"
+        ? await maintenanceService.getMaintenanceStatus()
+        : typeof maintenanceService.getMaintenanceState === "function"
+          ? await maintenanceService.getMaintenanceState()
+          : {
+              manualEnabled: Boolean(maintenanceService.isManualMaintenance?.()),
+              enabled: Boolean(maintenanceService.isMaintenanceEnabled?.())
+            };
+
+    return res.json({
+      success: true,
+      maintenance: status,
+      manualEnabled: Boolean(status?.manualEnabled ?? status?.enabled)
+    });
+  })
+);
+
+router.post(
+  "/admin/maintenance",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (req, res) => {
+    const rawEnabled = req.body?.enabled ?? req.body?.manualEnabled;
+    if (typeof rawEnabled !== "boolean") {
+      return res.status(400).json({ error: "enabled must be a boolean" });
+    }
+
+    if (typeof maintenanceService.setManualMaintenance !== "function") {
+      return res.status(500).json({ error: "maintenanceService.setManualMaintenance is unavailable" });
+    }
+
+    const updated = await maintenanceService.setManualMaintenance(rawEnabled);
+
+    await logSecurityEvent("ADMIN_MAINTENANCE_TOGGLED", {
+      adminId: req.uid,
+      manualEnabled: rawEnabled,
+      ip: req.ip,
+      path: req.path
+    });
+
+    return res.json({
+      success: true,
+      manualEnabled: rawEnabled,
+      maintenance: updated ?? { manualEnabled: rawEnabled, enabled: rawEnabled }
+    });
+  })
+);
 
 router.get(
   "/admin/support",
