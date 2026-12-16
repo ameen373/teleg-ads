@@ -1,4 +1,3 @@
-
 import { config, BOT_USERNAME, BOT_LINK } from "./config/envConfig.js";
 
 // الثوابت والقواعد المعتمدة في منصة TG-Ads والمحفظة
@@ -26,6 +25,8 @@ export const WALLET_CONSTANTS = {
   WITHDRAWAL_FEE_USD: CONFIG.WITHDRAWAL_FEE,
   EARNINGS_HOLD_HOURS: config.earningsHoldHours,
   REFERRAL_COMMISSION_RATE: CONFIG.REFERRAL_COMMISSION_RATE,
+  PLATFORM_FEE_PERCENT: config.platformFeePercent,
+  PLATFORM_FEE_RATE: config.platformFeeRate,
   RECENT_TRANSACTIONS_LIMIT: 10
 };
 
@@ -229,6 +230,26 @@ export function roundMoney(amount) {
   const num = Number(amount);
   if (!Number.isFinite(num)) return 0;
   return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+export function calculatePublisherCommission(
+  grossAmount,
+  platformFeeRate = WALLET_CONSTANTS.PLATFORM_FEE_RATE
+) {
+  const grossAmountUsd = roundMoney(Math.max(0, Number(grossAmount) || 0));
+  const rawRate = Number(platformFeeRate);
+  const safeRate =
+    Number.isFinite(rawRate) && rawRate >= 0 && rawRate < 1
+      ? rawRate
+      : WALLET_CONSTANTS.PLATFORM_FEE_RATE;
+  const platformFeeUsd = roundMoney(grossAmountUsd * safeRate);
+  const netAmountUsd = roundMoney(Math.max(0, grossAmountUsd - platformFeeUsd));
+
+  return {
+    grossAmountUsd,
+    platformFeeUsd,
+    netAmountUsd
+  };
 }
 
 export function calculateBudgetReward(budgetUsd, spentBudgetUsd = 0, isBudgetExhausted = false) {
@@ -831,14 +852,61 @@ export function createEarningHoldRecord(data = {}) {
       WALLET_CONSTANTS.EARNINGS_HOLD_HOURS * 60 * 60 * 1000
   );
 
+  const rawGross =
+    data.grossAmountUsd ??
+    data.gross_amount_usd ??
+    data.grossAmount ??
+    data.gross_amount;
+  const rawFee =
+    data.platformFeeUsd ??
+    data.platform_fee_usd ??
+    data.platformFee ??
+    data.platform_fee ??
+    data.commissionPaidUsd ??
+    data.commission_paid_usd;
+  const rawNet =
+    data.netAmountUsd ??
+    data.net_amount_usd ??
+    data.netAmount ??
+    data.net_amount;
+
+  let grossAmountUsd;
+  let platformFeeUsd;
+  let netAmountUsd;
+
+  if (rawGross !== undefined && rawGross !== null && rawGross !== "") {
+    const calc = calculatePublisherCommission(rawGross);
+    grossAmountUsd = calc.grossAmountUsd;
+    platformFeeUsd =
+      rawFee !== undefined && rawFee !== null && rawFee !== ""
+        ? roundMoney(Math.max(0, Number(rawFee) || 0))
+        : calc.platformFeeUsd;
+    netAmountUsd =
+      rawNet !== undefined && rawNet !== null && rawNet !== ""
+        ? roundMoney(Math.max(0, Number(rawNet) || 0))
+        : roundMoney(Math.max(0, grossAmountUsd - platformFeeUsd));
+  } else if (rawNet !== undefined && rawNet !== null && rawNet !== "") {
+    netAmountUsd = roundMoney(Math.max(0, Number(rawNet) || 0));
+    platformFeeUsd =
+      rawFee !== undefined && rawFee !== null && rawFee !== ""
+        ? roundMoney(Math.max(0, Number(rawFee) || 0))
+        : 0;
+    grossAmountUsd = roundMoney(netAmountUsd + platformFeeUsd);
+  } else {
+    grossAmountUsd = 0;
+    platformFeeUsd = 0;
+    netAmountUsd = 0;
+  }
+
   return {
     id: String(data.id || ""),
     userId: String(data.userId ?? "").trim(),
     sourceType: String(data.sourceType || "ad_payout"),
     sourceId: String(data.sourceId || ""),
-    grossAmountUsd: roundMoney(data.grossAmountUsd),
-    commissionPaidUsd: roundMoney(data.commissionPaidUsd ?? 0),
-    netAmountUsd: roundMoney(data.netAmountUsd),
+    grossAmountUsd,
+    platformFeeUsd,
+    commissionPaidUsd: platformFeeUsd,
+    netAmountUsd,
     released: Boolean(data.released ?? false),
     earnedAt: safeEarnedAt.toISOString(),
     releaseAt: data.releaseAt || releaseAtDate.toISOString(),
@@ -848,19 +916,19 @@ export function createEarningHoldRecord(data = {}) {
 
 export function mapEarningHoldRow(row) {
   if (!row) return null;
-  return {
+  return createEarningHoldRecord({
     id: String(row.id),
     userId: String(row.user_id),
     sourceType: row.source_type || "ad_payout",
     sourceId: row.source_id || "",
-    grossAmountUsd: roundMoney(row.gross_amount_usd ?? 0),
-    commissionPaidUsd: roundMoney(row.commission_paid_usd ?? 0),
-    netAmountUsd: roundMoney(row.net_amount_usd ?? 0),
+    grossAmountUsd: row.gross_amount_usd ?? 0,
+    platformFeeUsd: row.platform_fee_usd ?? row.commission_paid_usd ?? 0,
+    netAmountUsd: row.net_amount_usd ?? 0,
     released: Boolean(row.released),
     earnedAt: row.earned_at instanceof Date ? row.earned_at.toISOString() : row.earned_at,
     releaseAt: row.release_at instanceof Date ? row.release_at.toISOString() : row.release_at,
     releasedAt: row.released_at instanceof Date ? row.released_at.toISOString() : row.released_at
-  };
+  });
 }
 
 export function createTransactionRecord(data = {}) {
