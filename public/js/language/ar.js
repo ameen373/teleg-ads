@@ -37,10 +37,10 @@ export const ar = {
 
   // وضع الصيانة
   maintenanceTitle: "التطبيق قيد الصيانة",
-  maintenanceMessage: "التطبيق قيد الصيانة حالياً وسيعود للعمل في أقرب وقت ممكن.",
+  maintenanceScheduledDesc: "نقوم حالياً بأعمال صيانة مجدولة لتحسين الأداء والاستقرار. سنعود للعمل في أقرب وقت ممكن.",
+  maintenanceOutageDesc: "نواجه حالياً عطلاً مؤقتاً في الاتصال بالخادم أو قاعدة البيانات. نعمل على استعادة الخدمة تلقائياً.",
   maintenanceRetryBtn: "إعادة المحاولة",
-  maintenanceRetryingToast: "جاري التحقق من حالة الخادم...",
-  maintenanceStillActiveToast: "التطبيق لا يزال قيد الصيانة، سنعود في أقرب وقت ممكن.",
+  maintenanceChecking: "جاري التحقق...",
 
   // التنقل
   nav_account: "حسابي",
@@ -575,4 +575,4 @@ export const ar = {
   backupCreateError: "تعذر إنشاء النسخة الاحتياطية"
 };
 
-export default ar;
+export default en;
