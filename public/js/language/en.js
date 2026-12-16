@@ -36,11 +36,11 @@ export const en = {
   channelLabel: "Channel",
 
   // Maintenance Mode
-  maintenanceTitle: "Application Under Maintenance",
-  maintenanceMessage: "The application is currently undergoing maintenance and will be back online as soon as possible.",
-  maintenanceRetryBtn: "Retry Connection",
-  maintenanceRetryingToast: "Checking server status...",
-  maintenanceStillActiveToast: "The application is still under maintenance and will be back as soon as possible.",
+  maintenanceTitle: "App Under Maintenance",
+  maintenanceScheduledDesc: "We are currently performing scheduled maintenance to improve performance and stability. We will be back as soon as possible.",
+  maintenanceOutageDesc: "We are experiencing a temporary issue connecting to the server or database. Service recovery is in progress.",
+  maintenanceRetryBtn: "Retry",
+  maintenanceChecking: "Checking...",
 
   // Navigation
   nav_account: "Account",
