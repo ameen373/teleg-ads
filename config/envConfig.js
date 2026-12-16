@@ -85,12 +85,6 @@ export const EXTRA_ADMIN_IDS = String(process.env.ADMIN_TELEGRAM_IDS || "")
 
 export const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
 
-export const MAINTENANCE_MODE = parseBooleanEnv(process.env.MAINTENANCE_MODE, false);
-export const MAINTENANCE_MESSAGE = String(
-  process.env.MAINTENANCE_MESSAGE ||
-    "التطبيق قيد الصيانة حالياً وسيعود للعمل في أقرب وقت ممكن."
-).trim();
-
 export const dbConfig = {
   connectionString: DATABASE_URL,
   max: parsePositiveNumberEnv(process.env.PG_POOL_MAX, IS_VERCEL ? 5 : 12),
@@ -109,8 +103,6 @@ export const config = {
   port: parsePositiveNumberEnv(process.env.PORT, 3000),
   botUsername: BOT_USERNAME,
   botLink: BOT_LINK,
-  maintenanceMode: MAINTENANCE_MODE,
-  maintenanceMessage: MAINTENANCE_MESSAGE,
   depositNetwork: String(process.env.DEPOSIT_NETWORK || "USDT - BEP20").trim(),
   withdrawalNetwork: String(process.env.WITHDRAWAL_NETWORK || "USDT - TRC20").trim(),
   depositAddress: String(
@@ -144,7 +136,16 @@ export const config = {
     process.env.INIT_DATA_MAX_AGE_SECONDS,
     86400
   ),
-  jsonBodyLimit: String(process.env.JSON_BODY_LIMIT || "25mb").trim()
+  jsonBodyLimit: String(process.env.JSON_BODY_LIMIT || "25mb").trim(),
+  maintenanceMode: parseBooleanEnv(process.env.MAINTENANCE_MODE, false),
+  maintenanceAutoOnDbError: parseBooleanEnv(
+    process.env.MAINTENANCE_AUTO_ON_DB_ERROR,
+    true
+  ),
+  maintenanceDbRetryIntervalMs: parsePositiveNumberEnv(
+    process.env.MAINTENANCE_DB_RETRY_INTERVAL_MS,
+    15000
+  )
 };
 
 export const AUTO_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
