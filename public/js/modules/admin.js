@@ -337,6 +337,46 @@ function formatTimestamp(dateVal) {
   }
 }
 
+function renderPlatformRevenueSummary(platformRevenue) {
+  const financePanel = document.getElementById("admin-finance-panel");
+  if (!financePanel || !platformRevenue || typeof platformRevenue !== "object") return;
+
+  const grossVal = formatMoney(platformRevenue.grossAmount ?? 0);
+  const feeVal = formatMoney(platformRevenue.platformFee ?? 0);
+  const netVal = formatMoney(platformRevenue.netAmount ?? 0);
+
+  let box = document.getElementById("adminPlatformRevenueSummary");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "adminPlatformRevenueSummary";
+    box.className = "glass-panel mb-12";
+    box.style.cssText =
+      "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:12px;border-radius:12px;";
+    financePanel.prepend(box);
+  }
+
+  box.innerHTML = `
+    <div>
+      <small style="color:var(--text-muted)">${escapeHtml(
+        translate("adminGrossEarningsLabel", "Gross Earnings")
+      )}</small>
+      <div style="font-weight:700;margin-top:4px;">${escapeHtml(grossVal)}</div>
+    </div>
+    <div>
+      <small style="color:var(--text-muted)">${escapeHtml(
+        translate("adminPlatformFeeLabel", "Platform Fee")
+      )}</small>
+      <div style="font-weight:700;margin-top:4px;">${escapeHtml(feeVal)}</div>
+    </div>
+    <div>
+      <small style="color:var(--text-muted)">${escapeHtml(
+        translate("adminNetEarningsLabel", "Net Earnings")
+      )}</small>
+      <div style="font-weight:700;margin-top:4px;">${escapeHtml(netVal)}</div>
+    </div>
+  `;
+}
+
 function renderPendingChannelsListElement(listEl, channels) {
   if (!listEl) return;
   const pending = Array.isArray(channels) ? channels : [];
@@ -415,6 +455,7 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
     }
 
     const data = await callFetchAdminOverview(adminKey);
+    renderPlatformRevenueSummary(data?.platformRevenue);
     renderAdminDeposits(data?.deposits || []);
     renderAdminWithdrawals(data?.withdrawals || []);
     return data;
@@ -1069,6 +1110,13 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         const channelsLabel = escapeHtml(translate("adminStatChannels", "Channels"));
         const activeAdsLabel = escapeHtml(translate("adminStatActiveAds", "Active Ads"));
         const volumeLabel = escapeHtml(translate("adminStatVolume", "Volume"));
+        const grossLabel = escapeHtml(translate("adminGrossEarningsLabel", "Gross Earnings"));
+        const feeLabel = escapeHtml(translate("adminPlatformFeeLabel", "Platform Fee"));
+        const netLabel = escapeHtml(translate("adminNetEarningsLabel", "Net Earnings"));
+
+        const grossAmount = data?.platformRevenue?.grossAmount ?? data?.totalGrossEarnings ?? 0;
+        const platformFee = data?.platformRevenue?.platformFee ?? data?.totalPlatformFee ?? 0;
+        const netAmount = data?.platformRevenue?.netAmount ?? data?.totalNetEarnings ?? 0;
 
         targetWorkspace.innerHTML = `
           ${renderWorkspaceHeader(statsTitle)}
@@ -1088,6 +1136,18 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
             <div class="glass-panel" style="padding:12px;border-radius:12px;">
               <small style="color:var(--text-muted)">${volumeLabel}</small>
               <h3>$${escapeHtml(data?.totalVolume ?? 0)}</h3>
+            </div>
+            <div class="glass-panel" style="padding:12px;border-radius:12px;">
+              <small style="color:var(--text-muted)">${grossLabel}</small>
+              <h3>${escapeHtml(formatMoney(grossAmount))}</h3>
+            </div>
+            <div class="glass-panel" style="padding:12px;border-radius:12px;">
+              <small style="color:var(--text-muted)">${feeLabel}</small>
+              <h3>${escapeHtml(formatMoney(platformFee))}</h3>
+            </div>
+            <div class="glass-panel" style="padding:12px;border-radius:12px;grid-column:1 / -1;">
+              <small style="color:var(--text-muted)">${netLabel}</small>
+              <h3>${escapeHtml(formatMoney(netAmount))}</h3>
             </div>
           </div>
         `;
