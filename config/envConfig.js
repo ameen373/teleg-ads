@@ -24,6 +24,17 @@ export function parsePositiveNumberEnv(rawValue, fallback) {
   return Number.isFinite(num) && num > 0 ? num : fallback;
 }
 
+function parsePlatformFeePercent(rawValue, fallback = 10) {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
+    return fallback;
+  }
+  const num = Number(String(rawValue).trim());
+  if (!Number.isFinite(num) || num < 0 || num >= 100) {
+    return fallback;
+  }
+  return num;
+}
+
 export function parseBooleanEnv(rawValue, fallback = false) {
   if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
     return fallback;
@@ -97,6 +108,9 @@ export const dbConfig = {
   maxUses: parsePositiveNumberEnv(process.env.PG_MAX_USES, IS_VERCEL ? 500 : 7500)
 };
 
+const platformFeePercent = parsePlatformFeePercent(process.env.PLATFORM_FEE_PERCENT, 10);
+const platformFeeRate = platformFeePercent / 100;
+
 export const config = {
   env: NODE_ENV,
   isVercel: IS_VERCEL,
@@ -117,6 +131,8 @@ export const config = {
     process.env.REFERRAL_COMMISSION_RATE,
     0.1
   ),
+  platformFeePercent,
+  platformFeeRate,
   minCpmPrice: parsePositiveNumberEnv(process.env.MIN_CPM_PRICE, 1.0),
   maxCpmPrice: parsePositiveNumberEnv(process.env.MAX_CPM_PRICE, 3.0),
   autoApproveSubscribers: parseNonNegativeNumberEnv(
