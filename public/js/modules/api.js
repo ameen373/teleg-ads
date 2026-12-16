@@ -1,4 +1,8 @@
 import { t } from "/js/language/i18n.js";
+import { showMaintenanceScreen, hideMaintenanceScreen } from "/js/modules/ui.js";
+
+const MAINTENANCE_CODE = "MAINTENANCE_MODE";
+let lastFailedRequest = null;
 
 function resolveApiErrorMessage(key, fallbackText, params = {}) {
   try {
@@ -12,6 +16,55 @@ function resolveApiErrorMessage(key, fallbackText, params = {}) {
     // تجاهل أخطاء الترجمة في حال عدم جاهزية القاموس
   }
   return fallbackText;
+}
+
+function isMaintenanceResponse(status, data = {}) {
+  const code = String(data?.code || data?.errorCode || "").trim().toUpperCase();
+  const errText = String(data?.error || data?.message || "").trim().toUpperCase();
+  return (
+    Number(status) === 503 ||
+    code === MAINTENANCE_CODE ||
+    errText === MAINTENANCE_CODE ||
+    errText.includes(MAINTENANCE_CODE)
+  );
+}
+
+function extractMaintenanceReason(data = {}) {
+  const candidate =
+    data?.reason ||
+    data?.maintenanceReason ||
+    data?.category ||
+    data?.error ||
+    data?.message ||
+    "";
+  const normalized = String(candidate).trim().toLowerCase();
+  if (
+    normalized.includes("db") ||
+    normalized.includes("database") ||
+    normalized.includes("postgres") ||
+    normalized.includes("neon") ||
+    normalized.includes("server") ||
+    normalized.includes("503") ||
+    normalized.includes("unavailable")
+  ) {
+    return "server";
+  }
+  return "scheduled";
+}
+
+function extractRetryAfter(response, data = {}) {
+  const raw = data?.retryAfter ?? data?.retry_after ?? response?.headers?.get?.("Retry-After");
+  if (raw === null || raw === undefined || raw === "") return null;
+  const numeric = Number(raw);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+}
+
+async function retryLastMaintenanceRequest() {
+  if (!lastFailedRequest || typeof lastFailedRequest.url !== "string") {
+    return;
+  }
+  const { url, options, fallbackKey, fallbackPrefix } = lastFailedRequest;
+  await executeHttpRequest(url, options, fallbackKey, fallbackPrefix, { isRetry: true });
 }
 
 function getDefaultInitData() {
@@ -79,7 +132,8 @@ async function executeHttpRequest(
   url,
   options = {},
   fallbackKey = "api_request_failed",
-  fallbackPrefix = "Request failed"
+  fallbackPrefix = "Request failed",
+  meta = { isRetry: false }
 ) {
   const resolvedFallbackPrefix = resolveApiErrorMessage(fallbackKey, fallbackPrefix);
   try {
@@ -102,6 +156,25 @@ async function executeHttpRequest(
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (isMaintenanceResponse(response.status, data)) {
+        const reason = extractMaintenanceReason(data);
+        const retryAfter = extractRetryAfter(response, data);
+        lastFailedRequest = { url, options, fallbackKey, fallbackPrefix };
+        showMaintenanceScreen({
+          reason,
+          retryAfter,
+          onRetry: retryLastMaintenanceRequest
+        });
+        const maintenanceMsg = resolveApiErrorMessage(
+          "maintenanceErrorMessage",
+          "Service is temporarily unavailable due to maintenance."
+        );
+        const maintErr = new Error(maintenanceMsg);
+        maintErr.code = MAINTENANCE_CODE;
+        maintErr.status = response.status || 503;
+        throw maintErr;
+      }
+
       const serverMsg =
         typeof data?.error === "string" && data.error.trim()
           ? data.error.trim()
@@ -113,8 +186,17 @@ async function executeHttpRequest(
         translatedServerMsg || `${resolvedFallbackPrefix} (${response.status})`
       );
     }
+
+    if (meta?.isRetry || lastFailedRequest) {
+      lastFailedRequest = null;
+      hideMaintenanceScreen();
+    }
+
     return data;
   } catch (error) {
+    if (error?.code === MAINTENANCE_CODE) {
+      throw error;
+    }
     const rawMsg = error instanceof Error ? error.message : String(error || "");
     const message = rawMsg
       ? resolveApiErrorMessage(rawMsg, rawMsg)
@@ -218,6 +300,9 @@ export class ApiService {
         "HTTP Error"
       );
     } catch (error) {
+      if (error?.code === MAINTENANCE_CODE) {
+        throw error;
+      }
       const fallbackMsg = resolveApiErrorMessage("api_request_failed", "Request failed");
       const rawMsg = error instanceof Error ? error.message : String(error || "");
       const message = rawMsg ? resolveApiErrorMessage(rawMsg, rawMsg) : fallbackMsg;
