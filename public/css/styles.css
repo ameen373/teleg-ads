@@ -85,7 +85,6 @@
   --z-toast: 200;
   --z-bottom-nav: 350;
   --z-modal: 1000;
-  --z-maintenance: 9500;
   --z-loader: 9999;
 }
 
@@ -374,8 +373,7 @@ pre {
 .channel-step-box.hidden,
 .campaign-step-box.hidden,
 .modal.hidden,
-.modal-backdrop.hidden,
-.maintenance-overlay.hidden {
+.modal-backdrop.hidden {
   display: none !important;
 }
 
@@ -461,7 +459,7 @@ pre {
 }
 
 /* =========================================================
-   4. LOADER, MAINTENANCE SCREEN & GPU-ACCELERATED ANIMATIONS
+   4. LOADER & GPU-ACCELERATED ANIMATIONS
    ========================================================= */
 .loader-overlay {
   position: fixed;
@@ -475,81 +473,6 @@ pre {
   justify-content: center;
   z-index: var(--z-loader);
   gap: 16px;
-}
-
-.maintenance-overlay {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  min-height: 100vh;
-  min-height: 100dvh;
-  padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
-  background: var(--glass-bg-strong);
-  background-image: var(--body-bg-gradient);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: var(--z-maintenance);
-  pointer-events: auto;
-  touch-action: none;
-  overflow-y: auto;
-  animation: fadeIn 0.18s var(--transition-smooth) both;
-}
-
-.maintenance-card {
-  width: 100%;
-  max-width: 420px;
-  border-radius: var(--radius-xl);
-  padding: 28px 22px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  background: var(--glass-bg);
-  border: 1px solid var(--glass-border-strong);
-  box-shadow: var(--shadow-lg);
-  animation: slideUp 0.22s var(--transition-smooth) both;
-}
-
-.maintenance-icon {
-  width: 64px;
-  height: 64px;
-  border-radius: 20px;
-  display: grid;
-  place-items: center;
-  font-size: 2rem;
-  background: var(--warning-soft);
-  border: 1px solid rgba(245, 158, 11, 0.38);
-  box-shadow: 0 8px 20px rgba(245, 158, 11, 0.18);
-  flex-shrink: 0;
-}
-
-.maintenance-title {
-  font-size: 1.24rem;
-  font-weight: 800;
-  line-height: 1.35;
-  color: var(--text-main);
-  text-align: center;
-}
-
-.maintenance-message {
-  font-size: 0.94rem;
-  line-height: 1.65;
-  color: var(--text-secondary);
-  text-align: center;
-  max-width: 34ch;
-  word-break: break-word;
-}
-
-.maintenance-actions {
-  width: 100%;
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
 
 .pulse-ring {
@@ -567,6 +490,73 @@ pre {
   letter-spacing: 0.2px;
   color: var(--text-main);
   font-size: 0.95rem;
+}
+
+/* =========================================================
+   4B. MAINTENANCE MODE FULLSCREEN OVERLAY
+   ========================================================= */
+.maintenance-screen {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-loader) - 10);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
+  background: var(--bg-primary);
+  background-image: var(--body-bg-gradient);
+  overflow-y: auto;
+  animation: fadeIn 0.18s var(--transition-smooth) both;
+}
+
+.maintenance-card {
+  width: 100%;
+  max-width: 440px;
+  border-radius: var(--radius-xl);
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--shadow-lg);
+}
+
+.maintenance-icon-wrap {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  border: 1px solid rgba(42, 171, 238, 0.35);
+  box-shadow: 0 0 24px var(--accent-glow);
+  margin-bottom: 4px;
+}
+
+.maintenance-icon {
+  font-size: 2rem;
+  line-height: 1;
+}
+
+.maintenance-title {
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: var(--text-main);
+  letter-spacing: -0.01em;
+}
+
+.maintenance-description {
+  font-size: 0.94rem;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  max-width: 36ch;
+}
+
+.maintenance-retry-btn {
+  margin-top: 8px;
+  min-height: 46px;
 }
 
 @keyframes spinFast {
@@ -2758,10 +2748,6 @@ select:focus {
 
   .profile-hero-card {
     padding: 22px 16px;
-  }
-
-  .maintenance-card {
-    padding: 24px 18px;
   }
 }
 
