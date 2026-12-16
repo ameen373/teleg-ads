@@ -2,8 +2,6 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { config } from "./config/envConfig.js";
-import { checkNeonHealth } from "./config/neonConfig.js";
-import { maintenanceMiddleware } from "./middlewares/maintenanceMiddleware.js";
 import {
   publicDir,
   applyStaticContentType,
@@ -112,15 +110,6 @@ app.use((err, req, res, next) => {
   return next(err);
 });
 
-// فحص صحة الاتصال بقاعدة البيانات عند بدء التشغيل لتحديث حالة الصيانة تلقائياً
-if (!globalForServer.__tgAdsStartupHealthChecked) {
-  globalForServer.__tgAdsStartupHealthChecked = true;
-  void checkNeonHealth(true).catch(() => {});
-}
-
-// اعتراض الطلبات بوضع الصيانة قبل الملفات الثابتة ومسارات التطبيق مع استثناء مسارات الإدارة
-app.use(maintenanceMiddleware);
-
 app.use(
   express.static(publicDir, {
     etag: true,
@@ -173,6 +162,6 @@ if (!config.isVercel && !globalForServer.__tgAdsHttpServerStarted) {
 export default app;
 
 // روابط الملف:
-// يستورد من: express وcors وhelmet و./config/envConfig.js و./config/neonConfig.js و./middlewares/maintenanceMiddleware.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js.
+// يستورد من: express وcors وhelmet و./config/envConfig.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js.
 // يصدّر: app الافتراضي لـ Express (لتوافقه مع Vercel وapi/dex.js)، ويشغّل الخادم محلياً عند عدم وجود بيئة Vercel.
 // يرتبط بـ: جميع وحدات المشروع (config وmiddlewares وservices وbot وjobs وroutes) وملفات الواجهة في public/.
