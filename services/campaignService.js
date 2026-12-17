@@ -2098,9 +2098,6 @@ export async function syncViewsAndSettle() {
         }
 
         if (chargeableCost > 0 && referrerData && referrerId && referralCommission > 0) {
-          const nextRefPending = roundMoney(
-            (referrerData.pendingEarningsUsd || 0) + referralCommission
-          );
           const nextRefTotal = roundMoney(
             (referrerData.referralEarningsUsd || 0) + referralCommission
           );
@@ -2110,12 +2107,11 @@ export async function syncViewsAndSettle() {
 
           await query(
             `UPDATE ${Tables.USERS}
-             SET pending_earnings_usd = $2,
-                 referral_earnings_usd = $3,
-                 total_earned_usd = $4,
-                 updated_at = $5::timestamptz
+             SET referral_earnings_usd = $2,
+                 total_earned_usd = $3,
+                 updated_at = $4::timestamptz
              WHERE telegram_user_id = $1`,
-            [referrerId, nextRefPending, nextRefTotal, nextRefEarned, nowIso],
+            [referrerId, nextRefTotal, nextRefEarned, nowIso],
             client
           );
 
@@ -2148,52 +2144,6 @@ export async function syncViewsAndSettle() {
               refHoldRec.netAmountUsd,
               refHoldRec.earnedAt,
               refHoldRec.releaseAt
-            ],
-            client
-          );
-
-          const refTxId = generateId("tx");
-          const refTxRec = createTransactionRecord({
-            id: refTxId,
-            userId: referrerId,
-            userTelegramId: referrerId,
-            walletType: "publisher",
-            type: TRANSACTION_TYPES.REFERRAL_COMMISSION,
-            status: TRANSACTION_STATUS.COMPLETED,
-            amountUsd: referralCommission,
-            feeUsd: 0,
-            netAmountUsd: referralCommission,
-            fromUserId: txPublisherId,
-            campaignId: log.campaignId,
-            notes: `عمولة إحالة 10% من أرباح الناشر ${txPublisherId}`,
-            createdAt: nowIso,
-            updatedAt: nowIso
-          });
-
-          await query(
-            `INSERT INTO ${Tables.TRANSACTIONS} (
-              id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
-              network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
-              created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
-            [
-              refTxRec.id,
-              refTxRec.userId,
-              refTxRec.walletType,
-              refTxRec.type,
-              refTxRec.status,
-              refTxRec.amountUsd,
-              refTxRec.feeUsd,
-              refTxRec.netAmountUsd,
-              refTxRec.network,
-              refTxRec.address,
-              refTxRec.txid,
-              refTxRec.campaignId,
-              refTxRec.rewardClaimId,
-              refTxRec.fromUserId,
-              refTxRec.notes,
-              nowIso,
-              nowIso
             ],
             client
           );
