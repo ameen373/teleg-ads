@@ -1,3 +1,4 @@
+// public/js/modules/admin.js
 import { t, getCurrentLanguage } from "/js/language/i18n.js";
 import {
   showToast,
@@ -15,6 +16,8 @@ import {
   getAdminSupportTickets,
   replySupportTicket
 } from "/js/modules/api.js";
+
+const WITHDRAWAL_STAGE_OPTIONS = ["submitted", "under_review", "trc20_broadcast", "completed"];
 
 let isFinanceEventsBound = false;
 let isPendingListBound = false;
@@ -87,7 +90,9 @@ function resolveActorId() {
   try {
     const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
     if (uidInput) return uidInput;
-    const saved = localStorage.getItem("telega_ads_uid")?.trim();
+    const saved =
+      localStorage.getItem("tgads_uid")?.trim() ||
+      localStorage.getItem("telega_ads_uid")?.trim();
     if (saved) return saved;
   } catch {
     // تجاهل أخطاء الوصول إلى DOM أو localStorage
@@ -538,8 +543,7 @@ function renderAdminWithdrawals(withdrawals) {
       const safeTxHash = escapeHtml(w.txHash || "");
       const safeStatus = escapeHtml(w.status || "");
       const safeStepLabel = escapeHtml(w.step || "");
-      const steps = ["submitted", "under_review", "trc20_broadcast", "completed"];
-      const optionsHtml = steps
+      const optionsHtml = WITHDRAWAL_STAGE_OPTIONS
         .map(
           (stepName) =>
             `<option value="${stepName}" ${w.step === stepName ? "selected" : ""}>${stepName}</option>`
