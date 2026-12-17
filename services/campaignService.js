@@ -1,3 +1,4 @@
+// services/campaignService.js
 import path from "path";
 import {
   CONFIG,
@@ -43,7 +44,7 @@ const MAX_FORWARD_VIEW_RETRIES = 2;
 const FORWARD_VIEW_RETRY_DELAY_MS = 600;
 const EMBED_VIEWS_FETCH_TIMEOUT_MS = 7000;
 const EMBED_USER_AGENT =
-  "Mozilla/5.0 (compatible; TG-Ads-ViewsSync/1.0; +https://t.me)";
+  "Mozilla/5.0 (compatible; TGAds-ViewsSync/1.0; +https://t.me)";
 
 function sleepMs(ms) {
   const delay = Math.max(0, Number(ms) || 0);
@@ -152,7 +153,7 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
 
     if (!res.ok) {
       console.warn(
-        `[TG-Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Embed HTTP status ${res.status}`
+        `[TG Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Embed HTTP status ${res.status}`
       );
       return null;
     }
@@ -161,7 +162,7 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
     const parsedViews = extractViewsFromEmbedHtml(htmlBody);
     if (parsedViews === null) {
       console.warn(
-        `[TG-Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): No valid views count found in embed HTML.`
+        `[TG Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): No valid views count found in embed HTML.`
       );
       return null;
     }
@@ -169,7 +170,7 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
     return parsedViews;
   } catch (embedErr) {
     console.warn(
-      `[TG-Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Failed fetching/parsing embed page -> ${formatErrorDetails(embedErr)}`
+      `[TG Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Failed fetching/parsing embed page -> ${formatErrorDetails(embedErr)}`
     );
     return null;
   } finally {
@@ -626,7 +627,7 @@ export async function getAdvertiserBudgetRewards(advertiserId) {
       claimsHistory
     };
   } catch (error) {
-    console.error("[TG-Ads getAdvertiserBudgetRewards Error]:", error.message);
+    console.error("[TG Ads getAdvertiserBudgetRewards Error]:", error.message);
     throw error;
   }
 }
@@ -693,7 +694,7 @@ export async function removeCampaignPostsFromChannels(campaignId, mode = "paused
         });
       } catch (err) {
         console.error(
-          `[TG-Ads removeCampaignPostsFromChannels deleteMessage Error] (${safeCampaignId} / ${chatId}):`,
+          `[TG Ads removeCampaignPostsFromChannels deleteMessage Error] (${safeCampaignId} / ${chatId}):`,
           err.message
         );
       }
@@ -1039,10 +1040,15 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   if (publisherId) {
     await sendSystemNotification(
       publisherId,
-      isRepublish ? "إعادة نشر إعلان في قناتك عبر TG-Ads" : "نشر إعلان جديد في قناتك عبر TG-Ads",
+      isRepublish ? "إعادة نشر إعلان في قناتك عبر TG Ads" : "نشر إعلان جديد في قناتك عبر TG Ads",
       `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع ربط الإحالة وتفعيل تتبع المشاهدات.`,
       "campaign"
-    );
+    ).catch((notifyErr) => {
+      console.warn(
+        `[TG Ads publishCampaignToChannel notification warning] (publisher=${publisherId}, campaign=${campaign.id}):`,
+        notifyErr?.message || notifyErr
+      );
+    });
   }
 
   return { ok: true, messageId: sentMessage.message_id };
@@ -1100,7 +1106,7 @@ export async function dispatchCampaign(campaignInput) {
   ) {
     await initializeCampaignBudgetReward(campaign.id, budgetUsd).catch((err) => {
       console.error(
-        `[TG-Ads dispatchCampaign initializeCampaignBudgetReward Error] (${campaign.id}):`,
+        `[TG Ads dispatchCampaign initializeCampaignBudgetReward Error] (${campaign.id}):`,
         err?.message || err
       );
     });
@@ -1177,7 +1183,7 @@ export async function dispatchCampaign(campaignInput) {
         }
       } catch (err) {
         console.error(
-          `[TG-Ads dispatchCampaign publish error] (campaign=${campaign.id}, channel=${ch.id}):`,
+          `[TG Ads dispatchCampaign publish error] (campaign=${campaign.id}, channel=${ch.id}):`,
           err?.message || err
         );
       }
@@ -1236,7 +1242,7 @@ export async function fetchForwardedMessageViews(
 
   if (!checkChatId) {
     console.warn(
-      `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, rawCheckChatId=${rawCheckChatId || "empty"}): VIEWS_CHECK_CHAT_ID is missing or invalid; skipping forwarded view check.`
+      `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, rawCheckChatId=${rawCheckChatId || "empty"}): VIEWS_CHECK_CHAT_ID is missing or invalid; skipping forwarded view check.`
     );
     return {
       views: null,
@@ -1252,7 +1258,7 @@ export async function fetchForwardedMessageViews(
       ? "invalid_channel_chat_id"
       : "invalid_message_id";
     console.warn(
-      `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, chatIdValid=${chatIdValid}, messageIdValid=${messageIdValid}): Invalid channelChatId or messageId before forwardMessage; skipping with reason=${invalidReason}.`
+      `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, chatIdValid=${chatIdValid}, messageIdValid=${messageIdValid}): Invalid channelChatId or messageId before forwardMessage; skipping with reason=${invalidReason}.`
     );
     return {
       views: null,
@@ -1307,7 +1313,7 @@ export async function fetchForwardedMessageViews(
       }
 
       console.warn(
-        `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, sourceKind=${lastUnavailableSourceKind}, rawViews=${lastUnavailableRawViews}, responseKeys=[${lastUnavailableResponseKeys.join(", ")}]): Forwarded message returned no valid numeric views count; returning views_unavailable.`
+        `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, sourceKind=${lastUnavailableSourceKind}, rawViews=${lastUnavailableRawViews}, responseKeys=[${lastUnavailableResponseKeys.join(", ")}]): Forwarded message returned no valid numeric views count; returning views_unavailable.`
       );
 
       if (canTryEmbedFallback) {
@@ -1336,7 +1342,7 @@ export async function fetchForwardedMessageViews(
       const errMsg = err?.message || String(err);
       if (isTelegramMessageMissingError(errMsg) || isTelegramMessageMissingError(detailedErr)) {
         console.warn(
-          `[TG-Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Original message appears deleted or missing on Telegram (${detailedErr}).`
+          `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Original message appears deleted or missing on Telegram (${detailedErr}).`
         );
         return {
           views: null,
@@ -1352,7 +1358,7 @@ export async function fetchForwardedMessageViews(
       }
 
       console.error(
-        `[TG-Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${lastTransientError}`
+        `[TG Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${lastTransientError}`
       );
       return {
         views: null,
@@ -1366,7 +1372,7 @@ export async function fetchForwardedMessageViews(
           message_id: forwarded.message_id
         }).catch((cleanupErr) => {
           console.warn(
-            `[TG-Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
+            `[TG Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
           );
         });
       }
@@ -1447,14 +1453,14 @@ export async function syncViewsAndSettle() {
 
   if (!BOT_TOKEN) {
     console.warn(
-      "[TG-Ads syncViewsAndSettle warning]: BOT_TOKEN is not configured; view synchronization and settlement aborted with explicit warning."
+      "[TG Ads syncViewsAndSettle warning]: BOT_TOKEN is not configured; view synchronization and settlement aborted with explicit warning."
     );
     return { syncedLogs: 0, status: "skipped", reason: "missing_bot_token" };
   }
 
   if (!checkChatId) {
     console.warn(
-      "[TG-Ads syncViewsAndSettle warning]: VIEWS_CHECK_CHAT_ID is not configured or invalid; view synchronization and settlement aborted with explicit warning."
+      "[TG Ads syncViewsAndSettle warning]: VIEWS_CHECK_CHAT_ID is not configured or invalid; view synchronization and settlement aborted with explicit warning."
     );
     return { syncedLogs: 0, status: "skipped", reason: "missing_views_check_chat_id" };
   }
@@ -1474,7 +1480,7 @@ export async function syncViewsAndSettle() {
     );
   } catch (dbErr) {
     console.error(
-      "[TG-Ads syncViewsAndSettle error]: Failed to query published post logs ->",
+      "[TG Ads syncViewsAndSettle error]: Failed to query published post logs ->",
       dbErr?.message || dbErr
     );
     throw dbErr;
@@ -1557,7 +1563,7 @@ export async function syncViewsAndSettle() {
 
       if (!campaign || !channel) {
         console.warn(
-          `[TG-Ads syncViewsAndSettle warning] (log=${log.id}): Missing campaign (${campaignId}) or channel (${channelId}); skipping.`
+          `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Missing campaign (${campaignId}) or channel (${channelId}); skipping.`
         );
         continue;
       }
@@ -1584,7 +1590,7 @@ export async function syncViewsAndSettle() {
       const hasAdmin = Boolean(channel.botHasAdmin ?? channel.botIsAdmin);
       if (channelStatusLower !== "approved" || !hasAdmin || !channel.chatId) {
         console.warn(
-          `[TG-Ads syncViewsAndSettle warning] (log=${log.id}, channel=${channelId}): Channel not eligible (status=${channel.status}, admin=${hasAdmin}, chatId=${channel.chatId}).`
+          `[TG Ads syncViewsAndSettle warning] (log=${log.id}, channel=${channelId}): Channel not eligible (status=${channel.status}, admin=${hasAdmin}, chatId=${channel.chatId}).`
         );
         continue;
       }
@@ -1630,12 +1636,12 @@ export async function syncViewsAndSettle() {
           ]
         ).catch((updateErr) => {
           console.error(
-            `[TG-Ads syncViewsAndSettle error] (log=${log.id}): Failed marking post log deleted_by_publisher -> ${updateErr?.message || updateErr}`
+            `[TG Ads syncViewsAndSettle error] (log=${log.id}): Failed marking post log deleted_by_publisher -> ${updateErr?.message || updateErr}`
           );
         });
         await syncCampaignPublishedStats(campaignId).catch((statsErr) => {
           console.warn(
-            `[TG-Ads syncViewsAndSettle warning] (campaign=${campaignId}): Failed syncing published stats after deletion -> ${statsErr?.message || statsErr}`
+            `[TG Ads syncViewsAndSettle warning] (campaign=${campaignId}): Failed syncing published stats after deletion -> ${statsErr?.message || statsErr}`
           );
         });
         continue;
@@ -1653,7 +1659,7 @@ export async function syncViewsAndSettle() {
       } else {
         unavailableViewLogs += 1;
         console.info(
-          `[TG-Ads syncViewsAndSettle info] (log=${log.id}, campaign=${campaignId}, channel=${channelId}, chatId=${channel.chatId}, messageId=${log.messageId}): Views unavailable (${effectiveReason}); recording sync attempt without fabricating views or freezing settlement queue.`
+          `[TG Ads syncViewsAndSettle info] (log=${log.id}, campaign=${campaignId}, channel=${channelId}, chatId=${channel.chatId}, messageId=${log.messageId}): Views unavailable (${effectiveReason}); recording sync attempt without fabricating views or freezing settlement queue.`
         );
         await touchPostLogViewSyncTimestamps(
           log.id,
@@ -1662,7 +1668,7 @@ export async function syncViewsAndSettle() {
           currentViews
         ).catch((touchErr) => {
           console.warn(
-            `[TG-Ads syncViewsAndSettle warning] (log=${log.id}): Failed updating lastCheckedAt/lastViewSyncAt after unavailable views -> ${touchErr?.message || touchErr}`
+            `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Failed updating lastCheckedAt/lastViewSyncAt after unavailable views -> ${touchErr?.message || touchErr}`
           );
         });
         continue;
@@ -1677,7 +1683,7 @@ export async function syncViewsAndSettle() {
           currentViews
         ).catch((touchErr) => {
           console.warn(
-            `[TG-Ads syncViewsAndSettle warning] (log=${log.id}): Failed updating lastCheckedAt/lastViewSyncAt -> ${touchErr?.message || touchErr}`
+            `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Failed updating lastCheckedAt/lastViewSyncAt -> ${touchErr?.message || touchErr}`
           );
         });
         continue;
@@ -1703,7 +1709,7 @@ export async function syncViewsAndSettle() {
 
         if (logTxRes.rows.length === 0 || campTxRes.rows.length === 0 || chTxRes.rows.length === 0) {
           console.warn(
-            `[TG-Ads syncViewsAndSettle warning] (log=${log.id}): Missing locked row in post_logs/campaigns/channels during transaction.`
+            `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Missing locked row in post_logs/campaigns/channels during transaction.`
           );
           return;
         }
@@ -2226,7 +2232,7 @@ export async function syncViewsAndSettle() {
     } catch (logErr) {
       failedLogs += 1;
       console.error(
-        `[TG-Ads syncViewsAndSettle error] (log=${log.id}, campaign=${campaignId}, channel=${channelId}): Failed settling views/budget -> ${logErr?.message || logErr}`
+        `[TG Ads syncViewsAndSettle error] (log=${log.id}, campaign=${campaignId}, channel=${channelId}): Failed settling views/budget -> ${logErr?.message || logErr}`
       );
       campaignCache.delete(campaignId);
       channelCache.delete(channelId);
@@ -2239,7 +2245,7 @@ export async function syncViewsAndSettle() {
         await removeCampaignPostsFromChannels(exhaustedCampaignId, "paused");
       } catch (removeErr) {
         console.error(
-          `[TG-Ads syncViewsAndSettle error] (campaign=${exhaustedCampaignId}): Failed pausing/removing posts after budget exhaustion -> ${removeErr?.message || removeErr}`
+          `[TG Ads syncViewsAndSettle error] (campaign=${exhaustedCampaignId}): Failed pausing/removing posts after budget exhaustion -> ${removeErr?.message || removeErr}`
         );
       }
     }
@@ -2255,7 +2261,7 @@ export async function syncViewsAndSettle() {
       );
     } catch (notifyErr) {
       console.error(
-        `[TG-Ads syncViewsAndSettle reward notification Error] (${rewardInfo.campaignId}):`,
+        `[TG Ads syncViewsAndSettle reward notification Error] (${rewardInfo.campaignId}):`,
         notifyErr?.message || notifyErr
       );
     }
