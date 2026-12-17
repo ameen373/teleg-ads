@@ -1,3 +1,4 @@
+// public/js/modules/wallet.js
 import { t, getCurrentLanguage } from "/js/language/i18n.js";
 import {
   showToast,
@@ -26,6 +27,13 @@ const STEP_ORDER = [
   { key: "completed", labelKey: "withdrawStepCompleted", fallback: "Completed" }
 ];
 
+const TERMINAL_NEGATIVE_STATUSES = new Set([
+  "rejected",
+  "failed",
+  "cancelled",
+  "canceled"
+]);
+
 const POSITIVE_TX_TYPES = new Set([
   "deposit",
   "earning",
@@ -37,10 +45,11 @@ const POSITIVE_TX_TYPES = new Set([
 const LIVE_STATS_POLL_INTERVAL_MS = 15 * 1000;
 const DEFAULT_WITHDRAWAL_FEE_USD = 3;
 const DEFAULT_MIN_WITHDRAWAL_USD = 30;
+const DEFAULT_BOT_USERNAME = "TGAds_bot";
 const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 
 let activeUserId = null;
-let activeBotUsername = "adTelega_bot";
+let activeBotUsername = DEFAULT_BOT_USERNAME;
 let latestInvitePayload = null;
 let latestAdvertiserBalance = 0;
 let activeWalletRules = {
@@ -218,10 +227,10 @@ function resolveBotUsername(getBotUsername) {
     (typeof getBotUsername === "function" ? getBotUsername() : getBotUsername) ||
     latestInvitePayload?.botUsername ||
     activeBotUsername ||
-    window.__TELEGA_META__?.botUsername ||
-    window.TELEGA_BOT_USERNAME ||
-    "adTelega_bot";
-  const cleaned = String(raw).replace(/^@/, "").trim() || "adTelega_bot";
+    window.__TGADS_META__?.botUsername ||
+    window.TGADS_BOT_USERNAME ||
+    DEFAULT_BOT_USERNAME;
+  const cleaned = String(raw).replace(/^@/, "").trim() || DEFAULT_BOT_USERNAME;
   activeBotUsername = cleaned;
   return cleaned;
 }
@@ -1126,7 +1135,7 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
   if (emitEvent && balanceChanged) {
     try {
       window.dispatchEvent(
-        new CustomEvent("telega:wallet-updated", {
+        new CustomEvent("tgads:wallet-updated", {
           detail: { advertiserBalance: latestAdvertiserBalance, wallet, source: "wallet" }
         })
       );
@@ -1140,7 +1149,7 @@ function bindExternalWalletUpdateListener() {
   if (externalWalletEventBound || typeof window === "undefined") return;
   externalWalletEventBound = true;
 
-  window.addEventListener("telega:wallet-updated", (event) => {
+  window.addEventListener("tgads:wallet-updated", (event) => {
     const detail = event?.detail;
     if (!detail || detail.source === "wallet") return;
 
@@ -1318,10 +1327,15 @@ function renderWithdrawalTracker(withdrawals) {
   container.innerHTML = withdrawals
     .slice(0, 5)
     .map((wd) => {
+      const normalizedStatus = String(wd?.status || "").trim().toLowerCase();
+      const isNegativeTerminal = TERMINAL_NEGATIVE_STATUSES.has(normalizedStatus);
       const currentIdx = STEP_ORDER.findIndex((s) => s.key === wd?.step);
       const stepsHtml = STEP_ORDER.map((stepObj, idx) => {
         let cls = "step-pill";
-        if (wd?.status === "completed" || (currentIdx !== -1 && idx < currentIdx)) {
+        if (
+          !isNegativeTerminal &&
+          (normalizedStatus === "completed" || (currentIdx !== -1 && idx < currentIdx))
+        ) {
           cls += " done";
         } else if (idx === currentIdx) {
           cls += " current";
