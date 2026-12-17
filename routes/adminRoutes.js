@@ -1,3 +1,4 @@
+// routes/adminRoutes.js
 import express from "express";
 import {
   TRANSACTION_TYPES,
@@ -38,6 +39,18 @@ const router = express.Router();
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+async function notifyUserSafe(userId, title, message, type) {
+  if (!userId) return;
+  try {
+    await sendSystemNotification(userId, title, message, type);
+  } catch (err) {
+    console.warn(
+      `[TG Ads admin notification warning] (user=${userId}, type=${type}):`,
+      err?.message || err
+    );
+  }
+}
 
 async function queryPlatformEarningsSummary() {
   const holdsRes = await query(
@@ -98,7 +111,7 @@ router.post(
     const adminName =
       [req.tgUser?.first_name, req.tgUser?.last_name].filter(Boolean).join(" ").trim() ||
       req.tgUser?.username ||
-      "إدارة TG-Ads";
+      "إدارة TG Ads";
 
     const newReply = {
       id: generateId("rep"),
@@ -143,14 +156,12 @@ router.post(
       path: req.path
     });
 
-    if (updatedTicket.userId) {
-      await sendSystemNotification(
-        updatedTicket.userId,
-        "رد فريق دعم TG-Ads",
-        `تم الرد على رسالتك:\n"${replyText}"`,
-        "support_reply"
-      );
-    }
+    await notifyUserSafe(
+      updatedTicket.userId,
+      "رد فريق دعم TG Ads",
+      `تم الرد على رسالتك:\n"${replyText}"`,
+      "support_reply"
+    );
 
     return res.json({
       success: true,
@@ -260,10 +271,15 @@ router.post(
   telegramAuthMiddleware,
   ownerOnlyMiddleware,
   asyncHandler(async (req, res) => {
+    const channelId = String(req.params.id || "").trim();
+    if (!channelId) {
+      return res.status(400).json({ error: "معرف القناة مطلوب" });
+    }
+
     const decision = req.body?.decision === "approve" ? "approved" : "rejected";
     const chRes = await query(
       `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
-      [String(req.params.id)]
+      [channelId]
     );
     if (chRes.rows.length === 0) {
       return res.status(404).json({ error: "القناة غير موجودة" });
@@ -291,10 +307,10 @@ router.post(
         status: "approved"
       });
     } else {
-      await sendSystemNotification(
+      await notifyUserSafe(
         ownerId,
-        "تم رفض القناة في TG-Ads",
-        `نعتذر، تم رفض طلب قناة "${data.title}" من قِبل إدارة TG-Ads.`,
+        "تم رفض القناة في TG Ads",
+        `نعتذر، تم رفض طلب قناة "${data.title}" من قِبل إدارة TG Ads.`,
         "channel_rejected"
       );
     }
@@ -345,7 +361,7 @@ router.post(
     const backupId = generateId("bkp");
     const record = {
       id: backupId,
-      platform: "TG-Ads",
+      platform: "TG Ads",
       createdBy: req.uid,
       counts: {
         channels: Number(chCount.rows[0]?.count || 0),
@@ -411,7 +427,7 @@ router.post(
       } catch (err) {
         failedCount += 1;
         console.warn(
-          `[TG-Ads broadcast sendMessage failed] (user=${chatId}):`,
+          `[TG Ads broadcast sendMessage failed] (user=${chatId}):`,
           err?.message || err
         );
       }
@@ -477,6 +493,9 @@ router.post(
     const decision = (req.body?.decision || "").toString().trim();
     const adminNote = (req.body?.adminNote || "").toString().trim();
 
+    if (!depositId) {
+      return res.status(400).json({ error: "معرف طلب الإيداع مطلوب" });
+    }
     if (!["approve", "reject"].includes(decision)) {
       return res.status(400).json({ error: "القرار يجب أن يكون approve أو reject" });
     }
@@ -567,11 +586,11 @@ router.post(
         path: req.path
       });
 
-      await sendSystemNotification(
+      await notifyUserSafe(
         updated.userId,
         decision === "approve"
-          ? "تمت الموافقة على الإيداع في TG-Ads"
-          : "تم رفض طلب الإيداع في TG-Ads",
+          ? "تمت الموافقة على الإيداع في TG Ads"
+          : "تم رفض طلب الإيداع في TG Ads",
         decision === "approve"
           ? `تمت إضافة $${Number(updated.amountUsd).toFixed(2)} إلى رصيدك بنجاح.`
           : `تم رفض طلب الإيداع الخاص بك${adminNote ? `: ${adminNote}` : ""}.`,
@@ -595,6 +614,10 @@ router.post(
     const txHash = (req.body?.txHash || "").toString().trim();
     const adminNote = (req.body?.adminNote || "").toString().trim();
     const reject = Boolean(req.body?.reject);
+
+    if (!withdrawalId) {
+      return res.status(400).json({ error: "معرف طلب السحب مطلوب" });
+    }
 
     const stepLabels = {
       submitted: "تم استلام طلب السحب",
@@ -796,9 +819,9 @@ router.post(
         path: req.path
       });
 
-      await sendSystemNotification(
+      await notifyUserSafe(
         updated.userId,
-        "تحديث حالة طلب السحب في TG-Ads",
+        "تحديث حالة طلب السحب في TG Ads",
         `تم تحديث حالة طلب السحب (${withdrawalId}) إلى: ${stepLabels[updated.step] || updated.step}.`,
         "wallet"
       );
