@@ -1,3 +1,4 @@
+// services/walletService.js
 import crypto from "crypto";
 import {
   USER_ROLES,
@@ -619,7 +620,7 @@ export async function claimBudgetReward(advertiserId, campaignId) {
   });
 
   return withTransaction(async (client) => {
-    const [campRes, userRes, existingClaimRes] = await Promise.all([
+    const [campRes, userRes] = await Promise.all([
       query(
         `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
         [safeCampaignId],
@@ -628,11 +629,6 @@ export async function claimBudgetReward(advertiserId, campaignId) {
       query(
         `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
         [safeAdvertiserId],
-        client
-      ),
-      query(
-        `SELECT id FROM ${Tables.BUDGET_REWARD_CLAIMS} WHERE campaign_id = $1 LIMIT 1`,
-        [safeCampaignId],
         client
       )
     ]);
@@ -649,18 +645,24 @@ export async function claimBudgetReward(advertiserId, campaignId) {
       throw err;
     }
 
-    if (existingClaimRes.rows.length > 0) {
-      const err = new Error("تمت المطالبة بمكافأة هذه الحملة وإضافتها إلى رصيدك مسبقاً");
-      err.statusCode = 409;
-      throw err;
-    }
-
     const campRow = campRes.rows[0];
     const ownerId = String(campRow.advertiser_id || "").trim();
 
     if (!ownerId || ownerId !== safeAdvertiserId) {
       const err = new Error("غير مصرح لك بالمطالبة بمكافأة هذه الحملة");
       err.statusCode = 403;
+      throw err;
+    }
+
+    const existingClaimRes = await query(
+      `SELECT id FROM ${Tables.BUDGET_REWARD_CLAIMS} WHERE campaign_id = $1 LIMIT 1`,
+      [safeCampaignId],
+      client
+    );
+
+    if (existingClaimRes.rows.length > 0) {
+      const err = new Error("تمت المطالبة بمكافأة هذه الحملة وإضافتها إلى رصيدك مسبقاً");
+      err.statusCode = 409;
       throw err;
     }
 
