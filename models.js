@@ -1,6 +1,7 @@
+// models.js
 import { config, BOT_USERNAME, BOT_LINK } from "./config/envConfig.js";
 
-// الثوابت والقواعد المعتمدة في منصة TG-Ads والمحفظة
+// الثوابت والقواعد المعتمدة في منصة TG Ads والمحفظة
 export const CONFIG = {
   BOT_USERNAME,
   BOT_LINK,
@@ -173,14 +174,14 @@ export async function logSecurityEvent(eventType, details = {}) {
         : { value: details };
     const payload = {
       timestamp: new Date().toISOString(),
-      platform: "TG-Ads",
+      platform: "TG Ads",
       eventType: safeEventType,
       ...safeDetails
     };
-    console.warn("[TG-Ads SECURITY_EVENT]", JSON.stringify(payload));
+    console.warn("[TG Ads SECURITY_EVENT]", JSON.stringify(payload));
   } catch (err) {
     try {
-      console.warn("[TG-Ads SECURITY_EVENT_LOG_ERROR]", err?.message || String(err));
+      console.warn("[TG Ads SECURITY_EVENT_LOG_ERROR]", err?.message || String(err));
     } catch (_) {
       // تجاهل أي خطأ أثناء التسجيل لضمان عدم إيقاف التنفيذ
     }
