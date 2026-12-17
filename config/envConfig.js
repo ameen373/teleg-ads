@@ -1,12 +1,20 @@
+// config/envConfig.js
 import dotenv from "dotenv";
 
 dotenv.config();
+
+function stripWrappingQuotes(rawValue) {
+  return String(rawValue ?? "")
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .trim();
+}
 
 export function parseNumberEnv(rawValue, fallback, minValue = null) {
   if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
     return fallback;
   }
-  const num = Number(String(rawValue).trim());
+  const num = Number(stripWrappingQuotes(rawValue));
   if (!Number.isFinite(num)) return fallback;
   if (minValue !== null && num < minValue) return fallback;
   return num;
@@ -20,15 +28,15 @@ export function parsePositiveNumberEnv(rawValue, fallback) {
   if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
     return fallback;
   }
-  const num = Number(String(rawValue).trim());
+  const num = Number(stripWrappingQuotes(rawValue));
   return Number.isFinite(num) && num > 0 ? num : fallback;
 }
 
-function parsePlatformFeePercent(rawValue, fallback = 10) {
+export function parsePlatformFeePercent(rawValue, fallback = 10) {
   if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
     return fallback;
   }
-  const num = Number(String(rawValue).trim());
+  const num = Number(stripWrappingQuotes(rawValue));
   if (!Number.isFinite(num) || num < 0 || num >= 100) {
     return fallback;
   }
@@ -39,7 +47,7 @@ export function parseBooleanEnv(rawValue, fallback = false) {
   if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
     return fallback;
   }
-  const normalized = String(rawValue).trim().toLowerCase();
+  const normalized = stripWrappingQuotes(rawValue).toLowerCase();
   if (["true", "1", "yes", "on"].includes(normalized)) return true;
   if (["false", "0", "no", "off"].includes(normalized)) return false;
   return fallback;
@@ -52,25 +60,20 @@ export function sanitizeEnvId(rawValue) {
 }
 
 export function normalizeBotUsername(rawUsername, fallback = "TGAds_bot") {
-  const cleaned = String(rawUsername || "")
-    .trim()
+  const cleaned = stripWrappingQuotes(rawUsername)
     .replace(/^@/, "")
     .replace(/[^a-zA-Z0-9_]/g, "");
   return cleaned || fallback;
 }
 
 export const IS_VERCEL = Boolean(process.env.VERCEL);
-export const NODE_ENV = String(process.env.NODE_ENV || "development").trim();
+export const NODE_ENV = stripWrappingQuotes(process.env.NODE_ENV) || "development";
 
-export const DATABASE_URL = String(
+export const DATABASE_URL = stripWrappingQuotes(
   process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || ""
-)
-  .trim()
-  .replace(/^['"]|['"]$/g, "");
+);
 
-export const BOT_TOKEN = String(process.env.BOT_TOKEN || "")
-  .trim()
-  .replace(/^['"]|['"]$/g, "");
+export const BOT_TOKEN = stripWrappingQuotes(process.env.BOT_TOKEN || "");
 export const BOT_USERNAME = normalizeBotUsername(
   process.env.BOT_USERNAME || process.env.TG_ADS_BOT_USERNAME,
   "TGAds_bot"
@@ -108,8 +111,11 @@ export const dbConfig = {
   maxUses: parsePositiveNumberEnv(process.env.PG_MAX_USES, IS_VERCEL ? 500 : 7500)
 };
 
-const platformFeePercent = parsePlatformFeePercent(process.env.PLATFORM_FEE_PERCENT, 10);
-const platformFeeRate = platformFeePercent / 100;
+export const platformFeePercent = parsePlatformFeePercent(
+  process.env.PLATFORM_FEE_PERCENT,
+  10
+);
+export const platformFeeRate = platformFeePercent / 100;
 
 export const config = {
   env: NODE_ENV,
@@ -117,12 +123,12 @@ export const config = {
   port: parsePositiveNumberEnv(process.env.PORT, 3000),
   botUsername: BOT_USERNAME,
   botLink: BOT_LINK,
-  depositNetwork: String(process.env.DEPOSIT_NETWORK || "USDT - BEP20").trim(),
-  withdrawalNetwork: String(process.env.WITHDRAWAL_NETWORK || "USDT - TRC20").trim(),
-  depositAddress: String(
-    process.env.DEPOSIT_WALLET_BEP20 ||
-      "0xf9278f55585a0e6e35f12299493134056f2f19b0"
-  ).trim(),
+  depositNetwork: stripWrappingQuotes(process.env.DEPOSIT_NETWORK) || "USDT - BEP20",
+  withdrawalNetwork:
+    stripWrappingQuotes(process.env.WITHDRAWAL_NETWORK) || "USDT - TRC20",
+  depositAddress:
+    stripWrappingQuotes(process.env.DEPOSIT_WALLET_BEP20) ||
+    "0xf9278f55585a0e6e35f12299493134056f2f19b0",
   minDepositUsd: parsePositiveNumberEnv(process.env.MIN_DEPOSIT_USD, 10.0),
   minWithdrawalUsd: parsePositiveNumberEnv(process.env.MIN_WITHDRAWAL_USD, 30.0),
   withdrawalFeeUsd: parseNonNegativeNumberEnv(process.env.WITHDRAWAL_FEE_USD, 3.0),
@@ -147,12 +153,12 @@ export const config = {
     process.env.CHANNEL_POLL_INTERVAL_MS,
     3000
   ),
-  adminApiKey: String(process.env.ADMIN_API_KEY || "").trim(),
+  adminApiKey: stripWrappingQuotes(process.env.ADMIN_API_KEY || ""),
   initDataMaxAgeSeconds: parsePositiveNumberEnv(
     process.env.INIT_DATA_MAX_AGE_SECONDS,
     86400
   ),
-  jsonBodyLimit: String(process.env.JSON_BODY_LIMIT || "25mb").trim()
+  jsonBodyLimit: stripWrappingQuotes(process.env.JSON_BODY_LIMIT) || "25mb"
 };
 
 export const AUTO_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
