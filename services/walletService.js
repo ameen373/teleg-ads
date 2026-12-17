@@ -523,7 +523,9 @@ export async function creditPublisherNetEarning(
 
 export async function releaseMatureEarningsForUser(uid) {
   const safeUid = String(uid || "").trim();
-  if (!safeUid) return { releasedAmountUsd: 0, releasedHoldsCount: 0 };
+  if (!safeUid) {
+    return { releasedAmountUsd: 0, releasedHoldsCount: 0, referralCommissionUsd: 0 };
+  }
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -538,22 +540,29 @@ export async function releaseMatureEarningsForUser(uid) {
     );
 
     if (holdsRes.rows.length === 0) {
-      return { releasedAmountUsd: 0, releasedHoldsCount: 0 };
+      return { releasedAmountUsd: 0, releasedHoldsCount: 0, referralCommissionUsd: 0 };
     }
 
     let totalToRelease = 0;
-    const validIds = [];
+    let releasedReferralFromHolds = 0;
+    const validHolds = [];
 
     for (const row of holdsRes.rows) {
       const hold = mapEarningHoldRow(row);
       if (!hold.released && toTimeMs(hold.releaseAt) > 0 && toTimeMs(hold.releaseAt) <= nowMs) {
-        totalToRelease = roundMoney(totalToRelease + Number(hold.netAmountUsd || 0));
-        validIds.push(hold.id);
+        const netAmt = roundMoney(Number(hold.netAmountUsd || 0));
+        totalToRelease = roundMoney(totalToRelease + netAmt);
+        if (hold.sourceType === "referral_commission") {
+          releasedReferralFromHolds = roundMoney(releasedReferralFromHolds + netAmt);
+        }
+        validHolds.push(hold);
       }
     }
 
+    const validIds = validHolds.map((h) => h.id);
+
     if (totalToRelease <= 0 || validIds.length === 0) {
-      return { releasedAmountUsd: 0, releasedHoldsCount: 0 };
+      return { releasedAmountUsd: 0, releasedHoldsCount: 0, referralCommissionUsd: 0 };
     }
 
     const userRes = await query(
@@ -562,15 +571,19 @@ export async function releaseMatureEarningsForUser(uid) {
       client
     );
     if (userRes.rows.length === 0) {
-      return { releasedAmountUsd: 0, releasedHoldsCount: 0 };
+      return { releasedAmountUsd: 0, releasedHoldsCount: 0, referralCommissionUsd: 0 };
     }
+
+    const nonReferralReleased = roundMoney(
+      Math.max(0, totalToRelease - releasedReferralFromHolds)
+    );
 
     const userData = mapUserRow(userRes.rows[0]);
     const currentPending = roundMoney(userData.pendingEarningsUsd || 0);
     const currentAvailable = roundMoney(
       userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
     );
-    const newPending = roundMoney(Math.max(0, currentPending - totalToRelease));
+    const newPending = roundMoney(Math.max(0, currentPending - nonReferralReleased));
     const newAvailable = roundMoney(currentAvailable + totalToRelease);
 
     await query(
@@ -580,6 +593,61 @@ export async function releaseMatureEarningsForUser(uid) {
       [nowIso, validIds],
       client
     );
+
+    for (const hold of validHolds) {
+      if (hold.sourceType === "referral_commission") {
+        const netAmt = roundMoney(Number(hold.netAmountUsd || 0));
+        if (netAmt > 0) {
+          const refTxId = generateId("tx");
+          const refTxRec = createTransactionRecord({
+            id: refTxId,
+            userId: safeUid,
+            userTelegramId: safeUid,
+            walletType: "publisher",
+            type: TRANSACTION_TYPES.REFERRAL_COMMISSION,
+            status: TRANSACTION_STATUS.COMPLETED,
+            amountUsd: netAmt,
+            feeUsd: 0,
+            netAmountUsd: netAmt,
+            notes: `تحرير عمولة إحالة مستحقة (${hold.id})`,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+
+          await query(
+            `INSERT INTO ${Tables.TRANSACTIONS} (
+              id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+              network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+              created_at, updated_at
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8,
+              $9, $10, $11, $12, $13, $14, $15,
+              $16::timestamptz, $17::timestamptz
+            )`,
+            [
+              refTxRec.id,
+              refTxRec.userId,
+              refTxRec.walletType,
+              refTxRec.type,
+              refTxRec.status,
+              refTxRec.amountUsd,
+              refTxRec.feeUsd,
+              refTxRec.netAmountUsd,
+              refTxRec.network,
+              refTxRec.address,
+              refTxRec.txid,
+              refTxRec.campaignId,
+              refTxRec.rewardClaimId,
+              refTxRec.fromUserId,
+              refTxRec.notes,
+              nowIso,
+              nowIso
+            ],
+            client
+          );
+        }
+      }
+    }
 
     await query(
       `UPDATE ${Tables.USERS}
@@ -593,7 +661,8 @@ export async function releaseMatureEarningsForUser(uid) {
 
     return {
       releasedAmountUsd: totalToRelease,
-      releasedHoldsCount: validIds.length
+      releasedHoldsCount: validIds.length,
+      referralCommissionUsd: releasedReferralFromHolds
     };
   });
 }
