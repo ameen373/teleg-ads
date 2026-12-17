@@ -1,3 +1,4 @@
+// jobs/releaseEarningsJob.js
 import cron from "node-cron";
 import {
   CONFIG,
@@ -177,14 +178,14 @@ export async function monitorAllChannelsPermissions() {
           if (!hasAdmin && ch.status !== "permission_lost" && ownerId) {
             await sendSystemNotification(
               ownerId,
-              "انقطاع صلاحيات البوت في TG-Ads",
+              "انقطاع صلاحيات البوت في TG Ads",
               `تم رصد فقدان صلاحية النشر للبوت @${BOT_USERNAME} في القناة "${ch.title}".`,
               "permission_lost"
             );
           }
         } catch (err) {
           console.warn(
-            `[TG-Ads monitorAllChannelsPermissions warning] (channel=${ch.id}): ${err?.message || err}`
+            `[TG Ads monitorAllChannelsPermissions warning] (channel=${ch.id}): ${err?.message || err}`
           );
           const alreadyLost =
             ch.status === "permission_lost" &&
@@ -254,7 +255,7 @@ export async function activateDueScheduledCampaigns() {
     } catch (err) {
       if (err?.message !== "CAMPAIGN_NOT_YET_DUE") {
         console.error(
-          `[TG-Ads activateDueScheduledCampaigns Error] (${camp.id}):`,
+          `[TG Ads activateDueScheduledCampaigns Error] (${camp.id}):`,
           err?.message || err
         );
       }
@@ -329,7 +330,7 @@ export async function releaseAllDueMatureEarnings() {
       }
     } catch (err) {
       console.error(
-        `[TG-Ads releaseAllDueMatureEarnings Error] (${uid}):`,
+        `[TG Ads releaseAllDueMatureEarnings Error] (${uid}):`,
         err?.message || err
       );
     }
@@ -493,7 +494,7 @@ export async function unlockExhaustedCampaignBudgetRewards() {
       }
     } catch (err) {
       console.error(
-        `[TG-Ads unlockExhaustedCampaignBudgetRewards Error] (${initialData.id}):`,
+        `[TG Ads unlockExhaustedCampaignBudgetRewards Error] (${initialData.id}):`,
         err?.message || err
       );
     }
@@ -598,7 +599,7 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
     [JSON.stringify({ lastRunAt: inMemoryLastSyncAt || now, startedAt: now, forced: Boolean(force) })]
   ).catch((lockErr) => {
     console.warn(
-      "[TG-Ads Passive Monitoring lock update warning]:",
+      "[TG Ads Passive Monitoring lock update warning]:",
       lockErr?.message || lockErr
     );
   });
@@ -636,7 +637,7 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
       unlockedRewardsCount: rewardResult?.unlockedCount || 0
     };
   } catch (err) {
-    console.error("[TG-Ads Passive Monitoring Error]:", err?.message || err);
+    console.error("[TG Ads Passive Monitoring Error]:", err?.message || err);
     return {
       ok: false,
       status: "error",
@@ -676,7 +677,7 @@ export async function triggerPassiveMonitoringIfDue({
     }
     if (inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, now)) {
       console.warn(
-        `[TG-Ads Passive Monitoring warning]: Clearing stale in-memory lock started at ${inMemoryCycleStartedAt} (age=${now - inMemoryCycleStartedAt}ms).`
+        `[TG Ads Passive Monitoring warning]: Clearing stale in-memory lock started at ${inMemoryCycleStartedAt} (age=${now - inMemoryCycleStartedAt}ms).`
       );
       inMemoryCycleStartedAt = 0;
     }
@@ -708,7 +709,7 @@ export async function triggerPassiveMonitoringIfDue({
       }
     } catch (lockReadErr) {
       console.warn(
-        "[TG-Ads Passive Monitoring lock read warning]: Proceeding without lock read ->",
+        "[TG Ads Passive Monitoring lock read warning]: Proceeding without lock read ->",
         lockReadErr?.message || lockReadErr
       );
     }
@@ -724,7 +725,7 @@ export async function triggerPassiveMonitoringIfDue({
       }
     } catch (dueErr) {
       console.warn(
-        "[TG-Ads Passive Monitoring due-work check warning]: Proceeding directly ->",
+        "[TG Ads Passive Monitoring due-work check warning]: Proceeding directly ->",
         dueErr?.message || dueErr
       );
     }
@@ -780,7 +781,7 @@ export function startReleaseEarningsJob() {
         minIntervalMs: AUTO_SYNC_INTERVAL_MS
       });
     } catch (err) {
-      console.error("[TG-Ads releaseEarningsJob cron error]:", err?.message || err);
+      console.error("[TG Ads releaseEarningsJob cron error]:", err?.message || err);
     }
   });
 }
