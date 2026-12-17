@@ -1,3 +1,4 @@
+// routes/walletRoutes.js
 import crypto from "crypto";
 import express from "express";
 import {
@@ -397,7 +398,7 @@ router.post(
 
     if (!Number.isFinite(amountUsd) || amountUsd < config.minDepositUsd) {
       return res.status(400).json({
-        error: `الحد الأدنى للإيداع في TG-Ads هو $${config.minDepositUsd.toFixed(2)}`
+        error: `الحد الأدنى للإيداع في TG Ads هو $${config.minDepositUsd.toFixed(2)}`
       });
     }
     if (!isValidTxid(txid)) {
@@ -490,7 +491,7 @@ router.post(
     }
 
     await notifyAdmins(
-      "طلب إيداع جديد USDT - BEP20 في TG-Ads",
+      "طلب إيداع جديد USDT - BEP20 في TG Ads",
       `المستخدم ${req.uid} أرسل طلب إيداع بمبلغ $${amountUsd.toFixed(2)} (TXID: ${txid}).`
     );
 
@@ -513,7 +514,7 @@ router.post(
 
     if (!Number.isFinite(amountUsd) || amountUsd < config.minWithdrawalUsd) {
       return res.status(400).json({
-        error: `الحد الأدنى للسحب في TG-Ads هو $${config.minWithdrawalUsd.toFixed(2)}`
+        error: `الحد الأدنى للسحب في TG Ads هو $${config.minWithdrawalUsd.toFixed(2)}`
       });
     }
 
@@ -652,7 +653,7 @@ router.post(
       });
 
       await notifyAdmins(
-        "طلب سحب جديد USDT - TRC20 في TG-Ads",
+        "طلب سحب جديد USDT - TRC20 في TG Ads",
         `المستخدم ${req.uid} طلب سحب $${amountUsd.toFixed(2)} (الصافي $${result.withdrawal.netAmountUsd.toFixed(2)}) إلى ${result.withdrawal.trc20Address}.`
       );
 
