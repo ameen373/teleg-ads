@@ -6,6 +6,9 @@
   "functions": {
     "api/dex.js": {
       "includeFiles": "public/**"
+    },
+    "api/cron/sync.js": {
+      "maxDuration": 60
     }
   },
   "headers": [
