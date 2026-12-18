@@ -40,7 +40,7 @@ import {
 } from "./walletService.js";
 
 const DEFAULT_QUERY_LIMIT = 200;
-const MAX_VIEWS_SYNC_BATCH_LIMIT = 25;
+const MAX_VIEWS_SYNC_BATCH_LIMIT = 20;
 const MAX_FORWARD_VIEW_RETRIES = 1;
 const FORWARD_VIEW_RETRY_DELAY_MS = 600;
 const EMBED_VIEWS_FETCH_TIMEOUT_MS = Math.min(
@@ -66,8 +66,9 @@ const BATCH_INTER_ITEM_DELAY_MS = Math.max(
 );
 const SYNC_TIME_BUDGET_MS = Math.max(
   8000,
-  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 25000)
+  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 22000)
 );
+const SYNC_BUDGET_SAFETY_MARGIN_MS = 2000;
 
 const viewFetchCache = new Map();
 const viewCooldowns = new Map();
@@ -786,33 +787,40 @@ export async function removeCampaignPostsFromChannels(campaignId, mode = "paused
       removedCount += 1;
     }
 
-    if (deleteLogs) {
-      await query(`DELETE FROM ${Tables.POST_LOGS} WHERE id = $1`, [log.id]);
-      deletedLogsCount += 1;
-    } else {
-      const accumulatedViews = Number(
-        log.countedViews ?? log.trackedViews ?? log.previousRunViews ?? 0
-      );
-      const prevExtra = parseJsonSafe(row.extra, {});
-      const nowTs = Date.now();
-      const nextExtra = {
-        ...prevExtra,
-        previousRunViews: accumulatedViews,
-        countedViews: accumulatedViews,
-        trackedViews: accumulatedViews,
-        removedAt: nowTs,
-        updatedAt: nowTs
-      };
+    try {
+      if (deleteLogs) {
+        await query(`DELETE FROM ${Tables.POST_LOGS} WHERE id = $1`, [log.id]);
+        deletedLogsCount += 1;
+      } else {
+        const accumulatedViews = Number(
+          log.countedViews ?? log.trackedViews ?? log.previousRunViews ?? 0
+        );
+        const prevExtra = parseJsonSafe(row.extra, {});
+        const nowTs = Date.now();
+        const nextExtra = {
+          ...prevExtra,
+          previousRunViews: accumulatedViews,
+          countedViews: accumulatedViews,
+          trackedViews: accumulatedViews,
+          removedAt: nowTs,
+          updatedAt: nowTs
+        };
 
-      await query(
-        `UPDATE ${Tables.POST_LOGS}
-         SET message_id = NULL,
-             views = $2,
-             status = $3,
-             extra = $4::jsonb,
-             updated_at = NOW()
-         WHERE id = $1`,
-        [log.id, accumulatedViews, mode, JSON.stringify(nextExtra)]
+        await query(
+          `UPDATE ${Tables.POST_LOGS}
+           SET message_id = NULL,
+               views = $2,
+               status = $3,
+               extra = $4::jsonb,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [log.id, accumulatedViews, mode, JSON.stringify(nextExtra)]
+        );
+      }
+    } catch (dbErr) {
+      console.error(
+        `[TG Ads removeCampaignPostsFromChannels db Error] (${safeCampaignId} / ${log.id}):`,
+        dbErr?.message || dbErr
       );
     }
   }
@@ -1577,6 +1585,10 @@ async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncRea
 export async function syncViewsAndSettle() {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
   const syncStartedAt = Date.now();
+  const effectiveTimeBudgetMs = Math.max(
+    5000,
+    SYNC_TIME_BUDGET_MS - SYNC_BUDGET_SAFETY_MARGIN_MS
+  );
 
   if (!BOT_TOKEN) {
     console.warn(
@@ -1592,9 +1604,9 @@ export async function syncViewsAndSettle() {
     return { syncedLogs: 0, status: "skipped", reason: "missing_views_check_chat_id" };
   }
 
-  const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || 15;
+  const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || 12;
   const batchLimit = Math.min(MAX_VIEWS_SYNC_BATCH_LIMIT, Math.max(1, configuredBatch));
-  const candidatePoolLimit = Math.min(batchLimit * 3, batchLimit + 20);
+  const candidatePoolLimit = Math.min(batchLimit * 2, batchLimit + 12);
 
   let logsRes;
   try {
@@ -1602,6 +1614,9 @@ export async function syncViewsAndSettle() {
       `SELECT id, campaign_id, channel_id, chat_id, message_id, views, earned_usd, status, extra, updated_at
        FROM ${Tables.POST_LOGS}
        WHERE status = 'published'
+         AND message_id IS NOT NULL
+         AND BTRIM(message_id::text) <> ''
+       ORDER BY updated_at ASC NULLS FIRST
        LIMIT $1`,
       [candidatePoolLimit]
     );
@@ -1621,6 +1636,7 @@ export async function syncViewsAndSettle() {
   let failedLogs = 0;
   let skippedRecentOrCooldownLogs = 0;
   let unavailableViewLogs = 0;
+  let stoppedByBudget = false;
   const exhaustedCampaignIds = new Set();
   const rewardUnlockedNotifications = new Map();
   const campaignCache = new Map();
@@ -1643,7 +1659,8 @@ export async function syncViewsAndSettle() {
     .slice(0, batchLimit);
 
   for (const { rawRow, data: log } of eligibleLogs) {
-    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
+    if (Date.now() - syncStartedAt >= effectiveTimeBudgetMs) {
+      stoppedByBudget = true;
       break;
     }
 
@@ -2319,6 +2336,10 @@ export async function syncViewsAndSettle() {
   }
 
   for (const exhaustedCampaignId of exhaustedCampaignIds) {
+    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
+      stoppedByBudget = true;
+      break;
+    }
     if (exhaustedCampaignId) {
       try {
         await removeCampaignPostsFromChannels(exhaustedCampaignId, "paused");
@@ -2331,6 +2352,10 @@ export async function syncViewsAndSettle() {
   }
 
   for (const rewardInfo of rewardUnlockedNotifications.values()) {
+    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
+      stoppedByBudget = true;
+      break;
+    }
     try {
       await sendSystemNotification(
         rewardInfo.advertiserId,
@@ -2351,6 +2376,7 @@ export async function syncViewsAndSettle() {
     failedLogs,
     skippedRecentOrCooldownLogs,
     unavailableViewLogs,
+    stoppedByBudget,
     status: failedLogs > 0 ? "partial_error" : "ok"
   };
 }
