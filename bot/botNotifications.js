@@ -12,6 +12,19 @@ const NOTIFICATION_BATCH_DELAY_MS = TG_RATE_LIMIT_CONFIG.batchDelayMs || 150;
 const DELIVERED_DEDUPE_TTL_MS = 30000;
 const recentDeliveries = new Map();
 
+export const NOTIFICATION_TYPES = Object.freeze({
+  INFO: "info",
+  WARNING: "warning",
+  ADMIN: "admin",
+  REFERRAL: "referral",
+  BUDGET_REWARD_CLAIMABLE: "budget_reward_claimable",
+  BUDGET_REWARD_CLAIMED: "budget_reward_claimed",
+  CHANNEL_TITLE_CHANGED: "channel_title_changed",
+  CHANNEL_SUBSCRIBER_DROP: "channel_subscriber_drop",
+  CHANNEL_ADMIN_LOST: "channel_admin_lost",
+  CHANNEL_ARCHIVED_BLOCKED: "channel_archived_blocked"
+});
+
 function generateNotifId() {
   return `ntf_${crypto.randomBytes(6).toString("hex")}`;
 }
@@ -138,7 +151,7 @@ async function insertNotificationRecord({
   return id;
 }
 
-export async function sendSystemNotification(userId, title, message, type = "info") {
+export async function sendSystemNotification(userId, title, message, type = NOTIFICATION_TYPES.INFO) {
   if (!userId) return;
   try {
     const targetStr = String(userId).trim();
@@ -168,14 +181,19 @@ export async function notifyBudgetRewardClaimable(advertiserId, details = {}) {
     const pctFormatted = formatPct(details.rewardPercentage ?? 0);
     const rewardFormatted = formatUsd(details.rewardAmountUsd ?? details.amountUsd ?? 0);
 
-    const title = "مكافأة استهلاك الميزانية جاهزة للمطالبة!";
+    const title = "مكافأة استهلاك الميزانية جاهزة للمطالبة";
     const message =
       `تم استهلاك ميزانية حملتك "${campaignTitle}" ($${budgetFormatted}) في TG Ads بالكامل.\n` +
       `• نسبة المكافأة: ${pctFormatted}%\n` +
       `• قيمة المكافأة المتاحة: $${rewardFormatted}\n` +
-      `يمكنك الآن التوجه إلى المحفظة والضغط على "إضافة المكافأة إلى الرصيد" لإضافتها إلى رصيدك الإعلاني.`;
+      `يمكنك التوجه إلى المحفظة والضغط على "إضافة المكافأة إلى الرصيد" لإضافتها إلى رصيدك الإعلاني.`;
 
-    await sendSystemNotification(advertiserId, title, message, "budget_reward_claimable");
+    await sendSystemNotification(
+      advertiserId,
+      title,
+      message,
+      NOTIFICATION_TYPES.BUDGET_REWARD_CLAIMABLE
+    );
   } catch (err) {
     console.error("[TG Ads notifyBudgetRewardClaimable Error]:", err?.message || err);
   }
@@ -191,14 +209,150 @@ export async function notifyBudgetRewardClaimed(advertiserId, details = {}) {
     const rewardFormatted = formatUsd(details.rewardAmountUsd ?? details.amountUsd ?? 0);
     const balanceFormatted = formatUsd(details.newBalanceUsd ?? details.balanceUsd ?? 0);
 
-    const title = "تمت إضافة مكافأة الميزانية إلى رصيدك!";
+    const title = "تمت إضافة مكافأة الميزانية إلى الرصيد";
     const message =
-      `تم صرف مكافأة استهلاك الميزانية (${pctFormatted}%) للحملة "${campaignTitle}" في TG Ads بقيمة $${rewardFormatted} وإضافتها إلى رصيدك الإعلاني بنجاح.\n` +
+      `تم صرف مكافأة استهلاك الميزانية (${pctFormatted}%) للحملة "${campaignTitle}" في TG Ads بقيمة $${rewardFormatted} وإضافتها إلى رصيدك الإعلاني.\n` +
       `• رصيدك الإعلاني الحالي: $${balanceFormatted}`;
 
-    await sendSystemNotification(advertiserId, title, message, "budget_reward_claimed");
+    await sendSystemNotification(
+      advertiserId,
+      title,
+      message,
+      NOTIFICATION_TYPES.BUDGET_REWARD_CLAIMED
+    );
   } catch (err) {
     console.error("[TG Ads notifyBudgetRewardClaimed Error]:", err?.message || err);
+  }
+}
+
+export async function notifyChannelTitleChanged(ownerId, details = {}) {
+  if (!ownerId) return;
+  try {
+    const oldTitle = String(details.oldTitle || details.previousTitle || "القناة").trim();
+    const newTitle = String(details.newTitle || details.title || oldTitle).trim();
+    const username = String(details.username || "").replace(/^@/, "").trim();
+    const handleText = username ? ` (@${username})` : "";
+
+    const title = "تحديث اسم القناة في TG Ads";
+    const message =
+      `تم رصد تغيير اسم قناتك${handleText} خلال المزامنة الدورية.\n` +
+      `• الاسم السابق: ${oldTitle}\n` +
+      `• الاسم الجديد: ${newTitle}`;
+
+    await sendSystemNotification(
+      ownerId,
+      title,
+      message,
+      NOTIFICATION_TYPES.CHANNEL_TITLE_CHANGED
+    );
+
+    if (details.notifyAdmin !== false) {
+      await notifyAdmins(
+        "تغيير اسم قناة مسجلة في TG Ads",
+        `القناة${handleText} غيّرت اسمها من "${oldTitle}" إلى "${newTitle}" (المالك: ${ownerId}).`
+      );
+    }
+  } catch (err) {
+    console.error("[TG Ads notifyChannelTitleChanged Error]:", err?.message || err);
+  }
+}
+
+export async function notifyChannelSubscriberDrop(ownerId, details = {}) {
+  if (!ownerId) return;
+  try {
+    const channelTitle = String(details.title || details.channelTitle || "القناة").trim();
+    const username = String(details.username || "").replace(/^@/, "").trim();
+    const handleText = username ? ` (@${username})` : "";
+    const previousSubscribers = Number(details.previousSubscribers ?? 0);
+    const currentSubscribers = Number(details.currentSubscribers ?? 0);
+    const delta = Number(details.delta ?? currentSubscribers - previousSubscribers);
+
+    const title = "تنبيه هبوط حاد في مشتركين القناة";
+    const message =
+      `رصدت TG Ads هبوطاً ملحوظاً في عدد مشتركين القناة "${channelTitle}"${handleText}.\n` +
+      `• العدد السابق: ${previousSubscribers}\n` +
+      `• العدد الحالي: ${currentSubscribers}\n` +
+      `• التغير: ${delta}`;
+
+    await sendSystemNotification(
+      ownerId,
+      title,
+      message,
+      NOTIFICATION_TYPES.CHANNEL_SUBSCRIBER_DROP
+    );
+
+    if (details.notifyAdmin !== false) {
+      await notifyAdmins(
+        "هبوط حاد في مشتركين قناة في TG Ads",
+        `القناة "${channelTitle}"${handleText} انخفض عدد مشتركيها من ${previousSubscribers} إلى ${currentSubscribers} (${delta}).`
+      );
+    }
+  } catch (err) {
+    console.error("[TG Ads notifyChannelSubscriberDrop Error]:", err?.message || err);
+  }
+}
+
+export async function notifyChannelAdminAccessLost(ownerId, details = {}) {
+  if (!ownerId) return;
+  try {
+    const channelTitle = String(details.title || details.channelTitle || "القناة").trim();
+    const username = String(details.username || "").replace(/^@/, "").trim();
+    const handleText = username ? ` (@${username})` : "";
+    const pausedCampaigns = Number(details.pausedCampaigns ?? 0);
+
+    const title = "فقدان صلاحية الأدمن في TG Ads";
+    const message =
+      `فقد البوت صلاحية الإشراف أو النشر في القناة "${channelTitle}"${handleText}.\n` +
+      `• تم إيقاف استقبال الحملات مؤقتاً على هذه القناة لحماية المعلنين.\n` +
+      (pausedCampaigns > 0
+        ? `• الحملات النشطة الموقوفة مؤقتاً: ${pausedCampaigns}\n`
+        : "") +
+      `أعد منح صلاحيات الأدمن للبوت لاستئناف التشغيل.`;
+
+    await sendSystemNotification(
+      ownerId,
+      title,
+      message,
+      NOTIFICATION_TYPES.CHANNEL_ADMIN_LOST
+    );
+
+    if (details.notifyAdmin !== false) {
+      await notifyAdmins(
+        "فقدان صلاحية الأدمن في قناة TG Ads",
+        `فقد البوت صلاحية الأدمن في القناة "${channelTitle}"${handleText} (المالك: ${ownerId}).`
+      );
+    }
+  } catch (err) {
+    console.error("[TG Ads notifyChannelAdminAccessLost Error]:", err?.message || err);
+  }
+}
+
+export async function notifyChannelArchiveBlocked(ownerId, details = {}) {
+  if (!ownerId) return;
+  try {
+    const channelTitle = String(details.title || details.channelTitle || "القناة").trim();
+    const activeCampaignsCount = Number(details.activeCampaignsCount ?? 0);
+    const pendingEarningsCount = Number(details.pendingEarningsCount ?? 0);
+
+    const title = "تعذر أرشفة القناة لارتباطها بحملات أو أرباح";
+    const message =
+      `لا يمكن أرشفة القناة "${channelTitle}" في TG Ads حالياً.\n` +
+      (activeCampaignsCount > 0
+        ? `• الحملات النشطة أو المجدولة المرتبطة: ${activeCampaignsCount}\n`
+        : "") +
+      (pendingEarningsCount > 0
+        ? `• الأرباح المعلّقة قيد التسوية: ${pendingEarningsCount}\n`
+        : "") +
+      `أكمل أو أوقف الحملات المرتبطة أولاً ثم أعد المحاولة.`;
+
+    await sendSystemNotification(
+      ownerId,
+      title,
+      message,
+      NOTIFICATION_TYPES.CHANNEL_ARCHIVED_BLOCKED
+    );
+  } catch (err) {
+    console.error("[TG Ads notifyChannelArchiveBlocked Error]:", err?.message || err);
   }
 }
 
@@ -209,7 +363,7 @@ export async function notifyAdmins(title, message) {
       targetTelegramId: "ADMIN",
       title,
       message,
-      type: "admin"
+      type: NOTIFICATION_TYPES.ADMIN
     });
 
     const adminList =
