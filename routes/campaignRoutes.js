@@ -1,3 +1,4 @@
+// routes/campaignRoutes.js
 import express from "express";
 import {
   TRANSACTION_TYPES,
@@ -47,6 +48,18 @@ const POST_LOGS_PER_CAMPAIGN_LIMIT = 50;
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
+function createHttpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function shouldRunExplicitSync(req) {
+  if (!isForceSyncRequested(req)) return false;
+  const rawSync = String(req?.query?.sync ?? "").trim().toLowerCase();
+  return rawSync === "1" || rawSync === "true" || rawSync === "yes";
+}
+
 async function insertTransactionInClient(txRec, nowIso, client) {
   await query(
     `INSERT INTO ${Tables.TRANSACTIONS} (
@@ -77,26 +90,28 @@ async function insertTransactionInClient(txRec, nowIso, client) {
   );
 }
 
+// رفع وسائط الحملات الإعلانية في TG Ads
 router.post(
   "/media/upload",
   telegramAuthMiddleware,
   uploadMiddleware,
   asyncHandler(async (req, res) => {
     if (!req.file) {
-      return res.status(400).json({ error: "لم يتم اختيار ملف صورة أو فيديو" });
+      return res.status(400).json({ error: "لم يتم اختيار ملف صورة أو فيديو", platform: "TG Ads" });
     }
     if (!BOT_TOKEN) {
-      return res.status(503).json({ error: "BOT_TOKEN غير مضبوط على الخادم" });
+      return res.status(503).json({ error: "BOT_TOKEN غير مضبوط على الخادم", platform: "TG Ads" });
     }
     if (!MEDIA_STORAGE_CHAT_ID) {
       return res.status(503).json({
-        error: "لم يتم ضبط دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID)"
+        error: "لم يتم ضبط دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID)",
+        platform: "TG Ads"
       });
     }
 
     const mediaKind = detectMediaKind(req.file.mimetype, req.file.originalname);
     if (!mediaKind) {
-      return res.status(400).json({ error: "يُسمح فقط برفع الصور أو مقاطع الفيديو" });
+      return res.status(400).json({ error: "يُسمح فقط برفع الصور أو مقاطع الفيديو", platform: "TG Ads" });
     }
     const isVideo = mediaKind === "video";
 
@@ -108,18 +123,20 @@ router.post(
     const uploaded = await saveBufferToStorage(req.file.buffer, fileName, req.file.mimetype);
 
     return res.json({
+      platform: "TG Ads",
       mediaUrl: uploaded.mediaUrl,
       mediaType: isVideo ? "video" : "photo"
     });
   })
 );
 
+// جلب مكافآت الميزانية للمعلن (اعتماداً على البيانات المخزنة مسبقاً)
 router.get(
   "/campaigns/budget-rewards",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    if (isForceSyncRequested(req)) {
-      await triggerPassiveMonitoringIfDue({ force: true });
+    if (shouldRunExplicitSync(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true, includeChannelPermissions: false });
     }
 
     const requestedStatus = String(req.query?.status || "")
@@ -129,7 +146,8 @@ router.get(
 
     if (requestedStatus && requestedStatus !== "all" && !validStatuses.has(requestedStatus)) {
       return res.status(400).json({
-        error: "حالة المكافأة غير صالحة؛ القيم المسموحة هي: pending أو claimable أو claimed"
+        error: "حالة المكافأة غير صالحة؛ القيم المسموحة هي: pending أو claimable أو claimed",
+        platform: "TG Ads"
       });
     }
 
@@ -141,6 +159,7 @@ router.get(
 
     return res.json({
       success: true,
+      platform: "TG Ads",
       advertiserId: data.advertiserId,
       filterStatus: requestedStatus || "all",
       summary: data.summary,
@@ -156,26 +175,26 @@ router.get(
   asyncHandler(async (req, res) => {
     const campaignId = (req.params.id || "").toString().trim();
     if (!campaignId) {
-      return res.status(400).json({ error: "معرف الحملة مطلوب" });
+      return res.status(400).json({ error: "معرف الحملة مطلوب", platform: "TG Ads" });
     }
 
-    if (isForceSyncRequested(req)) {
-      await triggerPassiveMonitoringIfDue({ force: true });
+    if (shouldRunExplicitSync(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true, includeChannelPermissions: false });
     }
 
     const campRes = await query(
-      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+      `SELECT id, advertiser_id FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
       [campaignId]
     );
     if (campRes.rows.length === 0) {
-      return res.status(404).json({ error: "الحملة غير موجودة" });
+      return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
     const campaignData = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(campaignData.advertiserId || "").trim();
 
     if (!req.isAdmin && ownerId !== req.uid) {
-      return res.status(403).json({ error: "غير مصرح لك بالاطلاع على مكافأة هذه الحملة" });
+      return res.status(403).json({ error: "غير مصرح لك بالاطلاع على مكافأة هذه الحملة", platform: "TG Ads" });
     }
 
     const targetOwnerId = ownerId || req.uid;
@@ -188,6 +207,7 @@ router.get(
 
     return res.json({
       success: true,
+      platform: "TG Ads",
       campaignId,
       reward: rewardItem,
       claimsHistory: campaignClaims
@@ -195,12 +215,13 @@ router.get(
   })
 );
 
+// قائمة الحملات السريعة (بدون تشغيل مزامنة ثقيلة عند فتح الواجهة)
 router.get(
   "/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    if (isForceSyncRequested(req)) {
-      await triggerPassiveMonitoringIfDue({ force: true });
+    if (shouldRunExplicitSync(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true, includeChannelPermissions: false });
     }
 
     const includeLogs =
@@ -212,12 +233,12 @@ router.get(
         .toLowerCase() === "true";
 
     const campRes = await query(
-      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE advertiser_id = $1 LIMIT $2`,
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE advertiser_id = $1 ORDER BY created_at DESC LIMIT $2`,
       [req.uid, CAMPAIGNS_LIST_LIMIT]
     );
 
     if (campRes.rows.length === 0) {
-      return res.json({ campaigns: [] });
+      return res.json({ campaigns: [], platform: "TG Ads" });
     }
 
     const campaigns = await Promise.all(
@@ -236,7 +257,10 @@ router.get(
         }
 
         const logsRes = await query(
-          `SELECT * FROM ${Tables.POST_LOGS} WHERE campaign_id = $1 LIMIT $2`,
+          `SELECT id, campaign_id, channel_id, counted_views, tracked_views, settled_amount, status, published_at
+           FROM ${Tables.POST_LOGS}
+           WHERE campaign_id = $1
+           LIMIT $2`,
           [docData.id, POST_LOGS_PER_CAMPAIGN_LIMIT]
         );
 
@@ -268,10 +292,11 @@ router.get(
       })
     );
 
-    res.json({ campaigns: sortByCreatedAtDesc(campaigns) });
+    res.json({ campaigns: sortByCreatedAtDesc(campaigns), platform: "TG Ads" });
   })
 );
 
+// إنشاء حملة إعلانية جديدة في TG Ads
 router.post(
   "/campaigns",
   telegramAuthMiddleware,
@@ -285,7 +310,7 @@ router.post(
     const budgetUsd = roundMoney(payload.budgetUsd ?? payload.budget ?? 0);
 
     if (!isDraft && (!title || !adText || !Number.isFinite(budgetUsd) || budgetUsd <= 0)) {
-      return res.status(400).json({ error: "يرجى استكمال بيانات الحملة والميزانية" });
+      return res.status(400).json({ error: "يرجى استكمال بيانات الحملة والميزانية", platform: "TG Ads" });
     }
 
     await ensureUserDoc(req.uid);
@@ -294,11 +319,12 @@ router.post(
     let uploadedMediaType = "";
     if (payload.mediaBase64) {
       if (!BOT_TOKEN) {
-        return res.status(503).json({ error: "BOT_TOKEN غير مضبوط على الخادم" });
+        return res.status(503).json({ error: "BOT_TOKEN غير مضبوط على الخادم", platform: "TG Ads" });
       }
       if (!MEDIA_STORAGE_CHAT_ID) {
         return res.status(503).json({
-          error: "لم يتم ضبط دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID)"
+          error: "لم يتم ضبط دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID)",
+          platform: "TG Ads"
         });
       }
       const rawMime = String(payload.mediaMimeType || "").trim();
@@ -389,18 +415,18 @@ router.post(
 
         if (!isDraft && budgetUsd > 0) {
           const uRes = await query(
-            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [req.uid],
             client
           );
           if (uRes.rows.length === 0) {
-            throw new Error("حساب المعلن غير موجود");
+            throw createHttpError(400, "حساب المعلن غير موجود");
           }
           const userData = mapUserRow(uRes.rows[0]);
           const currentBalance = roundMoney(userData.balanceUsd ?? 0);
 
           if (currentBalance < budgetUsd) {
-            throw new Error("رصيد المحفظة غير كافٍ لتغطية ميزانية الحملة");
+            throw createHttpError(400, "رصيد المحفظة غير كافٍ لتغطية ميزانية الحملة");
           }
 
           const nextBalance = roundMoney(currentBalance - budgetUsd);
@@ -415,7 +441,7 @@ router.post(
             feeUsd: 0,
             netAmountUsd: budgetUsd,
             campaignId,
-            notes: `حجز ميزانية الحملة الإعلانية: ${campaignRecord.title}`,
+            notes: `حجز ميزانية الحملة الإعلانية في TG Ads: ${campaignRecord.title}`,
             createdAt: nowIso,
             updatedAt: nowIso
           });
@@ -492,7 +518,7 @@ router.post(
       if (budgetUsd > 0) {
         await initializeCampaignBudgetReward(campaignId, budgetUsd).catch((err) => {
           console.error(
-            `[POST /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
+            `[TG Ads POST /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
             err?.message || err
           );
         });
@@ -519,6 +545,7 @@ router.post(
 
       return res.status(201).json({
         success: true,
+        platform: "TG Ads",
         id: created.id,
         campaign: latestCampaign,
         transaction: created.transaction,
@@ -527,7 +554,10 @@ router.post(
         dispatchSummary
       });
     } catch (err) {
-      return res.status(400).json({ error: err.message || "تعذر إنشاء الحملة" });
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message, platform: "TG Ads" });
+      }
+      return res.status(400).json({ error: err.message || "تعذر إنشاء الحملة", platform: "TG Ads" });
     }
   })
 );
@@ -544,16 +574,16 @@ router.patch(
       [campaignId]
     );
     if (campRes.rows.length === 0) {
-      return res.status(404).json({ error: "الحملة غير موجودة" });
+      return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
     const existingCampaign = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(existingCampaign.advertiserId || "");
     if (!req.isAdmin && ownerId !== req.uid) {
-      return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة" });
+      return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة", platform: "TG Ads" });
     }
     if (existingCampaign.settled) {
-      return res.status(400).json({ error: "لا يمكن تعديل حملة تمت تسويتها وإنهاؤها" });
+      return res.status(400).json({ error: "لا يمكن تعديل حملة تمت تسويتها وإنهاؤها", platform: "TG Ads" });
     }
 
     const allowedStatuses = new Set(["active", "paused", "draft"]);
@@ -561,13 +591,12 @@ router.patch(
     if (body.status !== undefined) {
       const candidateStatus = String(body.status || "").trim();
       if (!allowedStatuses.has(candidateStatus)) {
-        return res.status(400).json({ error: "حالة الحملة غير صالحة" });
+        return res.status(400).json({ error: "حالة الحملة غير صالحة", platform: "TG Ads" });
       }
       nextStatus = candidateStatus;
     }
 
     if (String(nextStatus).toLowerCase() === "paused") {
-      await syncViewsAndSettle();
       await removeCampaignPostsFromChannels(campaignId, "paused");
     }
 
@@ -578,7 +607,7 @@ router.patch(
       : null;
 
     if (hasBudgetUpdate && (!Number.isFinite(requestedBudget) || requestedBudget < 0)) {
-      return res.status(400).json({ error: "قيمة الميزانية غير صالحة" });
+      return res.status(400).json({ error: "قيمة الميزانية غير صالحة", platform: "TG Ads" });
     }
 
     const budgetTxId = generateId("tx");
@@ -591,11 +620,11 @@ router.patch(
           client
         );
         if (freshRes.rows.length === 0) {
-          throw new Error("الحملة غير موجودة");
+          throw createHttpError(404, "الحملة غير موجودة");
         }
         const curr = mapCampaignRow(freshRes.rows[0]);
         if (curr.settled) {
-          throw new Error("لا يمكن تعديل حملة تمت تسويتها وإنهاؤها");
+          throw createHttpError(400, "لا يمكن تعديل حملة تمت تسويتها وإنهاؤها");
         }
         const currStatusLower = String(curr.status || "").toLowerCase();
         const nextStatusLower = String(nextStatus).toLowerCase();
@@ -611,7 +640,7 @@ router.patch(
 
         const targetOwnerId = String(curr.advertiserId || req.uid);
         const uRes = await query(
-          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
           [targetOwnerId],
           client
         );
@@ -623,11 +652,11 @@ router.patch(
           if (diff > 0) {
             if (nextStatusLower !== "draft") {
               if (!userData) {
-                throw new Error("حساب المعلن غير موجود");
+                throw createHttpError(400, "حساب المعلن غير موجود");
               }
               const currentBalance = roundMoney(userData.balanceUsd ?? 0);
               if (currentBalance < diff) {
-                throw new Error("رصيد المحفظة غير كافٍ لتغطية الزيادة في ميزانية الحملة");
+                throw createHttpError(400, "رصيد المحفظة غير كافٍ لتغطية الزيادة في ميزانية الحملة");
               }
               const nextBalance = roundMoney(currentBalance - diff);
               await query(
@@ -656,7 +685,7 @@ router.patch(
                   feeUsd: 0,
                   netAmountUsd: diff,
                   campaignId,
-                  notes: `زيادة ميزانية الحملة الإعلانية: ${curr.title || campaignId}`,
+                  notes: `زيادة ميزانية الحملة الإعلانية في TG Ads: ${curr.title || campaignId}`,
                   createdAt: nowIso,
                   updatedAt: nowIso
                 }),
@@ -705,7 +734,7 @@ router.patch(
                   feeUsd: 0,
                   netAmountUsd: maxReducible,
                   campaignId,
-                  notes: `استرداد فرق تقليل ميزانية الحملة: ${curr.title || campaignId}`,
+                  notes: `استرداد فرق تقليل ميزانية الحملة في TG Ads: ${curr.title || campaignId}`,
                   createdAt: nowIso,
                   updatedAt: nowIso
                 }),
@@ -811,7 +840,7 @@ router.patch(
       if (hasBudgetUpdate) {
         await initializeCampaignBudgetReward(campaignId, requestedBudget).catch((err) => {
           console.error(
-            `[PATCH /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
+            `[TG Ads PATCH /campaigns initializeCampaignBudgetReward Error] (${campaignId}):`,
             err?.message || err
           );
         });
@@ -837,6 +866,7 @@ router.patch(
 
       return res.json({
         success: true,
+        platform: "TG Ads",
         id: campaignId,
         campaign: {
           ...finalData,
@@ -850,7 +880,10 @@ router.patch(
         dispatchSummary
       });
     } catch (err) {
-      return res.status(400).json({ error: err.message || "تعذر تعديل الحملة" });
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message, platform: "TG Ads" });
+      }
+      return res.status(400).json({ error: err.message || "تعذر تعديل الحملة", platform: "TG Ads" });
     }
   })
 );
@@ -863,7 +896,7 @@ router.post(
     const addBudget = roundMoney(req.body?.addBudget || 0);
 
     if (!Number.isFinite(addBudget) || addBudget < 0) {
-      return res.status(400).json({ error: "قيمة الميزانية المضافة غير صالحة" });
+      return res.status(400).json({ error: "قيمة الميزانية المضافة غير صالحة", platform: "TG Ads" });
     }
 
     const campRes = await query(
@@ -871,13 +904,13 @@ router.post(
       [campaignId]
     );
     if (campRes.rows.length === 0) {
-      return res.status(404).json({ error: "الحملة غير موجودة" });
+      return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
     const initialCampaign = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(initialCampaign.advertiserId || "");
     if (ownerId !== req.uid && !req.isAdmin) {
-      return res.status(403).json({ error: "غير مصرح لك باستئناف هذه الحملة" });
+      return res.status(403).json({ error: "غير مصرح لك باستئناف هذه الحملة", platform: "TG Ads" });
     }
 
     const nowIso = new Date().toISOString();
@@ -891,11 +924,11 @@ router.post(
           client
         );
         if (freshRes.rows.length === 0) {
-          throw new Error("الحملة غير موجودة");
+          throw createHttpError(404, "الحملة غير موجودة");
         }
         const camp = mapCampaignRow(freshRes.rows[0]);
         if (camp.settled) {
-          throw new Error("لا يمكن استئناف حملة تمت تسويتها وإنهاؤها");
+          throw createHttpError(400, "لا يمكن استئناف حملة تمت تسويتها وإنهاؤها");
         }
 
         const targetOwnerId = String(camp.advertiserId || req.uid);
@@ -904,17 +937,17 @@ router.post(
 
         if (addBudget > 0) {
           const uRes = await query(
-            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [targetOwnerId],
             client
           );
           if (uRes.rows.length === 0) {
-            throw new Error("حساب المعلن غير موجود");
+            throw createHttpError(400, "حساب المعلن غير موجود");
           }
           const userData = mapUserRow(uRes.rows[0]);
           const currentBal = roundMoney(userData.balanceUsd ?? 0);
           if (currentBal < addBudget) {
-            throw new Error("رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
+            throw createHttpError(400, "رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
           }
           const nextBal = roundMoney(currentBal - addBudget);
           const nextBudget = roundMoney(currBudget + addBudget);
@@ -932,7 +965,7 @@ router.post(
             feeUsd: 0,
             netAmountUsd: addBudget,
             campaignId,
-            notes: `إضافة ميزانية للحملة الإعلانية عند الاستئناف: ${campaignTitle}`,
+            notes: `إضافة ميزانية للحملة الإعلانية في TG Ads عند الاستئناف: ${campaignTitle}`,
             createdAt: nowIso,
             updatedAt: nowIso
           });
@@ -967,7 +1000,7 @@ router.post(
         }
 
         if (currRemaining <= 0) {
-          throw new Error("ميزانية الحملة مستهلكة بالكامل؛ يرجى إضافة ميزانية للاستئناف");
+          throw createHttpError(400, "ميزانية الحملة مستهلكة بالكامل؛ يرجى إضافة ميزانية للاستئناف");
         }
 
         await query(
@@ -984,7 +1017,7 @@ router.post(
           resumeResult.nextTotalBudget
         ).catch((err) => {
           console.error(
-            `[POST /campaigns/:id/resume initializeCampaignBudgetReward Error] (${campaignId}):`,
+            `[TG Ads POST /campaigns/:id/resume initializeCampaignBudgetReward Error] (${campaignId}):`,
             err?.message || err
           );
         });
@@ -1005,6 +1038,7 @@ router.post(
 
       res.json({
         success: true,
+        platform: "TG Ads",
         id: campaignId,
         campaign: {
           ...updatedData,
@@ -1018,7 +1052,10 @@ router.post(
         dispatchSummary
       });
     } catch (err) {
-      res.status(400).json({ error: err.message || "تعذر استئناف الحملة" });
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message, platform: "TG Ads" });
+      }
+      res.status(400).json({ error: err.message || "تعذر استئناف الحملة", platform: "TG Ads" });
     }
   })
 );
@@ -1032,7 +1069,7 @@ router.post(
       req.body?.spentUsd !== undefined ? roundMoney(req.body.spentUsd) : null;
 
     if (!campaignId) {
-      return res.status(400).json({ error: "معرف الحملة مطلوب" });
+      return res.status(400).json({ error: "معرف الحملة مطلوب", platform: "TG Ads" });
     }
 
     const preRes = await query(
@@ -1040,17 +1077,19 @@ router.post(
       [campaignId]
     );
     if (preRes.rows.length === 0) {
-      return res.status(404).json({ error: "الحملة غير موجودة" });
+      return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
     const preCheckData = mapCampaignRow(preRes.rows[0]);
     if (!req.isAdmin && preCheckData.advertiserId !== req.uid) {
-      return res.status(403).json({ error: "غير مصرح لك بتسوية هذه الحملة" });
+      return res.status(403).json({ error: "غير مصرح لك بتسوية هذه الحملة", platform: "TG Ads" });
     }
     if (preCheckData.settled) {
-      return res.status(400).json({ error: "تمت تسوية هذه الحملة مسبقاً" });
+      return res.status(400).json({ error: "تمت تسوية هذه الحملة مسبقاً", platform: "TG Ads" });
     }
 
-    await syncViewsAndSettle();
+    if (shouldRunExplicitSync(req)) {
+      await syncViewsAndSettle().catch(() => {});
+    }
     await removeCampaignPostsFromChannels(campaignId, "ended");
 
     const nowIso = new Date().toISOString();
@@ -1064,15 +1103,15 @@ router.post(
           client
         );
         if (cRes.rows.length === 0) {
-          throw new Error("الحملة غير موجودة");
+          throw createHttpError(404, "الحملة غير موجودة");
         }
 
         const campaignData = mapCampaignRow(cRes.rows[0]);
         if (!req.isAdmin && campaignData.advertiserId !== req.uid) {
-          throw new Error("غير مصرح لك بتسوية هذه الحملة");
+          throw createHttpError(403, "غير مصرح لك بتسوية هذه الحملة");
         }
         if (campaignData.settled) {
-          throw new Error("تمت تسوية هذه الحملة مسبقاً");
+          throw createHttpError(400, "تمت تسوية هذه الحملة مسبقاً");
         }
 
         const budgetUsd = roundMoney(campaignData.budgetUsd ?? 0);
@@ -1083,13 +1122,13 @@ router.post(
 
         const refundAmount = roundMoney(Math.max(0, budgetUsd - spentUsd));
         const uRes = await query(
-          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
           [campaignData.advertiserId],
           client
         );
 
         if (uRes.rows.length === 0) {
-          throw new Error("حساب المعلن غير موجود");
+          throw createHttpError(400, "حساب المعلن غير موجود");
         }
 
         const advertiserData = mapUserRow(uRes.rows[0]);
@@ -1136,7 +1175,7 @@ router.post(
             feeUsd: 0,
             netAmountUsd: refundAmount,
             campaignId,
-            notes: `إعادة الميزانية المتبقية تلقائياً بعد انتهاء الحملة: ${campaignData.title || campaignId}`,
+            notes: `إعادة الميزانية المتبقية تلقائياً في TG Ads بعد انتهاء الحملة: ${campaignData.title || campaignId}`,
             createdAt: nowIso,
             updatedAt: nowIso
           });
@@ -1163,10 +1202,14 @@ router.post(
 
       return res.json({
         success: true,
+        platform: "TG Ads",
         ...settlementResult
       });
     } catch (err) {
-      return res.status(400).json({ error: err.message || "تعذر تسوية ميزانية الحملة" });
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message, platform: "TG Ads" });
+      }
+      return res.status(400).json({ error: err.message || "تعذر تسوية ميزانية الحملة", platform: "TG Ads" });
     }
   })
 );
@@ -1177,7 +1220,7 @@ router.delete(
   asyncHandler(async (req, res) => {
     const campaignId = (req.params.id || "").toString().trim();
     if (!campaignId) {
-      return res.status(400).json({ error: "معرف الحملة مطلوب" });
+      return res.status(400).json({ error: "معرف الحملة مطلوب", platform: "TG Ads" });
     }
 
     const campRes = await query(
@@ -1185,26 +1228,15 @@ router.delete(
       [campaignId]
     );
     if (campRes.rows.length === 0) {
-      return res.status(404).json({ error: "الحملة غير موجودة" });
+      return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
     const campaign = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(campaign.advertiserId || "");
     if (!req.isAdmin && ownerId !== req.uid) {
-      return res.status(403).json({ error: "غير مصرح لك بحذف هذه الحملة" });
+      return res.status(403).json({ error: "غير مصرح لك بحذف هذه الحملة", platform: "TG Ads" });
     }
 
-    const statusLower = String(campaign.status || "").toLowerCase();
-    const isPublishedOrPaused = [
-      "active",
-      "published",
-      "paused",
-      "scheduled"
-    ].includes(statusLower);
-
-    if (isPublishedOrPaused) {
-      await syncViewsAndSettle().catch(() => {});
-    }
     await removeCampaignPostsFromChannels(campaignId, "deleted", true);
 
     const nowIso = new Date().toISOString();
@@ -1218,7 +1250,7 @@ router.delete(
           client
         );
         if (freshRes.rows.length === 0) {
-          throw new Error("الحملة غير موجودة");
+          throw createHttpError(404, "الحملة غير موجودة");
         }
         const freshCampaign = mapCampaignRow(freshRes.rows[0]);
         const freshStatusLower = String(freshCampaign.status || "").toLowerCase();
@@ -1232,7 +1264,7 @@ router.delete(
         if (!freshIsDraft && notSettled && remainingBudgetUsd > 0) {
           const targetOwnerId = String(freshCampaign.advertiserId || req.uid);
           const uRes = await query(
-            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [targetOwnerId],
             client
           );
@@ -1267,7 +1299,7 @@ router.delete(
               feeUsd: 0,
               netAmountUsd: refundedAmountUsd,
               campaignId,
-              notes: `إعادة الميزانية المتبقية عند حذف الحملة: ${freshCampaign.title || campaignId}`,
+              notes: `إعادة الميزانية المتبقية في TG Ads عند حذف الحملة: ${freshCampaign.title || campaignId}`,
               createdAt: nowIso,
               updatedAt: nowIso
             });
@@ -1282,12 +1314,16 @@ router.delete(
 
       return res.json({
         success: true,
+        platform: "TG Ads",
         id: campaignId,
         deleted: true,
         ...deleteResult
       });
     } catch (err) {
-      return res.status(400).json({ error: err.message || "تعذر حذف الحملة" });
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message, platform: "TG Ads" });
+      }
+      return res.status(400).json({ error: err.message || "تعذر حذف الحملة", platform: "TG Ads" });
     }
   })
 );
