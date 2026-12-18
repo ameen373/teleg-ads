@@ -1,21 +1,103 @@
+// services/userStoreService.js
 import { query, withTransaction, Tables, sanitizeDbError } from "../config/neonConfig.js";
+import { TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
 import { createUserRecord, mapUserRow, USER_ROLES } from "../models.js";
 
-// جلب سجل المستخدم بواسطة telegram_user_id بشكل آمن من Neon PostgreSQL
-export async function getUserByTelegramId(telegramUserId) {
+const USER_CACHE_TTL_MS = Math.max(
+  5000,
+  Math.min(15000, Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 10000))
+);
+const USER_CACHE_MAX_ENTRIES = Math.min(
+  2000,
+  Number(TG_RATE_LIMIT_CONFIG.cacheMaxEntries || 2000)
+);
+
+const USER_SELECT_COLUMNS = `
+  telegram_user_id, username, first_name, last_name, name, language_code, email,
+  role, is_admin, balance_usd, available_earnings_usd, pending_earnings_usd,
+  referral_earnings_usd, claimable_budget_rewards_usd, claimed_budget_rewards_usd,
+  total_spent_usd, total_earned_usd, referred_by_publisher_id, trc20_wallet_address,
+  referral_code, favorite_channels, created_at, updated_at
+`;
+
+const userCache = new Map();
+const inFlightUserLookups = new Map();
+
+function pruneUserCache(now = Date.now()) {
+  for (const [key, entry] of userCache.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      userCache.delete(key);
+    }
+  }
+  while (userCache.size > USER_CACHE_MAX_ENTRIES) {
+    const oldestKey = userCache.keys().next().value;
+    if (!oldestKey) break;
+    userCache.delete(oldestKey);
+  }
+}
+
+function getCachedUser(uid) {
+  const now = Date.now();
+  pruneUserCache(now);
+  const entry = userCache.get(uid);
+  if (!entry || entry.expiresAt <= now) return null;
+  return entry.value;
+}
+
+function setCachedUser(uid, userRecord) {
+  if (!uid || !userRecord) return;
+  userCache.set(uid, {
+    value: userRecord,
+    expiresAt: Date.now() + USER_CACHE_TTL_MS
+  });
+  pruneUserCache();
+}
+
+function invalidateCachedUser(uid) {
+  if (uid) {
+    userCache.delete(String(uid));
+  }
+}
+
+// جلب سجل المستخدم بواسطة telegram_user_id بشكل آمن من Neon PostgreSQL مع كاش قصير العمر ومنع تكرار متزامن
+export async function getUserByTelegramId(telegramUserId, options = {}) {
   try {
     const uid = String(telegramUserId ?? "").trim();
     if (!uid) return null;
 
-    const res = await query(
-      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
-      [uid]
-    );
-    if (!res.rows || res.rows.length === 0) return null;
-    return mapUserRow(res.rows[0]);
+    const bypassCache = Boolean(options?.bypassCache);
+    if (!bypassCache) {
+      const cached = getCachedUser(uid);
+      if (cached) return cached;
+
+      const existingFlight = inFlightUserLookups.get(uid);
+      if (existingFlight) return existingFlight;
+    }
+
+    const lookupPromise = (async () => {
+      const res = await query(
+        `SELECT ${USER_SELECT_COLUMNS} FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+        [uid]
+      );
+      if (!res.rows || res.rows.length === 0) return null;
+      const mapped = mapUserRow(res.rows[0]);
+      setCachedUser(uid, mapped);
+      return mapped;
+    })();
+
+    if (!bypassCache) {
+      inFlightUserLookups.set(uid, lookupPromise);
+      lookupPromise.finally(() => {
+        if (inFlightUserLookups.get(uid) === lookupPromise) {
+          inFlightUserLookups.delete(uid);
+        }
+      });
+    }
+
+    return await lookupPromise;
   } catch (error) {
     const safeErr = sanitizeDbError(error);
-    console.error("[TG-Ads Neon getUserByTelegramId Error]:", safeErr.message);
+    console.error("[TG Ads Neon getUserByTelegramId Error]:", safeErr.message);
     return null;
   }
 }
@@ -35,9 +117,9 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
     const uid = String(tgUser.id).trim();
     const nowIso = new Date().toISOString();
 
-    return await withTransaction(async (client) => {
+    const result = await withTransaction(async (client) => {
       const existingRes = await query(
-        `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+        `SELECT ${USER_SELECT_COLUMNS} FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
         [uid],
         client
       );
@@ -69,7 +151,7 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
             $13, $14, $15,
             $16, $17, $18, $19,
             $20, $21::jsonb, $22::timestamptz, $23::timestamptz
-          ) RETURNING *`,
+          ) RETURNING ${USER_SELECT_COLUMNS}`,
           [
             baseRecord.telegram_user_id,
             baseRecord.username,
@@ -133,16 +215,20 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
              language_code = $6,
              updated_at = $7::timestamptz
          WHERE telegram_user_id = $1
-         RETURNING *`,
+         RETURNING ${USER_SELECT_COLUMNS}`,
         [uid, nextUsername, nextFirstName, nextLastName, nextName, nextLang, nowIso],
         client
       );
 
       return mapUserRow(updateRes.rows[0]);
     });
+
+    setCachedUser(uid, result);
+    return result;
   } catch (error) {
+    invalidateCachedUser(tgUser?.id);
     const safeErr = sanitizeDbError(error);
-    console.error("[TG-Ads Neon upsertTelegramUser Error]:", safeErr.message);
+    console.error("[TG Ads Neon upsertTelegramUser Error]:", safeErr.message);
     throw safeErr;
   }
 }
@@ -158,7 +244,7 @@ export async function logSecurityEvent(eventType, details = {}) {
       ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW())`,
       [
         id,
-        "TG-Ads",
+        "TG Ads",
         String(eventType || "UNKNOWN_EVENT"),
         actorId ? String(actorId).trim() : null,
         details?.ip ? String(details.ip) : null,
@@ -168,6 +254,6 @@ export async function logSecurityEvent(eventType, details = {}) {
     );
   } catch (error) {
     const safeErr = sanitizeDbError(error);
-    console.error("[TG-Ads Audit Log Error]:", safeErr.message);
+    console.error("[TG Ads Audit Log Error]:", safeErr.message);
   }
 }
