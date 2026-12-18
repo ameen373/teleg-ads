@@ -16,6 +16,8 @@ import {
   AUTO_SYNC_INTERVAL_MS,
   BOT_TOKEN,
   BOT_USERNAME,
+  CRON_SECRET,
+  TG_RATE_LIMIT_CONFIG,
   config
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
@@ -36,11 +38,27 @@ const PASSIVE_LOCK_STALE_MS = 90 * 1000;
 const CHANNELS_QUERY_LIMIT = 50;
 const SCHEDULED_CAMPAIGNS_QUERY_LIMIT = 25;
 const PENDING_REWARDS_QUERY_LIMIT = 25;
+const CHANNEL_BATCH_SIZE = 10;
+const CHANNEL_BATCH_DELAY_MS = Math.max(
+  100,
+  Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150)
+);
+const CHANNEL_RECHECK_MIN_INTERVAL_MS = 10 * 60 * 1000;
+const CYCLE_TIME_BUDGET_MS = Math.max(
+  10000,
+  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 25000)
+);
 
 let inMemoryLastSyncAt = 0;
 let inMemoryCycleStartedAt = 0;
 let activePassiveRunPromise = null;
+let activeFullCyclePromise = null;
 let cronJobStarted = false;
+
+function sleepMs(ms) {
+  const delay = Math.max(0, Number(ms) || 0);
+  return new Promise((resolve) => setTimeout(resolve, delay));
+}
 
 function parseJsonSafe(rawValue, fallback = {}) {
   if (!rawValue) return fallback;
@@ -100,27 +118,46 @@ function isLockStale(startedAt, nowMs = Date.now()) {
 }
 
 export async function monitorAllChannelsPermissions() {
-  if (!BOT_TOKEN) return { checkedChannels: 0 };
+  if (!BOT_TOKEN) return { checkedChannels: 0, skippedChannels: 0 };
+  const cycleStart = Date.now();
   const res = await query(
     `SELECT id, chat_id, title, photo_url, subscribers, bot_has_admin, bot_is_admin,
             permissions_verified, status, owner_id, owner_telegram_id, updated_at
      FROM ${Tables.CHANNELS}
+     WHERE status IN ('approved', 'pending_admin', 'permission_lost', 'awaiting_setup')
+     ORDER BY COALESCE(updated_at, 0) ASC
      LIMIT $1`,
     [CHANNELS_QUERY_LIMIT]
   );
-  if (res.rows.length === 0) return { checkedChannels: 0 };
+  if (res.rows.length === 0) return { checkedChannels: 0, skippedChannels: 0 };
 
   const botInfo = await telegramApi("getMe");
-  const BATCH_SIZE = 15;
   const nowTs = Date.now();
   let checkedChannels = 0;
+  let skippedChannels = 0;
 
-  for (let i = 0; i < res.rows.length; i += BATCH_SIZE) {
-    const batch = res.rows.slice(i, i + BATCH_SIZE);
+  for (let i = 0; i < res.rows.length; i += CHANNEL_BATCH_SIZE) {
+    if (Date.now() - cycleStart >= CYCLE_TIME_BUDGET_MS) {
+      skippedChannels += res.rows.length - i;
+      break;
+    }
+
+    const batch = res.rows.slice(i, i + CHANNEL_BATCH_SIZE);
     await Promise.allSettled(
       batch.map(async (row) => {
         const ch = mapChannelRow(row);
         if (!ch.chatId) return;
+
+        const updatedAtMs = Number(ch.updatedAt || 0);
+        if (
+          updatedAtMs > 0 &&
+          nowTs - updatedAtMs < CHANNEL_RECHECK_MIN_INTERVAL_MS &&
+          ch.status === "approved"
+        ) {
+          skippedChannels += 1;
+          return;
+        }
+
         checkedChannels += 1;
         try {
           const {
@@ -184,6 +221,13 @@ export async function monitorAllChannelsPermissions() {
             );
           }
         } catch (err) {
+          const isRateLimit =
+            err?.code === 429 || /429|too many requests|cooldown/i.test(String(err?.message || ""));
+          if (isRateLimit) {
+            skippedChannels += 1;
+            return;
+          }
+
           console.warn(
             `[TG Ads monitorAllChannelsPermissions warning] (channel=${ch.id}): ${err?.message || err}`
           );
@@ -206,9 +250,13 @@ export async function monitorAllChannelsPermissions() {
         }
       })
     );
+
+    if (i + CHANNEL_BATCH_SIZE < res.rows.length && CHANNEL_BATCH_DELAY_MS > 0) {
+      await sleepMs(CHANNEL_BATCH_DELAY_MS);
+    }
   }
 
-  return { checkedChannels };
+  return { checkedChannels, skippedChannels };
 }
 
 export async function activateDueScheduledCampaigns() {
@@ -488,7 +536,7 @@ export async function unlockExhaustedCampaignBudgetRewards() {
         await sendSystemNotification(
           notificationPayload.advertiserId,
           "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉",
-          `تهانينا! تم استهلاك ميزانية حملتك "${notificationPayload.campaignTitle}" ($${notificationPayload.budgetUsd.toFixed(2)}) بالكامل. أصبحت مكافأتك بنسبة ${notificationPayload.rewardPercentage}% وقيمتها $${notificationPayload.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
+          `تهانينا! تم استهلاك ميزانية حملتك "${notificationPayload.campaignTitle}" ($${notificationPayload.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${notificationPayload.rewardPercentage}% وقيمتها $${notificationPayload.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
           "reward"
         );
       }
@@ -555,7 +603,7 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
        ) AS has_due_holds,
        ${
          includeChannelPermissions && BOT_TOKEN
-           ? `EXISTS(SELECT 1 FROM ${Tables.CHANNELS}) AS has_channels`
+           ? `EXISTS(SELECT 1 FROM ${Tables.CHANNELS} WHERE status IN ('approved', 'pending_admin', 'permission_lost', 'awaiting_setup')) AS has_channels`
            : `FALSE AS has_channels`
        }`,
     [nowIso, BUDGET_REWARD_STATUS.PENDING]
@@ -571,22 +619,36 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
 }
 
 export async function runFullMonitoringCycle() {
-  const permResult = await monitorAllChannelsPermissions();
-  const schedResult = await activateDueScheduledCampaigns();
-  const settleResult = await syncViewsAndSettle();
-  const releaseResult = await releaseAllDueMatureEarnings();
-  const rewardResult = await unlockExhaustedCampaignBudgetRewards();
-  return {
-    checkedChannels: permResult?.checkedChannels || 0,
-    activatedCampaignsCount: schedResult?.activatedCount || 0,
-    syncedLogs: settleResult?.syncedLogs || 0,
-    failedLogs: settleResult?.failedLogs || 0,
-    unavailableViewLogs: settleResult?.unavailableViewLogs || 0,
-    syncStatus: settleResult?.status || "ok",
-    releasedUsersCount: releaseResult?.releasedUsersCount || 0,
-    releasedHoldsCount: releaseResult?.releasedHoldsCount || 0,
-    unlockedRewardsCount: rewardResult?.unlockedCount || 0
-  };
+  if (activeFullCyclePromise) {
+    return activeFullCyclePromise;
+  }
+
+  const cyclePromise = (async () => {
+    const permResult = await monitorAllChannelsPermissions();
+    const schedResult = await activateDueScheduledCampaigns();
+    const settleResult = await syncViewsAndSettle();
+    const releaseResult = await releaseAllDueMatureEarnings();
+    const rewardResult = await unlockExhaustedCampaignBudgetRewards();
+    return {
+      checkedChannels: permResult?.checkedChannels || 0,
+      skippedChannels: permResult?.skippedChannels || 0,
+      activatedCampaignsCount: schedResult?.activatedCount || 0,
+      syncedLogs: settleResult?.syncedLogs || 0,
+      failedLogs: settleResult?.failedLogs || 0,
+      unavailableViewLogs: settleResult?.unavailableViewLogs || 0,
+      syncStatus: settleResult?.status || "ok",
+      releasedUsersCount: releaseResult?.releasedUsersCount || 0,
+      releasedHoldsCount: releaseResult?.releasedHoldsCount || 0,
+      unlockedRewardsCount: rewardResult?.unlockedCount || 0
+    };
+  })().finally(() => {
+    if (activeFullCyclePromise === cyclePromise) {
+      activeFullCyclePromise = null;
+    }
+  });
+
+  activeFullCyclePromise = cyclePromise;
+  return cyclePromise;
 }
 
 async function executePassiveCycleBody(now, includeChannelPermissions, force) {
@@ -746,9 +808,10 @@ export async function triggerPassiveMonitoringIfDue({
 }
 
 export const cronSyncHandler = asyncHandler(async (req, res) => {
+  const expectedSecret = CRON_SECRET || process.env.CRON_SECRET || "";
   const bearerSecret = req.headers.authorization?.replace(/^Bearer\s+/i, "");
   const secret = req.headers["x-cron-secret"] || req.query.secret || bearerSecret;
-  if (process.env.CRON_SECRET && secret !== process.env.CRON_SECRET) {
+  if (expectedSecret && secret !== expectedSecret) {
     return res.status(401).json({ error: "Unauthorized cron" });
   }
 
@@ -761,6 +824,7 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
   inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, Date.now());
   res.json({
     ok: true,
+    platform: "TG Ads",
     forced,
     syncedLogs: viewSync.syncedLogs,
     unavailableViewLogs: viewSync.unavailableViewLogs,
