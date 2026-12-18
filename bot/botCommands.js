@@ -1,9 +1,11 @@
+// bot/botCommands.js
 import { CONFIG, createChannelSchema, mapChannelRow } from "../models.js";
 import {
   BOT_TOKEN,
   BOT_USERNAME,
   VIEWS_CHECK_CHAT_ID,
   MEDIA_STORAGE_CHAT_ID,
+  TG_RATE_LIMIT_CONFIG,
   sanitizeEnvId
 } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
@@ -27,7 +29,41 @@ const VERIFIED_OR_REGISTERED_STATUSES = new Set([
   "pending_review"
 ]);
 
-export async function handleBotMyChatMemberUpdate(update) {
+const CHAT_META_CACHE_TTL_MS = Math.max(
+  15000,
+  Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000)
+);
+const CHAT_META_CACHE_MAX = 1500;
+const chatMetaCache = new Map();
+const inFlightChatMemberUpdates = new Map();
+
+function getCachedChatMeta(channelId) {
+  const now = Date.now();
+  const entry = chatMetaCache.get(channelId);
+  if (!entry || entry.expiresAt <= now) {
+    if (entry) chatMetaCache.delete(channelId);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCachedChatMeta(channelId, value) {
+  const now = Date.now();
+  for (const [k, v] of chatMetaCache.entries()) {
+    if (v.expiresAt <= now) chatMetaCache.delete(k);
+  }
+  chatMetaCache.set(channelId, {
+    value,
+    expiresAt: now + CHAT_META_CACHE_TTL_MS
+  });
+  while (chatMetaCache.size > CHAT_META_CACHE_MAX) {
+    const oldestKey = chatMetaCache.keys().next().value;
+    if (!oldestKey) break;
+    chatMetaCache.delete(oldestKey);
+  }
+}
+
+async function processBotMyChatMemberUpdate(update) {
   try {
     if (!BOT_TOKEN || !update || !update.chat) return;
 
@@ -62,8 +98,8 @@ export async function handleBotMyChatMemberUpdate(update) {
       if (isAdminNow && actor?.id) {
         await sendSystemNotification(
           String(actor.id),
-          "تم رفض القناة الخاصة في TG-Ads",
-          `يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG-Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`,
+          "تم رفض القناة الخاصة في TG Ads",
+          `يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`,
           "warning"
         );
         await telegramApi("leaveChat", { chat_id: chat.id }).catch(() => {});
@@ -83,8 +119,8 @@ export async function handleBotMyChatMemberUpdate(update) {
         if (notifyTargetId) {
           await sendSystemNotification(
             notifyTargetId,
-            "القناة مسجلة ومُتحقق منها مسبقاً في TG-Ads",
-            `القناة "${prev.title || chat.title}" مسجلة ومُتحقق منها مسبقاً وال بوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
+            "القناة مسجلة ومُتحقق منها مسبقاً في TG Ads",
+            `القناة "${prev.title || chat.title}" مسجلة ومُتحقق منها مسبقاً والبوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
             "warning"
           );
         }
@@ -94,22 +130,34 @@ export async function handleBotMyChatMemberUpdate(update) {
 
     let chatInfo = chat;
     let subscribersCount = prev ? Number(prev.subscribers || 0) : 0;
-    try {
-      const [fetchedChat, fetchedCount] = await Promise.all([
-        telegramApi("getChat", { chat_id: chat.id }),
-        telegramApi("getChatMemberCount", { chat_id: chat.id })
-      ]);
-      chatInfo = fetchedChat || chat;
-      const numericCount = Number(fetchedCount);
-      if (Number.isFinite(numericCount)) {
-        subscribersCount = numericCount;
-      }
-    } catch {}
+    const cachedMeta = getCachedChatMeta(channelDocId);
 
-    const photoUrl = await resolveTelegramChatPhotoUrl(
-      chatInfo,
-      prev ? prev.photoUrl || "" : ""
-    );
+    if (cachedMeta) {
+      chatInfo = cachedMeta.chatInfo || chat;
+      subscribersCount = Number.isFinite(cachedMeta.subscribersCount)
+        ? cachedMeta.subscribersCount
+        : subscribersCount;
+    } else {
+      try {
+        const [fetchedChat, fetchedCount] = await Promise.all([
+          telegramApi("getChat", { chat_id: chat.id }),
+          telegramApi("getChatMemberCount", { chat_id: chat.id })
+        ]);
+        chatInfo = fetchedChat || chat;
+        const numericCount = Number(fetchedCount);
+        if (Number.isFinite(numericCount)) {
+          subscribersCount = numericCount;
+        }
+        setCachedChatMeta(channelDocId, {
+          chatInfo,
+          subscribersCount
+        });
+      } catch {}
+    }
+
+    const photoUrl = prev?.photoUrl
+      ? prev.photoUrl
+      : await resolveTelegramChatPhotoUrl(chatInfo, "");
 
     if (!prev) {
       if (!isAdminNow) return;
@@ -188,8 +236,8 @@ export async function handleBotMyChatMemberUpdate(update) {
       if (ownerId) {
         await sendSystemNotification(
           ownerId,
-          "تم التعرف على إضافتك لبوت TG-Ads",
-          `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" في TG-Ads لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
+          "تم التعرف على إضافتك لبوت TG Ads",
+          `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" في TG Ads لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
           "channel_detected"
         );
       }
@@ -249,7 +297,7 @@ export async function handleBotMyChatMemberUpdate(update) {
       ) {
         await sendSystemNotification(
           ownerId,
-          "تنبيه صلاحيات البوت في TG-Ads",
+          "تنبيه صلاحيات البوت في TG Ads",
           `فقد البوت صلاحية النشر أو الإشراف في القناة "${nextTitle}". يرجى إعادة منح الصلاحيات لاستمرار استقبال الإعلانات.`,
           "permission_warning"
         );
@@ -271,8 +319,26 @@ export async function handleBotMyChatMemberUpdate(update) {
       });
     }
   } catch (err) {
-    console.error("[handleBotMyChatMemberUpdate Error]:", err?.message || err);
+    console.error("[TG Ads handleBotMyChatMemberUpdate Error]:", err?.message || err);
   }
+}
+
+export async function handleBotMyChatMemberUpdate(update) {
+  const channelKey = update?.chat?.id ? String(update.chat.id) : "";
+  if (!channelKey) {
+    return processBotMyChatMemberUpdate(update);
+  }
+  const existing = inFlightChatMemberUpdates.get(channelKey);
+  if (existing) {
+    return existing;
+  }
+  const task = processBotMyChatMemberUpdate(update).finally(() => {
+    if (inFlightChatMemberUpdates.get(channelKey) === task) {
+      inFlightChatMemberUpdates.delete(channelKey);
+    }
+  });
+  inFlightChatMemberUpdates.set(channelKey, task);
+  return task;
 }
 
 export async function setupWebhookHandler(req, res, next) {
@@ -304,7 +370,7 @@ export async function setupWebhookHandler(req, res, next) {
 
     return res.status(200).json({
       success: true,
-      platform: "TG-Ads",
+      platform: "TG Ads",
       webhookUrl,
       allowedUpdates,
       setWebhook: setResult,
@@ -334,13 +400,13 @@ export async function telegramWebhookHandler(req, res, next) {
 
       await telegramApi("answerInlineQuery", {
         inline_query_id: iq.id,
-        cache_time: 5,
+        cache_time: 15,
         is_personal: true,
         results: [
           {
             type: "article",
             id: `invite_${refCode}`,
-            title: isEnQuery ? "Share TG-Ads Invite" : "مشاركة دعوة TG-Ads",
+            title: isEnQuery ? "Share TG Ads Invite" : "مشاركة دعوة TG Ads",
             description: isEnQuery
               ? "Send formatted invite with Open button"
               : "إرسال دعوة منسّقة مع زر Open",
@@ -394,8 +460,8 @@ export async function telegramWebhookHandler(req, res, next) {
           if (refExistsRes.rows.length > 0) {
             await sendSystemNotification(
               referrerId,
-              "إحالة جديدة عبر رابطك في TG-Ads",
-              "انضم مستخدم جديد إلى منصة TG-Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
+              "إحالة جديدة عبر رابطك في TG Ads",
+              "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
               "referral"
             );
           }
@@ -403,7 +469,7 @@ export async function telegramWebhookHandler(req, res, next) {
       }
     }
 
-    await triggerPassiveMonitoringIfDue();
+    triggerPassiveMonitoringIfDue().catch(() => {});
     return res.status(200).json({ ok: true });
   } catch (err) {
     return next(err);
