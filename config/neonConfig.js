@@ -1,5 +1,6 @@
+// config/neonConfig.js
 import pg from "pg";
-import { DATABASE_URL, dbConfig } from "./envConfig.js";
+import { DATABASE_URL, IS_VERCEL, dbConfig, parsePositiveNumberEnv } from "./envConfig.js";
 
 const { Pool, types } = pg;
 
@@ -12,6 +13,15 @@ if (!globalForPg.__tgAdsPgTypeParsersRegistered) {
   globalForPg.__tgAdsPgTypeParsersRegistered = true;
 }
 
+const STATEMENT_TIMEOUT_MS = parsePositiveNumberEnv(
+  process.env.PG_STATEMENT_TIMEOUT_MS,
+  IS_VERCEL ? 15000 : 30000
+);
+const LOCK_TIMEOUT_MS = parsePositiveNumberEnv(
+  process.env.PG_LOCK_TIMEOUT_MS,
+  5000
+);
+
 export function sanitizeDbError(err) {
   const rawMsg = String(err?.message || "Database error");
   const safeMsg = DATABASE_URL
@@ -21,6 +31,19 @@ export function sanitizeDbError(err) {
   if (err?.code) sanitized.code = err.code;
   if (err?.statusCode) sanitized.statusCode = err.statusCode;
   return sanitized;
+}
+
+function normalizeConnectionStringForSslMode(rawUrl, sslMode) {
+  if (!rawUrl || !sslMode) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("sslmode")) {
+      parsed.searchParams.set("sslmode", sslMode);
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 function resolveSslConfig() {
@@ -36,20 +59,31 @@ function resolveSslConfig() {
   if (rawOverride === "false" || rawOverride === "0" || rawOverride === "no") {
     return { rejectUnauthorized: false };
   }
+
+  const mode = String(dbConfig.sslMode || "verify-full").trim().toLowerCase();
+  if (mode === "disable") return false;
+  // الحفاظ على التحقق الكامل للشهادة لـ verify-full وrequire/verify-ca
   return { rejectUnauthorized: true };
 }
 
 function createNeonPool() {
   if (!DATABASE_URL) {
-    console.warn("[TG-Ads Neon Config] DATABASE_URL is not configured.");
+    console.warn("[TG Ads Neon Config] DATABASE_URL is not configured.");
   }
 
+  const effectiveConnectionString = DATABASE_URL
+    ? normalizeConnectionStringForSslMode(DATABASE_URL, dbConfig.sslMode)
+    : undefined;
+
   const poolOptions = {
-    connectionString: DATABASE_URL || undefined,
+    connectionString: effectiveConnectionString,
     max: dbConfig.max,
     idleTimeoutMillis: dbConfig.idleTimeoutMillis,
     connectionTimeoutMillis: dbConfig.connectionTimeoutMillis,
-    allowExitOnIdle: Boolean(process.env.VERCEL),
+    query_timeout: STATEMENT_TIMEOUT_MS,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
+    lock_timeout: LOCK_TIMEOUT_MS,
+    allowExitOnIdle: IS_VERCEL,
     ssl: resolveSslConfig()
   };
 
@@ -61,7 +95,7 @@ function createNeonPool() {
 
   poolInstance.on("error", (err) => {
     const safeErr = sanitizeDbError(err);
-    console.error("[TG-Ads Neon Pool Error]:", safeErr.message);
+    console.error("[TG Ads Neon Pool Error]:", safeErr.message);
   });
 
   return poolInstance;
@@ -69,7 +103,7 @@ function createNeonPool() {
 
 export function getPool() {
   if (!DATABASE_URL) {
-    throw new Error("DATABASE_URL is not configured for TG-Ads Neon PostgreSQL");
+    throw new Error("DATABASE_URL is not configured for TG Ads Neon PostgreSQL");
   }
   if (!globalForPg.__tgAdsNeonPool) {
     globalForPg.__tgAdsNeonPool = createNeonPool();
@@ -109,16 +143,17 @@ export const Tables = {
   AUDIT_LOGS: "security_audit_logs"
 };
 
-// كاش خفيف للحالة الصحية لتقليل استعلامات SELECT 1 المتكررة تحت الضغط العالي
+// كاش خفيف للحالة الصحية + منع التكرار المتزامن لفحوصات الصحة
 let cachedHealthStatus = {
   ok: false,
   checkedAt: 0
 };
+let inFlightHealthCheck = null;
 const HEALTH_CACHE_TTL_MS = 5000;
 
 export async function query(text, params = [], client = null) {
   if (!DATABASE_URL && !client) {
-    throw new Error("DATABASE_URL is not configured for TG-Ads Neon PostgreSQL");
+    throw new Error("DATABASE_URL is not configured for TG Ads Neon PostgreSQL");
   }
   const runner = client || getPool();
   try {
@@ -130,7 +165,7 @@ export async function query(text, params = [], client = null) {
 
 export async function withTransaction(callback) {
   if (!DATABASE_URL) {
-    throw new Error("DATABASE_URL is not configured for TG-Ads Neon PostgreSQL");
+    throw new Error("DATABASE_URL is not configured for TG Ads Neon PostgreSQL");
   }
   if (typeof callback !== "function") {
     throw new TypeError("withTransaction requires a callback function");
@@ -161,27 +196,38 @@ export async function checkNeonHealth(forceRefresh = false) {
   if (!forceRefresh && now - cachedHealthStatus.checkedAt < HEALTH_CACHE_TTL_MS) {
     return cachedHealthStatus.ok;
   }
-  try {
-    const res = await query("SELECT 1 AS ok");
-    const isOk = res.rows?.[0]?.ok === 1;
-    cachedHealthStatus = {
-      ok: isOk,
-      checkedAt: now
-    };
-    return isOk;
-  } catch {
-    cachedHealthStatus = {
-      ok: false,
-      checkedAt: now
-    };
-    return false;
+  if (inFlightHealthCheck) {
+    return inFlightHealthCheck;
   }
+
+  inFlightHealthCheck = (async () => {
+    try {
+      const res = await query("SELECT 1 AS ok");
+      const isOk = res.rows?.[0]?.ok === 1;
+      cachedHealthStatus = {
+        ok: isOk,
+        checkedAt: Date.now()
+      };
+      return isOk;
+    } catch {
+      cachedHealthStatus = {
+        ok: false,
+        checkedAt: Date.now()
+      };
+      return false;
+    } finally {
+      inFlightHealthCheck = null;
+    }
+  })();
+
+  return inFlightHealthCheck;
 }
 
 export async function closePool() {
   if (globalForPg.__tgAdsNeonPool) {
     const existingPool = globalForPg.__tgAdsNeonPool;
     globalForPg.__tgAdsNeonPool = null;
+    inFlightHealthCheck = null;
     cachedHealthStatus = { ok: false, checkedAt: 0 };
     await existingPool.end().catch(() => {});
   }
