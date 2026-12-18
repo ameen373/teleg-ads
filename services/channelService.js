@@ -1,7 +1,18 @@
 // services/channelService.js
-import { CONFIG, createChannelSchema, mapChannelRow } from "../models.js";
+import {
+  CONFIG,
+  CHANNEL_CATEGORIES,
+  SUPPORTED_LANGUAGES,
+  CHANNEL_STATUS,
+  CHANNEL_SYNC_STATUS,
+  CAMPAIGN_STATUS,
+  createChannelSchema,
+  mapChannelRow,
+  roundMoney,
+  logSecurityEvent
+} from "../models.js";
 import { BOT_TOKEN, BOT_USERNAME, TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
-import { query, Tables } from "../config/neonConfig.js";
+import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import { telegramApi } from "../bot/telegramBot.js";
 import {
   buildOpenButtonMarkup,
@@ -105,6 +116,129 @@ function setCachedSnapshot(chatId, value) {
     expiresAt: Date.now() + SNAPSHOT_CACHE_TTL_MS
   });
   pruneMap(snapshotCache, SNAPSHOT_CACHE_MAX_ENTRIES);
+}
+
+function createServiceError(message, statusCode = 400, code = "CHANNEL_SERVICE_ERROR", meta = {}) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  Object.assign(err, meta);
+  return err;
+}
+
+async function findChannelRowByIdOrChatId(channelIdOrChatId, client = null) {
+  const cleanId = String(channelIdOrChatId ?? "").trim();
+  if (!cleanId) return null;
+  const res = await query(
+    `SELECT * FROM ${Tables.CHANNELS}
+     WHERE CAST(id AS TEXT) = $1 OR CAST(chat_id AS TEXT) = $1
+     ORDER BY (deleted_at IS NULL) DESC, updated_at DESC
+     LIMIT 1`,
+    [cleanId],
+    client
+  );
+  return res.rows?.[0] || null;
+}
+
+async function countActiveCampaignsForChannel(channelRow, client = null) {
+  const channelId = String(channelRow.id);
+  const chatId = String(channelRow.chat_id || channelRow.id);
+  try {
+    const res = await query(
+      `SELECT COUNT(*)::int AS cnt
+       FROM ${Tables.CAMPAIGNS}
+       WHERE status IN ($1, $2)
+         AND (
+           targeting::text LIKE $3
+           OR targeting::text LIKE $4
+         )`,
+      [
+        CAMPAIGN_STATUS.ACTIVE,
+        CAMPAIGN_STATUS.SCHEDULED,
+        `%"${channelId}"%`,
+        `%"${chatId}"%`
+      ],
+      client
+    );
+    return Number(res.rows?.[0]?.cnt || 0);
+  } catch {
+    return 0;
+  }
+}
+
+async function countPendingEarningsForChannel(channelRow, client = null) {
+  const ownerId = String(channelRow.owner_id || "").trim();
+  if (!ownerId) return 0;
+  try {
+    const res = await query(
+      `SELECT COUNT(*)::int AS cnt
+       FROM ${Tables.EARNING_HOLDS}
+       WHERE user_id::text = $1
+         AND COALESCE(released, FALSE) = FALSE`,
+      [ownerId],
+      client
+    );
+    return Number(res.rows?.[0]?.cnt || 0);
+  } catch {
+    return 0;
+  }
+}
+
+async function resolveBaseline24hSubscribers(channelId, currentSubscribers, fallbackPrev24h) {
+  try {
+    const snapRes = await query(
+      `SELECT subscribers_count
+       FROM ${Tables.CHANNEL_SNAPSHOTS}
+       WHERE channel_id::text = $1
+         AND captured_at <= NOW() - INTERVAL '23 hours'
+       ORDER BY captured_at DESC
+       LIMIT 1`,
+      [String(channelId)]
+    );
+    if (
+      snapRes.rows?.[0]?.subscribers_count !== undefined &&
+      snapRes.rows?.[0]?.subscribers_count !== null
+    ) {
+      return Math.max(0, Number(snapRes.rows[0].subscribers_count) || 0);
+    }
+  } catch {
+    // fallback to stored baseline
+  }
+
+  if (fallbackPrev24h !== undefined && fallbackPrev24h !== null && Number(fallbackPrev24h) > 0) {
+    return Math.max(0, Number(fallbackPrev24h));
+  }
+  return Math.max(0, Number(currentSubscribers) || 0);
+}
+
+async function recordChannelSnapshotSafe(client, snapshot) {
+  try {
+    await client.query(
+      `INSERT INTO ${Tables.CHANNEL_SNAPSHOTS} (
+         channel_id,
+         title,
+         username,
+         subscribers_count,
+         subscribers_delta,
+         is_bot_admin,
+         sync_status,
+         error_message,
+         captured_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
+      [
+        snapshot.channelId,
+        snapshot.title,
+        snapshot.username,
+        snapshot.subscribersCount,
+        snapshot.subscribersDelta,
+        snapshot.isBotAdmin,
+        snapshot.syncStatus,
+        snapshot.errorMessage || null
+      ]
+    );
+  } catch (err) {
+    console.warn("[TG Ads Channel Service] Snapshot insert skipped:", err?.message || err);
+  }
 }
 
 export function isBotMemberAuthorized(member) {
@@ -279,11 +413,13 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
         `UPDATE ${Tables.CHANNELS}
          SET status = 'rejected',
              bot_has_admin = FALSE,
+             is_bot_admin = FALSE,
              permissions_verified = FALSE,
+             sync_status = $2,
              rejection_reason = 'private_or_non_public_channel',
-             updated_at = $2
+             updated_at = $3
          WHERE id = $1`,
-        [channelDocId, nowTs]
+        [channelDocId, CHANNEL_SYNC_STATUS.NOT_FOUND, nowTs]
       );
       return { valid: false, reason: "private_or_non_public_channel" };
     }
@@ -292,7 +428,8 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
     const snapshot = await fetchTelegramChannelSnapshot(
       chatId,
       botId,
-      channelData.photoUrl || ""
+      channelData.photoUrl || "",
+      { forceRefresh: true }
     );
     const { subscribers, botHasAdmin: isAdmin, photoUrl } = snapshot;
 
@@ -306,6 +443,7 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       }
     } else if (
       channelData.status !== "rejected" &&
+      channelData.status !== "archived" &&
       channelData.status !== "awaiting_setup" &&
       channelData.status !== "discovered"
     ) {
@@ -315,29 +453,59 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
 
     const nextTitle = chat.title || channelData.title;
     const nextPhotoUrl = photoUrl || channelData.photoUrl || "";
-
-    await query(
-      `UPDATE ${Tables.CHANNELS}
-       SET title = $2,
-           username = $3,
-           photo_url = $4,
-           subscribers = $5,
-           bot_has_admin = $6,
-           permissions_verified = $6,
-           status = $7,
-           updated_at = $8
-       WHERE id = $1`,
-      [
-        channelDocId,
-        nextTitle,
-        chat.username,
-        nextPhotoUrl,
-        subscribers,
-        isAdmin,
-        nextStatus,
-        nowTs
-      ]
+    const baseline24h = await resolveBaseline24hSubscribers(
+      channelDocId,
+      subscribers,
+      channelData.subscribersPrev24h ?? channelData.subscribers_prev_24h
     );
+    const delta24h = subscribers - baseline24h;
+    const syncStatus = isAdmin
+      ? CHANNEL_SYNC_STATUS.OK
+      : CHANNEL_SYNC_STATUS.BOT_REMOVED;
+
+    await withTransaction(async (client) => {
+      await client.query(
+        `UPDATE ${Tables.CHANNELS}
+         SET title = $2,
+             username = $3,
+             photo_url = $4,
+             subscribers = $5,
+             subscribers_prev_24h = $6,
+             subscribers_delta_24h = $7,
+             last_synced_at = NOW(),
+             bot_has_admin = $8,
+             is_bot_admin = $8,
+             permissions_verified = $8,
+             sync_status = $9,
+             status = $10,
+             updated_at = $11
+         WHERE id = $1`,
+        [
+          channelDocId,
+          nextTitle,
+          chat.username,
+          nextPhotoUrl,
+          subscribers,
+          baseline24h,
+          delta24h,
+          isAdmin,
+          syncStatus,
+          nextStatus,
+          nowTs
+        ]
+      );
+
+      await recordChannelSnapshotSafe(client, {
+        channelId: channelDocId,
+        title: nextTitle,
+        username: chat.username,
+        subscribersCount: subscribers,
+        subscribersDelta: subscribers - Number(channelData.subscribers || 0),
+        isBotAdmin: isAdmin,
+        syncStatus,
+        errorMessage: null
+      });
+    });
 
     const freshRes = await query(
       `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
@@ -351,8 +519,12 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
           username: chat.username,
           photoUrl: nextPhotoUrl,
           subscribers,
+          subscribersPrev24h: baseline24h,
+          subscribersDelta24h: delta24h,
           botHasAdmin: isAdmin,
           botIsAdmin: isAdmin,
+          isBotAdmin: isAdmin,
+          syncStatus,
           status: nextStatus,
           updatedAt: nowTs,
           id: channelDocId
@@ -378,6 +550,219 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
     inFlightSyncs.set(lockKey, task);
   }
   return task;
+}
+
+export async function syncChannelById(channelId, options = {}) {
+  const row = await findChannelRowByIdOrChatId(channelId);
+  if (!row) {
+    throw createServiceError("Channel not found", 404, "CHANNEL_NOT_FOUND");
+  }
+
+  const actorId = String(options.actorId || "").trim();
+  const isAdmin = Boolean(options.isAdmin);
+  if (actorId && !isAdmin && String(row.owner_id || "").trim() !== actorId) {
+    throw createServiceError(
+      "Forbidden: You do not own this channel",
+      403,
+      "CHANNEL_OWNERSHIP_REQUIRED"
+    );
+  }
+
+  if (row.deleted_at) {
+    throw createServiceError(
+      "Archived channel cannot be synced",
+      409,
+      "CHANNEL_ARCHIVED"
+    );
+  }
+
+  const currentChannel = mapChannelRow(row);
+  return syncChannelFromTelegram(String(row.id), currentChannel);
+}
+
+export async function updateChannelByOwner(channelId, payload = {}, options = {}) {
+  const row = await findChannelRowByIdOrChatId(channelId);
+  if (!row) {
+    throw createServiceError("Channel not found", 404, "CHANNEL_NOT_FOUND");
+  }
+
+  const actorId = String(options.actorId || "").trim();
+  const isAdmin = Boolean(options.isAdmin);
+  if (!actorId && !isAdmin) {
+    throw createServiceError("Unauthorized session", 401, "UNAUTHORIZED");
+  }
+  if (!isAdmin && String(row.owner_id || "").trim() !== actorId) {
+    await logSecurityEvent("CHANNEL_UPDATE_FORBIDDEN", {
+      userId: actorId,
+      channelId: String(row.id)
+    });
+    throw createServiceError(
+      "Forbidden: You do not own this channel",
+      403,
+      "CHANNEL_OWNERSHIP_REQUIRED"
+    );
+  }
+
+  if (row.deleted_at) {
+    throw createServiceError(
+      "Archived channel cannot be modified",
+      409,
+      "CHANNEL_ARCHIVED"
+    );
+  }
+
+  const updates = [];
+  const params = [];
+  let idx = 1;
+
+  if (payload.cpmPrice !== undefined || payload.cpm_price !== undefined) {
+    const rawCpm = Number(payload.cpmPrice ?? payload.cpm_price);
+    if (!Number.isFinite(rawCpm) || rawCpm < CONFIG.MIN_CPM_PRICE || rawCpm > CONFIG.MAX_CPM_PRICE) {
+      throw createServiceError(
+        `CPM price must be between ${CONFIG.MIN_CPM_PRICE} and ${CONFIG.MAX_CPM_PRICE}`,
+        400,
+        "INVALID_CPM_PRICE"
+      );
+    }
+    updates.push(`cpm_price = $${idx++}`);
+    params.push(roundMoney(rawCpm));
+  }
+
+  if (payload.category !== undefined) {
+    const rawCat = String(payload.category || "").trim();
+    const matchedCat = CHANNEL_CATEGORIES.find(
+      (c) => c.id === rawCat || c.name === rawCat || c.ar === rawCat || c.en === rawCat
+    );
+    if (!matchedCat) {
+      throw createServiceError("Invalid channel category", 400, "INVALID_CATEGORY");
+    }
+    updates.push(`category = $${idx++}`);
+    params.push(matchedCat.id);
+  }
+
+  if (payload.language !== undefined) {
+    const rawLang = String(payload.language || "").trim().toLowerCase();
+    const matchedLang = SUPPORTED_LANGUAGES.find((l) => l.code === rawLang);
+    if (!matchedLang) {
+      throw createServiceError("Unsupported channel language", 400, "INVALID_LANGUAGE");
+    }
+    updates.push(`language = $${idx++}`);
+    params.push(matchedLang.code);
+  }
+
+  if (payload.title !== undefined) {
+    const cleanTitle = String(payload.title || "").trim().slice(0, 120);
+    if (cleanTitle) {
+      updates.push(`title = $${idx++}`);
+      params.push(cleanTitle);
+    }
+  }
+
+  if (updates.length === 0) {
+    throw createServiceError("No valid fields provided for update", 400, "NO_UPDATES");
+  }
+
+  updates.push(`updated_at = $${idx++}`);
+  params.push(Date.now());
+  params.push(row.id);
+
+  const updRes = await query(
+    `UPDATE ${Tables.CHANNELS}
+     SET ${updates.join(", ")}
+     WHERE id = $${idx}
+     RETURNING *`,
+    params
+  );
+
+  const updatedChannel = mapChannelRow(updRes.rows?.[0] || row);
+  return {
+    ok: true,
+    channel: updatedChannel
+  };
+}
+
+export async function deleteChannelByOwner(channelId, options = {}) {
+  const row = await findChannelRowByIdOrChatId(channelId);
+  if (!row) {
+    throw createServiceError("Channel not found", 404, "CHANNEL_NOT_FOUND");
+  }
+
+  const actorId = String(options.actorId || "").trim();
+  const isAdmin = Boolean(options.isAdmin);
+  if (!actorId && !isAdmin) {
+    throw createServiceError("Unauthorized session", 401, "UNAUTHORIZED");
+  }
+  if (!isAdmin && String(row.owner_id || "").trim() !== actorId) {
+    await logSecurityEvent("CHANNEL_DELETE_FORBIDDEN", {
+      userId: actorId,
+      channelId: String(row.id)
+    });
+    throw createServiceError(
+      "Forbidden: You do not own this channel",
+      403,
+      "CHANNEL_OWNERSHIP_REQUIRED"
+    );
+  }
+
+  if (row.deleted_at) {
+    return {
+      ok: true,
+      archived: true,
+      alreadyArchived: true,
+      channel: mapChannelRow(row)
+    };
+  }
+
+  const activeCampaignsCount = await countActiveCampaignsForChannel(row);
+  if (activeCampaignsCount > 0) {
+    throw createServiceError(
+      "Cannot archive or delete channel while active or scheduled campaigns exist",
+      409,
+      "ACTIVE_CAMPAIGNS_EXIST",
+      { activeCampaignsCount }
+    );
+  }
+
+  const pendingEarningsCount = await countPendingEarningsForChannel(row);
+  if (pendingEarningsCount > 0) {
+    throw createServiceError(
+      "Cannot archive or delete channel while pending earnings holds exist",
+      409,
+      "PENDING_EARNINGS_EXIST",
+      { pendingEarningsCount }
+    );
+  }
+
+  const nowTs = Date.now();
+  const updRes = await withTransaction(async (client) => {
+    const res = await client.query(
+      `UPDATE ${Tables.CHANNELS}
+       SET status = $1,
+           deleted_at = NOW(),
+           bot_has_admin = FALSE,
+           is_bot_admin = FALSE,
+           permissions_verified = FALSE,
+           updated_at = $2
+       WHERE id = $3
+       RETURNING *`,
+      [CHANNEL_STATUS.ARCHIVED, nowTs, row.id]
+    );
+    return res.rows?.[0] || row;
+  });
+
+  await logSecurityEvent("CHANNEL_ARCHIVED", {
+    channelId: String(row.id),
+    chatId: row.chat_id,
+    actorId: actorId || "admin",
+    isAdmin
+  });
+
+  return {
+    ok: true,
+    archived: true,
+    permanentDeletionAllowed: false,
+    channel: mapChannelRow(updRes)
+  };
 }
 
 export { createChannelSchema, BOT_USERNAME };
