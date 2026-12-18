@@ -1,7 +1,8 @@
+// server.js
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import { config } from "./config/envConfig.js";
+import { config, CRON_SECRET } from "./config/envConfig.js";
 import {
   publicDir,
   applyStaticContentType,
@@ -39,7 +40,7 @@ function extractCronSecret(req) {
 }
 
 function authorizeCronRequest(req, res, next) {
-  const configuredSecret = String(process.env.CRON_SECRET || "").trim();
+  const configuredSecret = String(CRON_SECRET || process.env.CRON_SECRET || "").trim();
   if (!configuredSecret) {
     return next();
   }
@@ -47,10 +48,11 @@ function authorizeCronRequest(req, res, next) {
   const providedSecret = extractCronSecret(req);
   if (!providedSecret || providedSecret !== configuredSecret) {
     console.warn(
-      `[TG-Ads Cron Auth Warning] Unauthorized cron attempt on ${req.method} ${req.originalUrl || req.url}`
+      `[TG Ads Cron Auth Warning] Unauthorized cron attempt on ${req.method} ${req.originalUrl || req.url}`
     );
     return res.status(401).json({
       ok: false,
+      platform: "TG Ads",
       error: "Unauthorized cron request"
     });
   }
@@ -61,101 +63,110 @@ function authorizeCronRequest(req, res, next) {
 function invokeCronSyncRoute(req, res, next) {
   Promise.resolve(cronSyncHandler(req, res, next)).catch((err) => {
     console.error(
-      `[TG-Ads Cron Route Error] (${req.method} ${req.originalUrl || req.url}):`,
+      `[TG Ads Cron Route Error] (${req.method} ${req.originalUrl || req.url}):`,
       err?.message || err
     );
     if (res.headersSent) {
       return next(err);
     }
-    return res.status(500).json({
-      ok: false,
-      error: "Cron synchronization failed",
-      message: err?.message || "Unexpected server error during cron execution"
-    });
+    const statusErr = new Error(err?.message || "Cron synchronization failed");
+    statusErr.statusCode =
+      Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : 500;
+    return next(statusErr);
   });
 }
 
-const app = express();
+function createTgAdsApp() {
+  const app = express();
 
-app.disable("x-powered-by");
-app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
 
-app.use(
-  helmet({
-    contentSecurityPolicy: false
-  })
-);
+  app.use(
+    helmet({
+      contentSecurityPolicy: false
+    })
+  );
 
-app.use(
-  cors({
-    origin: true,
-    credentials: true
-  })
-);
+  app.use(
+    cors({
+      origin: true,
+      credentials: true
+    })
+  );
 
-app.use(
-  express.json({
-    limit: config.jsonBodyLimit
-  })
-);
+  app.use(
+    express.json({
+      limit: config.jsonBodyLimit
+    })
+  );
 
-// معالجة خطأ JSON غير الصالح بشكل نظيف ومنسق
-app.use((err, req, res, next) => {
-  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
-    return res.status(400).json({
-      ok: false,
-      error: "Invalid JSON payload"
-    });
-  }
-  return next(err);
-});
-
-app.use(
-  express.static(publicDir, {
-    etag: true,
-    setHeaders: (res, filePath) => {
-      applyStaticContentType(res, filePath);
-      if (filePath.endsWith("index.html") || filePath.endsWith("admin.js")) {
-        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-      } else {
-        res.setHeader("Cache-Control", "public, max-age=3600");
-      }
+  // تمرير أخطاء تحليل JSON إلى معالج الأخطاء الموحّد في TG Ads
+  app.use((err, _req, _res, next) => {
+    if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+      const parseErr = new Error("Invalid JSON payload");
+      parseErr.statusCode = 400;
+      return next(parseErr);
     }
-  })
-);
+    return next(err);
+  });
 
-// مسارات البوت والـ Webhook والمزامنة الدورية
-app.get("/api/bot/setup-webhook", setupWebhookHandler);
-app.post("/api/bot/webhook", telegramWebhookHandler);
-app.post("/webhook/telegram", telegramWebhookHandler);
+  app.use(
+    express.static(publicDir, {
+      etag: true,
+      setHeaders: (res, filePath) => {
+        applyStaticContentType(res, filePath);
+        if (filePath.endsWith("index.html") || filePath.endsWith("admin.js")) {
+          res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+        } else {
+          res.setHeader("Cache-Control", "public, max-age=3600");
+        }
+      }
+    })
+  );
 
-app.all("/api/cron/sync", authorizeCronRequest, invokeCronSyncRoute);
-app.all("/api/cron/run", authorizeCronRequest, invokeCronSyncRoute);
+  // مسارات البوت والـ Webhook والمزامنة الدورية لمنصة TG Ads
+  app.get("/api/bot/setup-webhook", setupWebhookHandler);
+  app.post("/api/bot/webhook", telegramWebhookHandler);
+  app.post("/webhook/telegram", telegramWebhookHandler);
 
-// مسارات التطبيق الرئيسية
-app.use("/api", appRoutes);
-app.use("/api", walletRoutes);
-app.use("/api", channelRoutes);
-app.use("/api", campaignRoutes);
-app.use("/api", referralRoutes);
-app.use("/api", supportRoutes);
-app.use("/api", adminRoutes);
+  app.all("/api/cron/sync", authorizeCronRequest, invokeCronSyncRoute);
+  app.all("/api/cron/run", authorizeCronRequest, invokeCronSyncRoute);
 
-// معالجة مسارات API غير الموجودة والواجهة الثابتة والأخطاء العامة
-app.use("/api", apiNotFoundHandler);
-app.use(spaFallbackHandler);
-app.use(globalErrorHandler);
+  // مسارات التطبيق الرئيسية لمنصة TG Ads
+  app.use("/api", appRoutes);
+  app.use("/api", walletRoutes);
+  app.use("/api", channelRoutes);
+  app.use("/api", campaignRoutes);
+  app.use("/api", referralRoutes);
+  app.use("/api", supportRoutes);
+  app.use("/api", adminRoutes);
 
-// تهيئة مجدول الأرباح لمرة واحدة بأمان
-if (!globalForServer.__tgAdsEarningsJobInitialized) {
-  startReleaseEarningsJob();
+  // معالجة مسارات API غير الموجودة والواجهة الثابتة والأخطاء العامة
+  app.use("/api", apiNotFoundHandler);
+  app.use(spaFallbackHandler);
+  app.use(globalErrorHandler);
+
+  return app;
+}
+
+const app = globalForServer.__tgAdsExpressApp || createTgAdsApp();
+if (!config.isVercel) {
+  globalForServer.__tgAdsExpressApp = app;
+}
+
+// تهيئة مجدول الأرباح لمرة واحدة خارج بيئة Vercel Serverless
+if (!config.isVercel && !globalForServer.__tgAdsEarningsJobInitialized) {
   globalForServer.__tgAdsEarningsJobInitialized = true;
+  startReleaseEarningsJob();
 }
 
 if (!config.isVercel && !globalForServer.__tgAdsHttpServerStarted) {
   globalForServer.__tgAdsHttpServerStarted = true;
   app.listen(config.port, () => {
-    console.log(`TG-Ads server running securely on port ${config.port}`);
+    console.log(`TG Ads server running securely on port ${config.port}`);
   });
 }
 
