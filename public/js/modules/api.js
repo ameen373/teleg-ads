@@ -79,7 +79,7 @@ async function executeHttpRequest(
   url,
   options = {},
   fallbackKey = "api_request_failed",
-  fallbackPrefix = "Request failed"
+  fallbackPrefix = "TG Ads request failed"
 ) {
   const resolvedFallbackPrefix = resolveApiErrorMessage(fallbackKey, fallbackPrefix);
   try {
@@ -109,9 +109,12 @@ async function executeHttpRequest(
             ? data.message.trim()
             : "";
       const translatedServerMsg = serverMsg ? resolveApiErrorMessage(serverMsg, serverMsg) : "";
-      throw new Error(
+      const err = new Error(
         translatedServerMsg || `${resolvedFallbackPrefix} (${response.status})`
       );
+      if (data?.code) err.code = data.code;
+      err.status = response.status;
+      throw err;
     }
     return data;
   } catch (error) {
@@ -119,7 +122,13 @@ async function executeHttpRequest(
     const message = rawMsg
       ? resolveApiErrorMessage(rawMsg, rawMsg)
       : resolvedFallbackPrefix;
-    throw error instanceof Error && error.message === message ? error : new Error(message);
+    if (error instanceof Error && error.message === message) {
+      throw error;
+    }
+    const err = new Error(message);
+    if (error?.code) err.code = error.code;
+    if (error?.status) err.status = error.status;
+    throw err;
   }
 }
 
@@ -143,7 +152,7 @@ export async function requestApi(path, options = {}) {
     `/api${normalizedPath}`,
     mergedOptions,
     "api_request_failed",
-    "Request failed"
+    "TG Ads request failed"
   );
 }
 
@@ -215,14 +224,20 @@ export class ApiService {
         fullUrl,
         mergedOptions,
         "api_http_failed",
-        "HTTP Error"
+        "TG Ads HTTP error"
       );
     } catch (error) {
-      const fallbackMsg = resolveApiErrorMessage("api_request_failed", "Request failed");
+      const fallbackMsg = resolveApiErrorMessage("api_request_failed", "TG Ads request failed");
       const rawMsg = error instanceof Error ? error.message : String(error || "");
       const message = rawMsg ? resolveApiErrorMessage(rawMsg, rawMsg) : fallbackMsg;
       console.error(`[TG Ads API Error ${normalizedEndpoint}]:`, message);
-      throw error instanceof Error && error.message === message ? error : new Error(message);
+      if (error instanceof Error && error.message === message) {
+        throw error;
+      }
+      const err = new Error(message);
+      if (error?.code) err.code = error.code;
+      if (error?.status) err.status = error.status;
+      throw err;
     }
   }
 
@@ -413,6 +428,22 @@ export class ApiService {
       method: "PATCH",
       headers: buildUserIdHeader(resolvedUserId),
       body: JSON.stringify(payload)
+    });
+  }
+
+  deleteChannel(channelId, ownerId = "") {
+    const resolvedOwnerId = this.resolveUserId(ownerId);
+    return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}`, {
+      method: "DELETE",
+      headers: buildUserIdHeader(resolvedOwnerId)
+    });
+  }
+
+  syncChannel(channelId, ownerId = "") {
+    const resolvedOwnerId = this.resolveUserId(ownerId);
+    return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}/sync`, {
+      method: "POST",
+      headers: buildUserIdHeader(resolvedOwnerId)
     });
   }
 
@@ -743,6 +774,10 @@ export const api = {
     getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).confirmChannelRegistration(payload),
   updateChannel: (channelId, payload = {}) =>
     getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).updateChannel(channelId, payload),
+  deleteChannel: (channelId, ownerId = "") =>
+    getSharedApiClient(ownerId).deleteChannel(channelId, ownerId),
+  syncChannel: (channelId, ownerId = "") =>
+    getSharedApiClient(ownerId).syncChannel(channelId, ownerId),
   getVerifiedChannels: (params = {}) => getSharedApiClient().getVerifiedChannels(params),
   toggleFavoriteChannel: (userId, channelId) =>
     getSharedApiClient(userId).toggleFavoriteChannel(userId, channelId),
@@ -836,6 +871,14 @@ export function addChannel(usernameOrPayload, ownerId = "") {
 export function updateChannel(channelId, payload = {}) {
   const ownerId = payload?.ownerTelegramId || payload?.ownerId || payload?.userId;
   return getSharedApiClient(ownerId).updateChannel(channelId, payload);
+}
+
+export function deleteChannel(channelId, ownerId = "") {
+  return getSharedApiClient(ownerId).deleteChannel(channelId, ownerId);
+}
+
+export function syncChannel(channelId, ownerId = "") {
+  return getSharedApiClient(ownerId).syncChannel(channelId, ownerId);
 }
 
 export function uploadMedia(file, userId = "") {
