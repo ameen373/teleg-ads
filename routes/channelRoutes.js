@@ -3,7 +3,10 @@ import express from "express";
 import { CONFIG, mapChannelRow } from "../models.js";
 import { BOT_TOKEN, BOT_USERNAME } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
-import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
+import {
+  telegramAuthMiddleware,
+  channelOwnerOrAdminMiddleware
+} from "../middlewares/authMiddleware.js";
 import { telegramApi } from "../bot/telegramBot.js";
 import { sendSystemNotification, notifyAdmins } from "../bot/botNotifications.js";
 import {
@@ -11,6 +14,9 @@ import {
   publishPlatformFreePromo,
   resolveTelegramChatPhotoUrl,
   syncChannelFromTelegram,
+  syncChannelById,
+  updateChannelByOwner,
+  deleteChannelByOwner,
   createChannelSchema
 } from "../services/channelService.js";
 import { toTimeMs, generateId } from "../services/walletService.js";
@@ -84,10 +90,30 @@ function setCachedVerifiedChannels(channels) {
   };
 }
 
-function createHttpError(statusCode, message) {
+function createHttpError(statusCode, message, code = null) {
   const err = new Error(message);
   err.statusCode = statusCode;
+  if (code) err.code = code;
   return err;
+}
+
+function respondServiceError(res, err, fallbackMessage = "Request failed") {
+  const status =
+    Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : 500;
+  return res.status(status).json({
+    ok: false,
+    platform: "TG Ads",
+    error: err?.message || fallbackMessage,
+    ...(err?.code ? { code: err.code } : {}),
+    ...(err?.activeCampaignsCount !== undefined
+      ? { activeCampaignsCount: err.activeCampaignsCount }
+      : {}),
+    ...(err?.pendingEarningsCount !== undefined
+      ? { pendingEarningsCount: err.pendingEarningsCount }
+      : {})
+  });
 }
 
 const asyncHandler = (fn) => (req, res, next) =>
@@ -103,7 +129,8 @@ router.get(
       "approved",
       "pending_admin",
       "pending_review",
-      "rejected"
+      "rejected",
+      "archived"
     ]);
 
     const forceRefresh = isForceSyncRequested(req);
@@ -112,9 +139,12 @@ router.get(
     const candRes = await query(
       `SELECT id, chat_id, username, title, photo_url, subscribers, cpm_price,
               language, category, status, owner_id, owner_telegram_id,
-              bot_has_admin, bot_is_admin, updated_at
+              bot_has_admin, bot_is_admin, is_bot_admin, sync_status,
+              subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
+              deleted_at, updated_at
        FROM ${Tables.CHANNELS}
-       WHERE owner_id = $1 OR status IN ('awaiting_setup', 'discovered')
+       WHERE deleted_at IS NULL
+         AND (owner_id = $1 OR status IN ('awaiting_setup', 'discovered'))
        ORDER BY COALESCE(updated_at, 0) DESC
        LIMIT $2`,
       [req.uid, DETECTED_QUERY_LIMIT]
@@ -132,7 +162,7 @@ router.get(
       const docId = data.id;
       const currentStatus = String(data.status || "awaiting_setup").trim();
       const chatId = data.chatId || docId;
-      let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
+      let botHasAdmin = Boolean(data.isBotAdmin ?? data.botHasAdmin ?? data.botIsAdmin);
       let subscribers = Number(data.subscribers || 0);
       let title = data.title || data.username || String(chatId);
       let username = data.username || "";
@@ -178,9 +208,11 @@ router.get(
                    photo_url = $5,
                    subscribers = $6,
                    bot_has_admin = $7,
+                   is_bot_admin = $7,
                    permissions_verified = $7,
-                   status = $8,
-                   updated_at = $9
+                   sync_status = $8,
+                   status = $9,
+                   updated_at = $10
                WHERE id = $1`,
               [
                 docId,
@@ -190,6 +222,7 @@ router.get(
                 photoUrl,
                 subscribers,
                 botHasAdmin,
+                botHasAdmin ? "ok" : "bot_removed",
                 nextStatus,
                 nowTs
               ]
@@ -205,7 +238,9 @@ router.get(
                 await query(
                   `UPDATE ${Tables.CHANNELS}
                    SET bot_has_admin = FALSE,
+                       is_bot_admin = FALSE,
                        permissions_verified = FALSE,
+                       sync_status = 'bot_removed',
                        status = 'permission_lost',
                        updated_at = $2
                    WHERE id = $1`,
@@ -229,12 +264,17 @@ router.get(
           title,
           photoUrl,
           subscribers,
+          subscribersPrev24h: data.subscribersPrev24h,
+          subscribersDelta24h: data.subscribersDelta24h,
+          lastSyncedAt: data.lastSyncedAt,
+          syncStatus: data.syncStatus,
           cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: data.language || "ar",
           category: data.category || "other",
           status: currentStatus,
           botHasAdmin: true,
-          botIsAdmin: true
+          botIsAdmin: true,
+          isBotAdmin: true
         });
       }
     }
@@ -247,25 +287,39 @@ router.get(
   "/channels",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    const includeArchived = String(req.query.includeArchived || "").toLowerCase() === "true";
     const forceSync = isForceSyncRequested(req);
-    if (!forceSync) {
+    if (!forceSync && !includeArchived) {
       const cachedChannels = getCachedUserChannels(req.uid);
       if (cachedChannels) {
         return res.json({ channels: cachedChannels, platform: "TG Ads" });
       }
     }
 
-    const chRes = await query(
-      `SELECT id, chat_id, username, title, photo_url, subscribers, cpm_price,
+    const sql = includeArchived
+      ? `SELECT id, chat_id, username, title, photo_url, subscribers,
+              subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
+              is_bot_admin, sync_status, deleted_at, cpm_price,
               language, category, status, bot_has_admin, bot_is_admin,
               promo_post_sent, welcome_post_sent, total_views_delivered,
               total_earned, created_at, updated_at
        FROM ${Tables.CHANNELS}
        WHERE owner_id = $1
        ORDER BY COALESCE(updated_at, 0) DESC
-       LIMIT $2`,
-      [req.uid, USER_CHANNELS_QUERY_LIMIT]
-    );
+       LIMIT $2`
+      : `SELECT id, chat_id, username, title, photo_url, subscribers,
+              subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
+              is_bot_admin, sync_status, deleted_at, cpm_price,
+              language, category, status, bot_has_admin, bot_is_admin,
+              promo_post_sent, welcome_post_sent, total_views_delivered,
+              total_earned, created_at, updated_at
+       FROM ${Tables.CHANNELS}
+       WHERE owner_id = $1
+         AND deleted_at IS NULL
+       ORDER BY COALESCE(updated_at, 0) DESC
+       LIMIT $2`;
+
+    const chRes = await query(sql, [req.uid, USER_CHANNELS_QUERY_LIMIT]);
     const channels = chRes.rows
       .map((r) => {
         const data = mapChannelRow(r);
@@ -276,11 +330,18 @@ router.get(
           title: data.title,
           photoUrl: String(data.photoUrl || ""),
           subscribers: data.subscribers || 0,
+          subscribersPrev24h: data.subscribersPrev24h ?? data.subscribers ?? 0,
+          subscribersDelta24h: data.subscribersDelta24h ?? 0,
+          lastSyncedAt: data.lastSyncedAt || null,
+          syncStatus: data.syncStatus || "ok",
+          deletedAt: data.deletedAt || null,
+          isArchived: Boolean(data.isArchived),
           cpmPrice: data.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: data.language || "ar",
           category: data.category || "other",
           status: data.status,
-          botHasAdmin: Boolean(data.botHasAdmin ?? data.botIsAdmin),
+          botHasAdmin: Boolean(data.isBotAdmin ?? data.botHasAdmin ?? data.botIsAdmin),
+          isBotAdmin: Boolean(data.isBotAdmin ?? data.botHasAdmin ?? data.botIsAdmin),
           promoPostSent: Boolean(data.promoPostSent ?? data.welcomePostSent),
           totalViewsDelivered: data.totalViewsDelivered || 0,
           totalEarned: data.totalEarned || 0,
@@ -293,7 +354,9 @@ router.get(
           toTimeMs(b.createdAt || b.updatedAt) - toTimeMs(a.createdAt || a.updatedAt)
       );
 
-    setCachedUserChannels(req.uid, channels);
+    if (!includeArchived) {
+      setCachedUserChannels(req.uid, channels);
+    }
     res.json({ channels, platform: "TG Ads" });
   })
 );
@@ -325,7 +388,7 @@ router.post(
         const docId = String(chat.id);
         const existingRes = await query(
           `SELECT id, chat_id, owner_id, photo_url, cpm_price, language, category,
-                  status, bot_has_admin, bot_is_admin, updated_at
+                  status, bot_has_admin, bot_is_admin, is_bot_admin, deleted_at, updated_at
            FROM ${Tables.CHANNELS}
            WHERE id = $1 OR chat_id = $1
            LIMIT 1`,
@@ -336,9 +399,9 @@ router.post(
           const existingData = mapChannelRow(existingRes.rows[0]);
           const existingStatus = String(existingData.status || "").trim();
 
-          if (ALREADY_VERIFIED_STATUSES.has(existingStatus)) {
+          if (!existingData.deletedAt && ALREADY_VERIFIED_STATUSES.has(existingStatus)) {
             let isBotCurrentlyAdmin = Boolean(
-              existingData.botHasAdmin ?? existingData.botIsAdmin
+              existingData.isBotAdmin ?? existingData.botHasAdmin ?? existingData.botIsAdmin
             );
             const updatedAtMs = toTimeMs(existingData.updatedAt);
             const shouldCheckAdmin =
@@ -383,17 +446,19 @@ router.post(
 
           await query(
             `INSERT INTO ${Tables.CHANNELS} (
-              id, chat_id, username, title, photo_url, subscribers, owner_id,
-              cpm_price, language, category, status, onboarding_step,
+              id, chat_id, username, title, photo_url, subscribers,
+              subscribers_prev_24h, subscribers_delta_24h, is_bot_admin, sync_status,
+              owner_id, cpm_price, language, category, status, onboarding_step,
               bot_has_admin, permissions_verified, discovered_via_event,
               promo_post_sent, promo_message_id, total_views_delivered, total_earned,
               created_at, updated_at
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7,
-              $8, $9, $10, $11, $12,
-              $13, $14, $15,
-              $16, $17, $18, $19,
-              $20, $21
+              $1, $2, $3, $4, $5, $6,
+              $7, $8, $9, $10,
+              $11, $12, $13, $14, $15, $16,
+              $17, $18, $19,
+              $20, $21, $22, $23,
+              $24, $25
             )`,
             [
               channelData.id,
@@ -402,6 +467,10 @@ router.post(
               channelData.title,
               channelData.photoUrl,
               channelData.subscribers,
+              channelData.subscribersPrev24h,
+              channelData.subscribersDelta24h,
+              channelData.isBotAdmin,
+              channelData.syncStatus,
               channelData.ownerId,
               channelData.cpmPrice,
               channelData.language,
@@ -441,6 +510,8 @@ router.post(
                  cpm_price = $4,
                  language = $5,
                  category = $6,
+                 deleted_at = NULL,
+                 sync_status = 'pending',
                  updated_at = $7
              WHERE id = $1`,
             [
@@ -478,7 +549,7 @@ router.post(
         return res.json({ success: true, platform: "TG Ads", id: docId, channel: syncResult.channel });
       } catch (err) {
         if (err?.code === 429 || /429|too many requests|cooldown/i.test(String(err?.message || ""))) {
-          return next(createHttpError(429, err.message || "Too many requests"));
+          return next(createHttpError(429, err.message || "Too many requests", "RATE_LIMITED"));
         }
         return res.status(400).json({ error: err.message, platform: "TG Ads" });
       }
@@ -491,10 +562,11 @@ router.post(
     const nowTs = Date.now();
     await query(
       `INSERT INTO ${Tables.CHANNELS} (
-        id, chat_id, username, title, photo_url, subscribers, owner_id,
-        cpm_price, language, category, status, bot_has_admin, permissions_verified,
+        id, chat_id, username, title, photo_url, subscribers,
+        subscribers_prev_24h, subscribers_delta_24h, is_bot_admin, sync_status,
+        owner_id, cpm_price, language, category, status, bot_has_admin, permissions_verified,
         created_at, updated_at
-      ) VALUES ($1, $1, $2, $2, '', 0, $3, $4, 'ar', 'other', 'pending_admin', FALSE, FALSE, $5, $5)`,
+      ) VALUES ($1, $1, $2, $2, '', 0, 0, 0, FALSE, 'pending', $3, $4, 'ar', 'other', 'pending_admin', FALSE, FALSE, $5, $5)`,
       [newId, cleanUsername, req.uid, CONFIG.MIN_CPM_PRICE, nowTs]
     );
 
@@ -541,7 +613,7 @@ router.post(
     }
 
     let subscribers = data.subscribers || 0;
-    let botHasAdmin = Boolean(data.botHasAdmin ?? data.botIsAdmin);
+    let botHasAdmin = Boolean(data.isBotAdmin ?? data.botHasAdmin ?? data.botIsAdmin);
     let title = data.title;
     let username = String(data.username || "").trim().replace(/^@/, "");
     let chatType = "channel";
@@ -571,7 +643,9 @@ router.post(
              photo_url = $4,
              subscribers = $5,
              bot_has_admin = FALSE,
+             is_bot_admin = FALSE,
              permissions_verified = FALSE,
+             sync_status = 'not_found',
              status = 'rejected',
              rejection_reason = 'private_or_non_public_channel',
              updated_at = $6
@@ -595,7 +669,9 @@ router.post(
              category = $7,
              subscribers = $8,
              bot_has_admin = FALSE,
+             is_bot_admin = FALSE,
              permissions_verified = FALSE,
+             sync_status = 'bot_removed',
              status = 'permission_lost',
              updated_at = $9
          WHERE id = $1`,
@@ -631,7 +707,9 @@ router.post(
            language = $8,
            category = $9,
            bot_has_admin = TRUE,
+           is_bot_admin = TRUE,
            permissions_verified = TRUE,
+           sync_status = 'ok',
            status = $10,
            updated_at = $11
        WHERE id = $1`,
@@ -662,6 +740,7 @@ router.post(
       language,
       category,
       botHasAdmin: true,
+      isBotAdmin: true,
       status: nextStatus
     };
 
@@ -688,43 +767,70 @@ router.post(
 router.patch(
   "/channels/:id",
   telegramAuthMiddleware,
+  channelOwnerOrAdminMiddleware,
   asyncHandler(async (req, res) => {
-    const { id } = req.params;
-    const { cpmPrice, language, category } = req.body || {};
-    const chRes = await query(
-      `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
-      [String(id)]
-    );
-    if (chRes.rows.length === 0) {
-      return res.status(404).json({ error: "Channel not found", platform: "TG Ads" });
+    try {
+      const result = await updateChannelByOwner(req.params.id, req.body || {}, {
+        actorId: req.uid,
+        isAdmin: Boolean(req.isAdmin)
+      });
+      clearChannelsCache(req.channelRecord?.owner_id || req.uid);
+      return res.json({
+        ok: true,
+        channel: result.channel,
+        platform: "TG Ads"
+      });
+    } catch (err) {
+      return respondServiceError(res, err, "Failed to update channel");
     }
+  })
+);
 
-    const data = mapChannelRow(chRes.rows[0]);
-    const ownerId = String(data.ownerId || data.ownerTelegramId || "");
-    if (!req.isAdmin && ownerId !== req.uid) {
-      return res.status(403).json({ error: "غير مصرح لك بتعديل هذه القناة", platform: "TG Ads" });
+router.delete(
+  "/channels/:id",
+  telegramAuthMiddleware,
+  channelOwnerOrAdminMiddleware,
+  asyncHandler(async (req, res) => {
+    try {
+      const result = await deleteChannelByOwner(req.params.id, {
+        actorId: req.uid,
+        isAdmin: Boolean(req.isAdmin)
+      });
+      clearChannelsCache(req.channelRecord?.owner_id || req.uid);
+      return res.json({
+        ok: true,
+        archived: result.archived,
+        permanentDeletionAllowed: false,
+        channel: result.channel,
+        platform: "TG Ads"
+      });
+    } catch (err) {
+      return respondServiceError(res, err, "Failed to archive channel");
     }
+  })
+);
 
-    const nextCpm =
-      cpmPrice !== undefined
-        ? Math.min(CONFIG.MAX_CPM_PRICE, Math.max(CONFIG.MIN_CPM_PRICE, Number(cpmPrice)))
-        : data.cpmPrice;
-    const nextLang = language ? String(language) : data.language;
-    const nextCat = category ? String(category) : data.category;
-
-    const updRes = await query(
-      `UPDATE ${Tables.CHANNELS}
-       SET cpm_price = $2,
-           language = $3,
-           category = $4,
-           updated_at = $5
-       WHERE id = $1
-       RETURNING *`,
-      [data.id, nextCpm, nextLang, nextCat, Date.now()]
-    );
-
-    clearChannelsCache(req.uid);
-    return res.json({ channel: mapChannelRow(updRes.rows[0]), platform: "TG Ads" });
+router.post(
+  "/channels/:id/sync",
+  telegramAuthMiddleware,
+  channelOwnerOrAdminMiddleware,
+  asyncHandler(async (req, res) => {
+    try {
+      const syncResult = await syncChannelById(req.params.id, {
+        actorId: req.uid,
+        isAdmin: Boolean(req.isAdmin)
+      });
+      clearChannelsCache(req.channelRecord?.owner_id || req.uid);
+      return res.json({
+        ok: true,
+        valid: syncResult.valid,
+        skipped: Boolean(syncResult.skipped),
+        channel: syncResult.channel,
+        platform: "TG Ads"
+      });
+    } catch (err) {
+      return respondServiceError(res, err, "Failed to sync channel");
+    }
   })
 );
 
@@ -741,10 +847,13 @@ router.get(
     let verifiedBase = getCachedVerifiedChannels();
     if (!verifiedBase) {
       const chRes = await query(
-        `SELECT id, username, title, photo_url, subscribers, cpm_price,
-                language, category, bot_has_admin, bot_is_admin
+        `SELECT id, username, title, photo_url, subscribers,
+                subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
+                is_bot_admin, sync_status, cpm_price, language, category,
+                bot_has_admin, bot_is_admin
          FROM ${Tables.CHANNELS}
          WHERE status = 'approved'
+           AND deleted_at IS NULL
          LIMIT $1`,
         [VERIFIED_CHANNELS_QUERY_LIMIT]
       );
@@ -757,10 +866,15 @@ router.get(
           title: c.title,
           photoUrl: String(c.photoUrl || "").trim(),
           subscribers: c.subscribers || 0,
+          subscribersPrev24h: c.subscribersPrev24h ?? c.subscribers ?? 0,
+          subscribersDelta24h: c.subscribersDelta24h ?? 0,
+          lastSyncedAt: c.lastSyncedAt || null,
+          syncStatus: c.syncStatus || "ok",
           cpmPrice: c.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: c.language || "ar",
           category: c.category || "other",
-          botHasAdmin: Boolean(c.botHasAdmin ?? c.botIsAdmin)
+          botHasAdmin: Boolean(c.isBotAdmin ?? c.botHasAdmin ?? c.botIsAdmin),
+          isBotAdmin: Boolean(c.isBotAdmin ?? c.botHasAdmin ?? c.botIsAdmin)
         };
       });
 
