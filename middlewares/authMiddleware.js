@@ -1,7 +1,9 @@
+// middlewares/authMiddleware.js
 import crypto from "crypto";
 import { USER_ROLES, roundMoney, logSecurityEvent } from "../models.js";
 import { BOT_TOKEN, config, isUserAdmin } from "../config/envConfig.js";
 import { ensureUserDoc } from "../services/walletService.js";
+import { query, Tables } from "../config/neonConfig.js";
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
@@ -121,6 +123,142 @@ export const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
     });
     return res.status(403).json({ error: "Forbidden: Admin privileges required" });
   }
+  next();
+});
+
+function hasVerifiedAdminPrivileges(req) {
+  const providedKey = String(req.header("x-admin-key") || "").trim();
+  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
+  const hasVerifiedAdminSession = Boolean(
+    req.uid &&
+      isUserAdmin(req.uid) &&
+      req.isAdmin === true &&
+      req.userRole === USER_ROLES.ADMIN
+  );
+  return hasVerifiedAdminSession || hasValidApiKey;
+}
+
+function extractChannelLookupKey(req) {
+  const rawId =
+    req.params?.channelId ??
+    req.params?.id ??
+    req.body?.channelId ??
+    req.body?.channel_id ??
+    req.body?.chatId ??
+    req.body?.chat_id ??
+    req.query?.channelId ??
+    "";
+  return String(rawId || "").trim();
+}
+
+export async function verifyChannelOwnership(userId, channelOrId, options = {}) {
+  const actorId = String(userId || "").trim();
+  if (!actorId) {
+    return { allowed: false, code: "UNAUTHORIZED", status: 401, channel: null };
+  }
+
+  let channelRow = null;
+  if (channelOrId && typeof channelOrId === "object") {
+    channelRow = channelOrId;
+  } else {
+    const lookupKey = String(channelOrId || "").trim();
+    if (!lookupKey) {
+      return { allowed: false, code: "INVALID_CHANNEL_ID", status: 400, channel: null };
+    }
+    const res = await query(
+      `SELECT * FROM ${Tables.CHANNELS} WHERE CAST(id AS TEXT) = $1 OR CAST(chat_id AS TEXT) = $1 LIMIT 1`,
+      [lookupKey]
+    );
+    channelRow = res.rows?.[0] || null;
+  }
+
+  if (!channelRow) {
+    return { allowed: false, code: "CHANNEL_NOT_FOUND", status: 404, channel: null };
+  }
+
+  const ownerId = String(
+    channelRow.owner_id ?? channelRow.ownerId ?? channelRow.ownerTelegramId ?? ""
+  ).trim();
+  const isAdmin = Boolean(options.isAdmin);
+  const isOwner = Boolean(ownerId && ownerId === actorId);
+
+  if (!isOwner && !isAdmin) {
+    return {
+      allowed: false,
+      code: "CHANNEL_OWNERSHIP_REQUIRED",
+      status: 403,
+      channel: channelRow
+    };
+  }
+
+  const isDeleted = Boolean(channelRow.deleted_at || channelRow.deletedAt);
+  if (isDeleted && !options.allowArchived) {
+    return {
+      allowed: false,
+      code: "CHANNEL_ARCHIVED",
+      status: 409,
+      channel: channelRow
+    };
+  }
+
+  return {
+    allowed: true,
+    code: "OK",
+    status: 200,
+    channel: channelRow,
+    isOwner,
+    isAdmin
+  };
+}
+
+export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next) => {
+  const actorId = String(req.uid || req.tgUser?.id || "").trim();
+  const isAdmin = hasVerifiedAdminPrivileges(req);
+
+  if (!actorId && !isAdmin) {
+    await logSecurityEvent("CHANNEL_AUTH_MISSING", {
+      ip: req.ip,
+      path: req.path,
+      method: req.method
+    });
+    return res.status(401).json({ error: "Unauthorized session" });
+  }
+
+  const lookupKey = extractChannelLookupKey(req);
+  if (!lookupKey) {
+    return res.status(400).json({ error: "Channel identifier is required" });
+  }
+
+  const allowArchived = Boolean(req.body?.allowArchived === true || req.query?.includeArchived === "true");
+  const check = await verifyChannelOwnership(actorId, lookupKey, {
+    isAdmin,
+    allowArchived
+  });
+
+  if (!check.allowed) {
+    if (check.status === 403) {
+      await logSecurityEvent("CHANNEL_OWNERSHIP_VIOLATION", {
+        userId: actorId,
+        channelId: lookupKey,
+        ownerId: check.channel?.owner_id || null,
+        ip: req.ip,
+        path: req.path,
+        method: req.method
+      });
+    }
+    return res.status(check.status).json({
+      error:
+        check.status === 403
+          ? "Forbidden: You do not own this channel"
+          : check.status === 404
+            ? "Channel not found"
+            : "Channel is archived or unavailable",
+      code: check.code
+    });
+  }
+
+  req.channelRecord = check.channel;
+  req.isChannelOwner = Boolean(check.isOwner);
   next();
 });
 
