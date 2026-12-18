@@ -22,6 +22,7 @@ import {
   VIEWS_CHECK_CHAT_ID,
   MEDIA_STORAGE_CHAT_ID,
   VIEWS_SYNC_BATCH_SIZE,
+  TG_RATE_LIMIT_CONFIG,
   sanitizeEnvId
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
@@ -40,15 +41,96 @@ import {
 
 const DEFAULT_QUERY_LIMIT = 200;
 const MAX_VIEWS_SYNC_BATCH_LIMIT = 25;
-const MAX_FORWARD_VIEW_RETRIES = 2;
+const MAX_FORWARD_VIEW_RETRIES = 1;
 const FORWARD_VIEW_RETRY_DELAY_MS = 600;
-const EMBED_VIEWS_FETCH_TIMEOUT_MS = 7000;
+const EMBED_VIEWS_FETCH_TIMEOUT_MS = Math.min(
+  7000,
+  Number(TG_RATE_LIMIT_CONFIG.requestTimeoutMs || 7000)
+);
 const EMBED_USER_AGENT =
   "Mozilla/5.0 (compatible; TGAds-ViewsSync/1.0; +https://t.me)";
+
+// كاش محدود بـ TTL لمنع إغراق Telegram API أو صفحة embed عند المزامنة المتكررة
+const VIEW_CACHE_TTL_MS = Math.max(
+  30000,
+  Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000) * 2
+);
+const VIEW_CACHE_MAX_ENTRIES = Math.min(
+  2500,
+  Number(TG_RATE_LIMIT_CONFIG.cacheMaxEntries || 2000)
+);
+const MIN_LOG_RESYNC_INTERVAL_MS = 45000;
+const BATCH_INTER_ITEM_DELAY_MS = Math.max(
+  50,
+  Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150)
+);
+const SYNC_TIME_BUDGET_MS = Math.max(
+  8000,
+  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 25000)
+);
+
+const viewFetchCache = new Map();
+const viewCooldowns = new Map();
+const inFlightViewFetches = new Map();
 
 function sleepMs(ms) {
   const delay = Math.max(0, Number(ms) || 0);
   return new Promise((resolve) => setTimeout(resolve, delay));
+}
+
+function pruneBoundedMap(map, maxEntries, now = Date.now()) {
+  for (const [key, entry] of map.entries()) {
+    const expiresAt = typeof entry === "number" ? entry : entry?.expiresAt;
+    if (!expiresAt || expiresAt <= now) {
+      map.delete(key);
+    }
+  }
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (!oldestKey) break;
+    map.delete(oldestKey);
+  }
+}
+
+function getViewCooldownRemainingMs(key) {
+  const now = Date.now();
+  pruneBoundedMap(viewCooldowns, VIEW_CACHE_MAX_ENTRIES, now);
+  const expiresAt = viewCooldowns.get(key);
+  if (!expiresAt || expiresAt <= now) return 0;
+  return expiresAt - now;
+}
+
+function recordViewCooldownFromError(key, err) {
+  const code = err?.code ?? err?.statusCode;
+  const msg = String(err?.message || "");
+  if (code !== 429 && !/429|too many requests|retry after/i.test(msg)) {
+    return 0;
+  }
+  const match = msg.match(/retry after (\d+)/i);
+  const rawSec = Number(err?.retryAfter) || (match && match[1] ? Number(match[1]) : 0);
+  const clampedSec = Math.min(
+    Number(TG_RATE_LIMIT_CONFIG.maxRetryAfterSeconds || 60),
+    Math.max(Number(TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds || 2), rawSec || 5)
+  );
+  viewCooldowns.set(key, Date.now() + clampedSec * 1000);
+  pruneBoundedMap(viewCooldowns, VIEW_CACHE_MAX_ENTRIES);
+  return clampedSec;
+}
+
+function getCachedViewResult(key) {
+  const now = Date.now();
+  pruneBoundedMap(viewFetchCache, VIEW_CACHE_MAX_ENTRIES, now);
+  const entry = viewFetchCache.get(key);
+  if (!entry || entry.expiresAt <= now) return null;
+  return entry.value;
+}
+
+function setCachedViewResult(key, value) {
+  viewFetchCache.set(key, {
+    value,
+    expiresAt: Date.now() + VIEW_CACHE_TTL_MS
+  });
+  pruneBoundedMap(viewFetchCache, VIEW_CACHE_MAX_ENTRIES);
 }
 
 function parseJsonSafe(rawValue, fallback = {}) {
@@ -286,7 +368,7 @@ export async function buildTelegramMediaInput(mediaUrl, mediaType = "photo") {
 
   if (tgFilePath) {
     if (!BOT_TOKEN) {
-      throw new Error("BOT_TOKEN is not configured");
+      throw new Error("BOT_TOKEN is not configured for TG Ads");
     }
     const tgFileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${tgFilePath}`;
     const tgRes = await fetch(tgFileUrl);
@@ -320,11 +402,11 @@ export async function buildTelegramMediaInput(mediaUrl, mediaType = "photo") {
 
 export async function saveBufferToStorage(buffer, filePath, contentType) {
   if (!BOT_TOKEN) {
-    throw new Error("BOT_TOKEN غير مضبوط لرفع الملفات عبر تيليجرام");
+    throw new Error("BOT_TOKEN غير مضبوط لرفع الملفات عبر TG Ads");
   }
   if (!MEDIA_STORAGE_CHAT_ID) {
     throw new Error(
-      "لم تتوفر دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID) لرفع الملفات عبر تيليجرام"
+      "لم تتوفر دردشة تخزين (MEDIA_STORAGE_CHAT_ID أو VIEWS_CHECK_CHAT_ID أو OWNER_ID) لرفع الملفات عبر TG Ads"
     );
   }
 
@@ -349,12 +431,12 @@ export async function saveBufferToStorage(buffer, filePath, contentType) {
   }
 
   if (!fileId) {
-    throw new Error("فشل استخراج معرف الملف من استجابة تيليجرام");
+    throw new Error("فشل استخراج معرف الملف من استجابة TG Ads");
   }
 
   const fileInfo = await telegramApi("getFile", { file_id: fileId });
   if (!fileInfo?.file_path) {
-    throw new Error("فشل الحصول على مسار الملف file_path من تيليجرام");
+    throw new Error("فشل الحصول على مسار الملف file_path من TG Ads");
   }
 
   return {
@@ -1232,18 +1314,15 @@ export async function fetchForwardedMessageViews(
   channelChatId,
   messageId,
   logId = "",
-  channelUsername = ""
+  channelUsername = "",
+  options = {}
 ) {
   const safeLogId = String(logId || "").trim() || "unknown_log";
   const safeChatId = String(channelChatId ?? "").trim() || "unknown_chat";
   const safeMessageId = String(messageId ?? "").trim() || "unknown_msg";
-  const rawCheckChatId = String(VIEWS_CHECK_CHAT_ID ?? "").trim();
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
 
   if (!checkChatId) {
-    console.warn(
-      `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, rawCheckChatId=${rawCheckChatId || "empty"}): VIEWS_CHECK_CHAT_ID is missing or invalid; skipping forwarded view check.`
-    );
     return {
       views: null,
       deletedFromChannel: false,
@@ -1257,9 +1336,6 @@ export async function fetchForwardedMessageViews(
     const invalidReason = !chatIdValid
       ? "invalid_channel_chat_id"
       : "invalid_message_id";
-    console.warn(
-      `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, chatIdValid=${chatIdValid}, messageIdValid=${messageIdValid}): Invalid channelChatId or messageId before forwardMessage; skipping with reason=${invalidReason}.`
-    );
     return {
       views: null,
       deletedFromChannel: false,
@@ -1272,118 +1348,168 @@ export async function fetchForwardedMessageViews(
   const normalizedMessageId =
     typeof messageId === "string" ? Number(messageId.trim()) : messageId;
 
-  const cleanUsername = sanitizeChannelUsernameForEmbed(channelUsername);
-  const canTryEmbedFallback =
-    Boolean(cleanUsername) &&
-    Number.isSafeInteger(normalizedMessageId) &&
-    normalizedMessageId > 0;
+  const cacheKey = `${String(normalizedChatId)}:${String(normalizedMessageId)}`;
+  const forceRefresh = Boolean(options?.forceRefresh);
 
-  let lastUnavailableSourceKind = "unknown";
-  let lastUnavailableResponseKeys = [];
-  let lastUnavailableRawViews = "undefined";
-  let lastTransientError = null;
-
-  for (let attempt = 0; attempt <= MAX_FORWARD_VIEW_RETRIES; attempt += 1) {
-    let forwarded = null;
-    try {
-      forwarded = await telegramApi("forwardMessage", {
-        chat_id: checkChatId,
-        from_chat_id: normalizedChatId,
-        message_id: normalizedMessageId,
-        disable_notification: true
-      });
-
-      const parsedViews = parseNonNegativeIntSafe(forwarded?.views);
-      if (parsedViews !== null) {
-        return {
-          views: parsedViews,
-          deletedFromChannel: false,
-          reason: "ok"
-        };
-      }
-
-      lastUnavailableSourceKind = detectForwardedSourceKind(forwarded);
-      lastUnavailableResponseKeys =
-        forwarded && typeof forwarded === "object" ? Object.keys(forwarded) : [];
-      lastUnavailableRawViews = String(forwarded?.views);
-
-      if (attempt < MAX_FORWARD_VIEW_RETRIES) {
-        await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
-        continue;
-      }
-
-      console.warn(
-        `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}, sourceKind=${lastUnavailableSourceKind}, rawViews=${lastUnavailableRawViews}, responseKeys=[${lastUnavailableResponseKeys.join(", ")}]): Forwarded message returned no valid numeric views count; returning views_unavailable.`
-      );
-
-      if (canTryEmbedFallback) {
-        const embedViews = await fetchEmbedMessageViews(
-          cleanUsername,
-          normalizedMessageId,
-          safeLogId,
-          safeChatId
-        );
-        if (embedViews !== null) {
-          return {
-            views: embedViews,
-            deletedFromChannel: false,
-            reason: "ok"
-          };
-        }
-      }
-
-      return {
-        views: null,
-        deletedFromChannel: false,
-        reason: "views_unavailable"
-      };
-    } catch (err) {
-      const detailedErr = formatErrorDetails(err);
-      const errMsg = err?.message || String(err);
-      if (isTelegramMessageMissingError(errMsg) || isTelegramMessageMissingError(detailedErr)) {
-        console.warn(
-          `[TG Ads fetchForwardedMessageViews warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Original message appears deleted or missing on Telegram (${detailedErr}).`
-        );
-        return {
-          views: null,
-          deletedFromChannel: true,
-          reason: "message_missing"
-        };
-      }
-
-      lastTransientError = detailedErr;
-      if (attempt < MAX_FORWARD_VIEW_RETRIES) {
-        await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
-        continue;
-      }
-
-      console.error(
-        `[TG Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${lastTransientError}`
-      );
-      return {
-        views: null,
-        deletedFromChannel: false,
-        reason: "telegram_forward_error"
-      };
-    } finally {
-      if (forwarded?.message_id) {
-        await telegramApi("deleteMessage", {
-          chat_id: checkChatId,
-          message_id: forwarded.message_id
-        }).catch((cleanupErr) => {
-          console.warn(
-            `[TG Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
-          );
-        });
-      }
+  if (!forceRefresh) {
+    const cached = getCachedViewResult(cacheKey);
+    if (cached) {
+      return { ...cached, cached: true };
     }
   }
 
-  return {
-    views: null,
-    deletedFromChannel: false,
-    reason: lastTransientError ? "telegram_forward_error" : "views_unavailable"
-  };
+  const cooldownMs = getViewCooldownRemainingMs(cacheKey);
+  if (cooldownMs > 0) {
+    const cached = getCachedViewResult(cacheKey);
+    if (cached) {
+      return { ...cached, cached: true, reason: "retry_after_cooldown_cached" };
+    }
+    return {
+      views: null,
+      deletedFromChannel: false,
+      skipped: true,
+      retryAfterSeconds: Math.ceil(cooldownMs / 1000),
+      reason: "retry_after_cooldown"
+    };
+  }
+
+  if (inFlightViewFetches.has(cacheKey)) {
+    return inFlightViewFetches.get(cacheKey);
+  }
+
+  const fetchTask = (async () => {
+    const cleanUsername = sanitizeChannelUsernameForEmbed(channelUsername);
+    const canTryEmbedFallback =
+      Boolean(cleanUsername) &&
+      Number.isSafeInteger(normalizedMessageId) &&
+      normalizedMessageId > 0;
+
+    let lastUnavailableSourceKind = "unknown";
+    let lastUnavailableResponseKeys = [];
+    let lastUnavailableRawViews = "undefined";
+    let lastTransientError = null;
+
+    for (let attempt = 0; attempt <= MAX_FORWARD_VIEW_RETRIES; attempt += 1) {
+      let forwarded = null;
+      try {
+        forwarded = await telegramApi("forwardMessage", {
+          chat_id: checkChatId,
+          from_chat_id: normalizedChatId,
+          message_id: normalizedMessageId,
+          disable_notification: true
+        });
+
+        const parsedViews = parseNonNegativeIntSafe(forwarded?.views);
+        if (parsedViews !== null) {
+          const result = {
+            views: parsedViews,
+            deletedFromChannel: false,
+            reason: "ok"
+          };
+          setCachedViewResult(cacheKey, result);
+          return result;
+        }
+
+        lastUnavailableSourceKind = detectForwardedSourceKind(forwarded);
+        lastUnavailableResponseKeys =
+          forwarded && typeof forwarded === "object" ? Object.keys(forwarded) : [];
+        lastUnavailableRawViews = String(forwarded?.views);
+
+        if (attempt < MAX_FORWARD_VIEW_RETRIES) {
+          await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
+          continue;
+        }
+
+        if (canTryEmbedFallback) {
+          const embedViews = await fetchEmbedMessageViews(
+            cleanUsername,
+            normalizedMessageId,
+            safeLogId,
+            safeChatId
+          );
+          if (embedViews !== null) {
+            const result = {
+              views: embedViews,
+              deletedFromChannel: false,
+              reason: "ok"
+            };
+            setCachedViewResult(cacheKey, result);
+            return result;
+          }
+        }
+
+        const unavailableResult = {
+          views: null,
+          deletedFromChannel: false,
+          reason: "views_unavailable"
+        };
+        setCachedViewResult(cacheKey, unavailableResult);
+        return unavailableResult;
+      } catch (err) {
+        const retryAfterSec = recordViewCooldownFromError(cacheKey, err);
+        if (retryAfterSec > 0) {
+          return {
+            views: null,
+            deletedFromChannel: false,
+            skipped: true,
+            retryAfterSeconds: retryAfterSec,
+            reason: "retry_after_cooldown"
+          };
+        }
+
+        const detailedErr = formatErrorDetails(err);
+        const errMsg = err?.message || String(err);
+        if (isTelegramMessageMissingError(errMsg) || isTelegramMessageMissingError(detailedErr)) {
+          const missingResult = {
+            views: null,
+            deletedFromChannel: true,
+            reason: "message_missing"
+          };
+          setCachedViewResult(cacheKey, missingResult);
+          return missingResult;
+        }
+
+        lastTransientError = detailedErr;
+        if (attempt < MAX_FORWARD_VIEW_RETRIES) {
+          await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
+          continue;
+        }
+
+        console.error(
+          `[TG Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${lastTransientError}`
+        );
+        return {
+          views: null,
+          deletedFromChannel: false,
+          reason: "telegram_forward_error"
+        };
+      } finally {
+        if (forwarded?.message_id) {
+          await telegramApi("deleteMessage", {
+            chat_id: checkChatId,
+            message_id: forwarded.message_id
+          }).catch((cleanupErr) => {
+            console.warn(
+              `[TG Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
+            );
+          });
+        }
+      }
+    }
+
+    return {
+      views: null,
+      deletedFromChannel: false,
+      reason: lastTransientError ? "telegram_forward_error" : "views_unavailable"
+    };
+  })().finally(() => {
+    if (inFlightViewFetches.get(cacheKey) === fetchTask) {
+      inFlightViewFetches.delete(cacheKey);
+    }
+  });
+
+  inFlightViewFetches.set(cacheKey, fetchTask);
+  return fetchTask;
 }
 
 async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncReason = null, currentViewsValue = null) {
@@ -1450,6 +1576,7 @@ async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncRea
 
 export async function syncViewsAndSettle() {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
+  const syncStartedAt = Date.now();
 
   if (!BOT_TOKEN) {
     console.warn(
@@ -1492,12 +1619,14 @@ export async function syncViewsAndSettle() {
 
   let syncedLogs = 0;
   let failedLogs = 0;
+  let skippedRecentOrCooldownLogs = 0;
   let unavailableViewLogs = 0;
   const exhaustedCampaignIds = new Set();
   const rewardUnlockedNotifications = new Map();
   const campaignCache = new Map();
   const channelCache = new Map();
 
+  const nowCheckMs = Date.now();
   const eligibleLogs = logsRes.rows
     .map((row) => ({ rawRow: row, data: mapPostLogRow(row) }))
     .filter(({ data }) => {
@@ -1514,10 +1643,20 @@ export async function syncViewsAndSettle() {
     .slice(0, batchLimit);
 
   for (const { rawRow, data: log } of eligibleLogs) {
+    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
+      break;
+    }
+
     const campaignId = String(log.campaignId || "").trim();
     const channelId = String(log.channelId || "").trim();
     if (!campaignId || !channelId) continue;
     if (exhaustedCampaignIds.has(campaignId)) continue;
+
+    const lastCheckedMs = toTimeMs(log.lastCheckedAt ?? log.lastViewSyncAt ?? 0);
+    if (lastCheckedMs > 0 && nowCheckMs - lastCheckedMs < MIN_LOG_RESYNC_INTERVAL_MS) {
+      skippedRecentOrCooldownLogs += 1;
+      continue;
+    }
 
     try {
       let campaign = campaignCache.get(campaignId);
@@ -1562,9 +1701,6 @@ export async function syncViewsAndSettle() {
       }
 
       if (!campaign || !channel) {
-        console.warn(
-          `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Missing campaign (${campaignId}) or channel (${channelId}); skipping.`
-        );
         continue;
       }
 
@@ -1589,9 +1725,6 @@ export async function syncViewsAndSettle() {
       const channelStatusLower = String(channel.status || "").toLowerCase();
       const hasAdmin = Boolean(channel.botHasAdmin ?? channel.botIsAdmin);
       if (channelStatusLower !== "approved" || !hasAdmin || !channel.chatId) {
-        console.warn(
-          `[TG Ads syncViewsAndSettle warning] (log=${log.id}, channel=${channelId}): Channel not eligible (status=${channel.status}, admin=${hasAdmin}, chatId=${channel.chatId}).`
-        );
         continue;
       }
 
@@ -1605,6 +1738,7 @@ export async function syncViewsAndSettle() {
       const {
         views: forwardedViews,
         deletedFromChannel,
+        skipped: fetchSkipped,
         reason: fetchReason
       } = await fetchForwardedMessageViews(
         channel.chatId,
@@ -1614,6 +1748,11 @@ export async function syncViewsAndSettle() {
       );
 
       const attemptTimestamp = Date.now();
+
+      if (fetchSkipped) {
+        skippedRecentOrCooldownLogs += 1;
+        continue;
+      }
 
       if (deletedFromChannel) {
         const baseExtra = parseJsonSafe(rawRow.extra, {});
@@ -1658,19 +1797,12 @@ export async function syncViewsAndSettle() {
         currentViews = Math.max(previousRecordedViews, cumulativeViews, currentViews);
       } else {
         unavailableViewLogs += 1;
-        console.info(
-          `[TG Ads syncViewsAndSettle info] (log=${log.id}, campaign=${campaignId}, channel=${channelId}, chatId=${channel.chatId}, messageId=${log.messageId}): Views unavailable (${effectiveReason}); recording sync attempt without fabricating views or freezing settlement queue.`
-        );
         await touchPostLogViewSyncTimestamps(
           log.id,
           attemptTimestamp,
           effectiveReason,
           currentViews
-        ).catch((touchErr) => {
-          console.warn(
-            `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Failed updating lastCheckedAt/lastViewSyncAt after unavailable views -> ${touchErr?.message || touchErr}`
-          );
-        });
+        ).catch(() => {});
         continue;
       }
 
@@ -1681,11 +1813,7 @@ export async function syncViewsAndSettle() {
           attemptTimestamp,
           null,
           currentViews
-        ).catch((touchErr) => {
-          console.warn(
-            `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Failed updating lastCheckedAt/lastViewSyncAt -> ${touchErr?.message || touchErr}`
-          );
-        });
+        ).catch(() => {});
         continue;
       }
 
@@ -1708,9 +1836,6 @@ export async function syncViewsAndSettle() {
         ]);
 
         if (logTxRes.rows.length === 0 || campTxRes.rows.length === 0 || chTxRes.rows.length === 0) {
-          console.warn(
-            `[TG Ads syncViewsAndSettle warning] (log=${log.id}): Missing locked row in post_logs/campaigns/channels during transaction.`
-          );
           return;
         }
 
@@ -2179,6 +2304,10 @@ export async function syncViewsAndSettle() {
       if (budgetExhausted && campaignId) {
         exhaustedCampaignIds.add(campaignId);
       }
+
+      if (BATCH_INTER_ITEM_DELAY_MS > 0) {
+        await sleepMs(BATCH_INTER_ITEM_DELAY_MS);
+      }
     } catch (logErr) {
       failedLogs += 1;
       console.error(
@@ -2206,7 +2335,7 @@ export async function syncViewsAndSettle() {
       await sendSystemNotification(
         rewardInfo.advertiserId,
         "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉",
-        `تهانينا! تم استهلاك ميزانية حملتك "${rewardInfo.campaignTitle}" ($${rewardInfo.budgetUsd.toFixed(2)}) بالكامل. أصبحت مكافأتك بنسبة ${rewardInfo.rewardPercentage}% وقيمتها $${rewardInfo.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
+        `تهانينا! تم استهلاك ميزانية حملتك "${rewardInfo.campaignTitle}" ($${rewardInfo.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${rewardInfo.rewardPercentage}% وقيمتها $${rewardInfo.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
         "reward"
       );
     } catch (notifyErr) {
@@ -2220,6 +2349,7 @@ export async function syncViewsAndSettle() {
   return {
     syncedLogs,
     failedLogs,
+    skippedRecentOrCooldownLogs,
     unavailableViewLogs,
     status: failedLogs > 0 ? "partial_error" : "ok"
   };
