@@ -14,7 +14,8 @@ export const CONFIG = {
   MIN_WITHDRAWAL: config.minWithdrawalUsd,
   WITHDRAWAL_FEE: config.withdrawalFeeUsd,
   CHANNEL_POLL_INTERVAL_MS: config.channelPollIntervalMs,
-  INIT_DATA_MAX_AGE_SECONDS: config.initDataMaxAgeSeconds
+  INIT_DATA_MAX_AGE_SECONDS: config.initDataMaxAgeSeconds,
+  CHANNEL_SYNC_INTERVAL_HOURS: 24
 };
 
 export const WALLET_CONSTANTS = {
@@ -102,7 +103,16 @@ export const CHANNEL_STATUS = {
   APPROVED: "approved",
   REJECTED: "rejected",
   PERMISSION_LOST: "permission_lost",
-  BOT_REMOVED: "bot_removed"
+  BOT_REMOVED: "bot_removed",
+  ARCHIVED: "archived"
+};
+
+export const CHANNEL_SYNC_STATUS = {
+  OK: "ok",
+  PENDING: "pending",
+  BOT_REMOVED: "bot_removed",
+  NOT_FOUND: "not_found",
+  ERROR: "error"
 };
 
 export const CAMPAIGN_STATUS = {
@@ -165,6 +175,20 @@ function safeJsonParse(rawValue, fallback) {
   }
 }
 
+function toIsoOrNull(value) {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  const num = Number(value);
+  if (Number.isFinite(num) && num > 0) {
+    const date = new Date(num);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 export async function logSecurityEvent(eventType, details = {}) {
   try {
     const safeEventType = String(eventType || "unknown_security_event").trim();
@@ -208,6 +232,14 @@ function resolveChannelCategory(rawCategory) {
       c.en === normalized
   );
   return matched ? matched.id : normalized;
+}
+
+function normalizeSyncStatus(rawStatus, isBotAdmin = true) {
+  const val = String(rawStatus || "").trim().toLowerCase();
+  if (Object.values(CHANNEL_SYNC_STATUS).includes(val)) {
+    return val;
+  }
+  return isBotAdmin ? CHANNEL_SYNC_STATUS.OK : CHANNEL_SYNC_STATUS.BOT_REMOVED;
 }
 
 export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, startParam = "") {
@@ -438,6 +470,7 @@ export function createDetectedChannelRecord(input = {}) {
     discoveredByUserId: ownerId,
     botHasAdmin: hasAdmin,
     botIsAdmin: hasAdmin,
+    isBotAdmin: hasAdmin,
     permissionsVerified: Boolean(input.permissionsVerified ?? hasAdmin),
     discoveryStatus: input.discoveryStatus || CHANNEL_DISCOVERY_STATUS.DETECTED,
     currentStep: Number(input.currentStep || CHANNEL_ONBOARDING_STEPS.CONFIGURE_CHANNEL),
@@ -447,7 +480,16 @@ export function createDetectedChannelRecord(input = {}) {
 }
 
 export function createChannelSchema(input = {}) {
-  const subscribers = Number(input.subscribers ?? 0);
+  const subscribers = Math.max(0, Number(input.subscribers ?? 0) || 0);
+  const subscribersPrev24h = Math.max(
+    0,
+    Number(input.subscribersPrev24h ?? input.subscribers_prev_24h ?? subscribers) || 0
+  );
+  const subscribersDelta24h =
+    input.subscribersDelta24h !== undefined || input.subscribers_delta_24h !== undefined
+      ? Number(input.subscribersDelta24h ?? input.subscribers_delta_24h) || 0
+      : subscribers - subscribersPrev24h;
+
   const rawCpm = Number(input.cpmPrice ?? CONFIG.MIN_CPM_PRICE);
   const cpmPrice = roundMoney(
     Math.min(
@@ -464,11 +506,24 @@ export function createChannelSchema(input = {}) {
   const matchedCategory = resolveChannelCategory(input.category);
   const preservedPhotoUrl = String(input.photoUrl ?? input.photo ?? "").trim();
 
-  const botHasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
+  const botHasAdmin = Boolean(
+    input.botHasAdmin ?? input.botIsAdmin ?? input.isBotAdmin ?? input.is_bot_admin ?? true
+  );
   const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
   const onboardingStep = Number(
     input.onboardingStep ?? CHANNEL_ONBOARDING_STEPS.CONFIRM_REGISTRATION
   );
+  const deletedAt = toIsoOrNull(input.deletedAt ?? input.deleted_at ?? null);
+  const lastSyncedAt = toIsoOrNull(input.lastSyncedAt ?? input.last_synced_at ?? null);
+  const syncStatus = normalizeSyncStatus(
+    input.syncStatus ?? input.sync_status,
+    botHasAdmin
+  );
+
+  const resolvedStatus = deletedAt
+    ? CHANNEL_STATUS.ARCHIVED
+    : input.status ||
+      (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN);
 
   return {
     id: String(input.id || input.chatId || "").trim(),
@@ -477,14 +532,25 @@ export function createChannelSchema(input = {}) {
     title: String(input.title || "").trim(),
     photoUrl: preservedPhotoUrl,
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
+    subscribersPrev24h,
+    subscribers_prev_24h: subscribersPrev24h,
+    subscribersDelta24h,
+    subscribers_delta_24h: subscribersDelta24h,
+    lastSyncedAt,
+    last_synced_at: lastSyncedAt,
+    isBotAdmin: botHasAdmin,
+    is_bot_admin: botHasAdmin,
+    syncStatus,
+    sync_status: syncStatus,
+    deletedAt,
+    deleted_at: deletedAt,
+    isArchived: Boolean(deletedAt || resolvedStatus === CHANNEL_STATUS.ARCHIVED),
     ownerId,
     ownerTelegramId: ownerId,
     cpmPrice,
     language: matchedLanguage,
     category: matchedCategory,
-    status:
-      input.status ||
-      (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN),
+    status: resolvedStatus,
     onboardingStep,
     botHasAdmin,
     botIsAdmin: botHasAdmin,
@@ -503,21 +569,51 @@ export function createChannelSchema(input = {}) {
 
 export function mapChannelRow(row) {
   if (!row) return null;
-  const botHasAdmin = Boolean(row.bot_has_admin);
+  const rawBotAdmin =
+    row.is_bot_admin !== undefined && row.is_bot_admin !== null
+      ? Boolean(row.is_bot_admin)
+      : Boolean(row.bot_has_admin);
+  const botHasAdmin = rawBotAdmin;
   const promoPostSent = Boolean(row.promo_post_sent);
+  const subscribers = Number(row.subscribers || 0);
+  const subscribersPrev24h = Number(row.subscribers_prev_24h ?? subscribers);
+  const subscribersDelta24h =
+    row.subscribers_delta_24h !== undefined && row.subscribers_delta_24h !== null
+      ? Number(row.subscribers_delta_24h)
+      : subscribers - subscribersPrev24h;
+  const lastSyncedAt = toIsoOrNull(row.last_synced_at);
+  const deletedAt = toIsoOrNull(row.deleted_at);
+  const syncStatus = normalizeSyncStatus(row.sync_status, botHasAdmin);
+  const status = deletedAt
+    ? CHANNEL_STATUS.ARCHIVED
+    : row.status || CHANNEL_STATUS.PENDING_ADMIN;
+
   return {
     id: String(row.id),
     chatId: String(row.chat_id || row.id),
     username: row.username || "",
     title: row.title || "",
     photoUrl: row.photo_url || "",
-    subscribers: Number(row.subscribers || 0),
+    subscribers,
+    subscribersPrev24h,
+    subscribers_prev_24h: subscribersPrev24h,
+    subscribersDelta24h,
+    subscribers_delta_24h: subscribersDelta24h,
+    lastSyncedAt,
+    last_synced_at: lastSyncedAt,
+    isBotAdmin: botHasAdmin,
+    is_bot_admin: botHasAdmin,
+    syncStatus,
+    sync_status: syncStatus,
+    deletedAt,
+    deleted_at: deletedAt,
+    isArchived: Boolean(deletedAt || status === CHANNEL_STATUS.ARCHIVED),
     ownerId: row.owner_id || "",
     ownerTelegramId: row.owner_id || "",
     cpmPrice: roundMoney(row.cpm_price ?? CONFIG.MIN_CPM_PRICE),
     language: row.language || "ar",
     category: row.category || "other",
-    status: row.status || CHANNEL_STATUS.PENDING_ADMIN,
+    status,
     onboardingStep: Number(row.onboarding_step || CHANNEL_ONBOARDING_STEPS.CONFIRM_REGISTRATION),
     botHasAdmin,
     botIsAdmin: botHasAdmin,
@@ -532,6 +628,71 @@ export function mapChannelRow(row) {
     createdAt: Number(row.created_at || 0),
     updatedAt: Number(row.updated_at || 0)
   };
+}
+
+export function createChannelSnapshotRecord(input = {}) {
+  const subscribersCount = Math.max(
+    0,
+    Number(input.subscribersCount ?? input.subscribers_count ?? input.subscribers ?? 0) || 0
+  );
+  const subscribersDelta = Number(
+    input.subscribersDelta ?? input.subscribers_delta ?? 0
+  ) || 0;
+  const isBotAdmin = Boolean(
+    input.isBotAdmin ?? input.is_bot_admin ?? input.botHasAdmin ?? true
+  );
+  const syncStatus = normalizeSyncStatus(
+    input.syncStatus ?? input.sync_status,
+    isBotAdmin
+  );
+  const capturedAt = toIsoOrNull(input.capturedAt ?? input.captured_at) || new Date().toISOString();
+
+  return {
+    id: input.id ? String(input.id) : null,
+    channelId: String(input.channelId ?? input.channel_id ?? "").trim(),
+    title: String(input.title || "").trim(),
+    username: String(input.username || "").replace(/^@/, "").trim(),
+    subscribersCount,
+    subscribersDelta,
+    isBotAdmin,
+    syncStatus,
+    errorMessage: input.errorMessage ?? input.error_message ?? null,
+    capturedAt
+  };
+}
+
+export function mapChannelSnapshotRow(row) {
+  if (!row) return null;
+  return createChannelSnapshotRecord({
+    id: row.id,
+    channel_id: row.channel_id,
+    title: row.title,
+    username: row.username,
+    subscribers_count: row.subscribers_count,
+    subscribers_delta: row.subscribers_delta,
+    is_bot_admin: row.is_bot_admin,
+    sync_status: row.sync_status,
+    error_message: row.error_message,
+    captured_at: row.captured_at
+  });
+}
+
+export function canArchiveOrDeleteChannel(channel, activeCampaignsCount = 0) {
+  const count = Math.max(0, Number(activeCampaignsCount) || 0);
+  if (!channel) {
+    return { allowed: false, reason: "channel_not_found", activeCampaignsCount: 0 };
+  }
+  if (channel.deletedAt || channel.status === CHANNEL_STATUS.ARCHIVED) {
+    return { allowed: false, reason: "already_archived", activeCampaignsCount: count };
+  }
+  if (count > 0) {
+    return {
+      allowed: false,
+      reason: "active_campaigns_exist",
+      activeCampaignsCount: count
+    };
+  }
+  return { allowed: true, reason: null, activeCampaignsCount: 0 };
 }
 
 export function createCampaignSchema(input = {}) {
@@ -658,12 +819,16 @@ export function createCampaignSchema(input = {}) {
     totalViews: Number(input.stats?.totalViews ?? input.totalViews ?? 0),
     stats: {
       totalViews: Number(input.stats?.totalViews ?? input.totalViews ?? 0),
-      channelsPublished: Number(input.stats?.channelsPublished ?? 0),
+      channelsPublished: Number(statsChannelsPublished(input)),
       lastSyncAt: Number(input.stats?.lastSyncAt ?? Date.now())
     },
     createdAt: Number(input.createdAt ?? Date.now()),
     updatedAt: Number(input.updatedAt ?? Date.now())
   };
+}
+
+function statsChannelsPublished(input) {
+  return input.stats?.channelsPublished ?? 0;
 }
 
 export function mapCampaignRow(row) {
@@ -1103,7 +1268,7 @@ export function createSupportTicketSchema(input = {}) {
       id: `rep_${Date.now()}`,
       sender: "admin",
       senderId: input.repliedBy ? String(input.repliedBy).trim() : null,
-      senderName: String(input.repliedByName || "الإدارة").trim(),
+      senderName: String(r.repliedByName || "الإدارة").trim(),
       message: rawAdminReply,
       createdAt: input.repliedAt || input.updatedAt || nowIso
     });
