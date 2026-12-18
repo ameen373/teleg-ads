@@ -10,7 +10,14 @@ import {
 } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
 import { telegramApi } from "./telegramBot.js";
-import { sendSystemNotification } from "./botNotifications.js";
+import {
+  sendSystemNotification,
+  notifyChannelTitleChanged,
+  notifyChannelSubscriberDrop,
+  notifyChannelAdminAccessLost,
+  notifyChannelArchiveBlocked,
+  NOTIFICATION_TYPES
+} from "./botNotifications.js";
 import {
   buildOpenButtonMarkup,
   buildPlatformPromoText,
@@ -28,6 +35,8 @@ const VERIFIED_OR_REGISTERED_STATUSES = new Set([
   "pending_admin",
   "pending_review"
 ]);
+
+const SUBSCRIBER_DROP_ALERT_RATIO = 0.65; // تنبيه عند هبوط يتجاوز 35%
 
 const CHAT_META_CACHE_TTL_MS = Math.max(
   15000,
@@ -61,6 +70,40 @@ function setCachedChatMeta(channelId, value) {
     if (!oldestKey) break;
     chatMetaCache.delete(oldestKey);
   }
+}
+
+async function sendChannelsSummaryCommand(chatId, userId) {
+  const res = await query(
+    `SELECT id, title, username, subscribers, subscribers_delta_24h, status, is_bot_admin, bot_has_admin
+     FROM ${Tables.CHANNELS}
+     WHERE owner_id = $1 AND deleted_at IS NULL
+     ORDER BY COALESCE(updated_at, 0) DESC
+     LIMIT 10`,
+    [String(userId)]
+  );
+
+  if (!res.rows || res.rows.length === 0) {
+    await telegramApi("sendMessage", {
+      chat_id: chatId,
+      text: "لا توجد قنوات نشطة مسجلة لحسابك في TG Ads حالياً.",
+      parse_mode: "HTML"
+    });
+    return;
+  }
+
+  const lines = res.rows.map((r, idx) => {
+    const isAdmin = Boolean(r.is_bot_admin ?? r.bot_has_admin);
+    const delta = Number(r.subscribers_delta_24h || 0);
+    const deltaText = delta > 0 ? `+${delta}` : String(delta);
+    const adminBadge = isAdmin ? "أدمن ✅" : "بدون صلاحية ⚠️";
+    return `${idx + 1}. <b>${r.title || r.username || r.id}</b> — ${Number(r.subscribers || 0)} مشترك (${deltaText}/24h) | ${adminBadge}`;
+  });
+
+  await telegramApi("sendMessage", {
+    chat_id: chatId,
+    text: `📺 <b>قنواتك في TG Ads</b>\n\n${lines.join("\n")}`,
+    parse_mode: "HTML"
+  });
 }
 
 async function processBotMyChatMemberUpdate(update) {
@@ -100,7 +143,7 @@ async function processBotMyChatMemberUpdate(update) {
           String(actor.id),
           "تم رفض القناة الخاصة في TG Ads",
           `يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`,
-          "warning"
+          NOTIFICATION_TYPES.WARNING
         );
         await telegramApi("leaveChat", { chat_id: chat.id }).catch(() => {});
       }
@@ -111,7 +154,7 @@ async function processBotMyChatMemberUpdate(update) {
       const existingOwnerId = String(prev.ownerId || prev.ownerTelegramId || "").trim();
       const actorOwnerId = actor?.id ? String(actor.id).trim() : "";
       const prevStatus = String(prev.status || "").trim();
-      const prevStillHasAdmin = Boolean(prev.botHasAdmin ?? prev.botIsAdmin);
+      const prevStillHasAdmin = Boolean(prev.isBotAdmin ?? prev.botHasAdmin ?? prev.botIsAdmin);
       const isAlreadyVerified = VERIFIED_OR_REGISTERED_STATUSES.has(prevStatus);
 
       if (isAlreadyVerified && prevStillHasAdmin && hasAdmin) {
@@ -121,7 +164,7 @@ async function processBotMyChatMemberUpdate(update) {
             notifyTargetId,
             "القناة مسجلة ومُتحقق منها مسبقاً في TG Ads",
             `القناة "${prev.title || chat.title}" مسجلة ومُتحقق منها مسبقاً والبوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
-            "warning"
+            NOTIFICATION_TYPES.WARNING
           );
         }
         return;
@@ -192,17 +235,19 @@ async function processBotMyChatMemberUpdate(update) {
 
       await query(
         `INSERT INTO ${Tables.CHANNELS} (
-          id, chat_id, username, title, photo_url, subscribers, owner_id,
-          cpm_price, language, category, status, onboarding_step,
+          id, chat_id, username, title, photo_url, subscribers,
+          subscribers_prev_24h, subscribers_delta_24h, is_bot_admin, sync_status,
+          owner_id, cpm_price, language, category, status, onboarding_step,
           bot_has_admin, permissions_verified, discovered_via_event,
           promo_post_sent, promo_message_id, total_views_delivered, total_earned,
           created_at, updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11, $12,
-          $13, $14, TRUE,
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10,
+          $11, $12, $13, $14, $15, $16,
+          $17, $18, TRUE,
           FALSE, NULL, 0, 0,
-          $15, $16
+          $19, $20
         )
         ON CONFLICT (id) DO UPDATE SET
           username = EXCLUDED.username,
@@ -211,6 +256,7 @@ async function processBotMyChatMemberUpdate(update) {
           subscribers = EXCLUDED.subscribers,
           owner_id = COALESCE(NULLIF(${Tables.CHANNELS}.owner_id, ''), EXCLUDED.owner_id),
           bot_has_admin = EXCLUDED.bot_has_admin,
+          is_bot_admin = EXCLUDED.is_bot_admin,
           permissions_verified = EXCLUDED.permissions_verified,
           updated_at = EXCLUDED.updated_at`,
         [
@@ -220,6 +266,10 @@ async function processBotMyChatMemberUpdate(update) {
           newChannel.title,
           newChannel.photoUrl,
           newChannel.subscribers,
+          newChannel.subscribersPrev24h,
+          newChannel.subscribersDelta24h,
+          newChannel.isBotAdmin,
+          newChannel.syncStatus,
           newChannel.ownerId,
           newChannel.cpmPrice,
           newChannel.language,
@@ -251,16 +301,18 @@ async function processBotMyChatMemberUpdate(update) {
 
     let nextStatus = prev.status;
     if (!hasAdmin) {
-      if (prev.status !== "awaiting_setup" && prev.status !== "discovered") {
+      if (prev.status !== "awaiting_setup" && prev.status !== "discovered" && prev.status !== "archived") {
         nextStatus = "permission_lost";
       }
-    } else if (prev.status === "permission_lost") {
+    } else if (prev.status === "permission_lost" || prev.status === "bot_removed") {
       nextStatus =
         subscribersCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
     }
 
     const nextTitle = chatInfo.title || prev.title;
     const nextPhotoUrl = photoUrl || prev.photoUrl || "";
+    const prevSubscribers = Number(prev.subscribers || 0);
+    const delta24h = subscribersCount - Number(prev.subscribersPrev24h ?? prevSubscribers);
 
     await query(
       `UPDATE ${Tables.CHANNELS}
@@ -269,10 +321,13 @@ async function processBotMyChatMemberUpdate(update) {
            username = $4,
            photo_url = $5,
            subscribers = $6,
-           bot_has_admin = $7,
-           permissions_verified = $7,
-           status = $8,
-           updated_at = $9
+           subscribers_delta_24h = $7,
+           bot_has_admin = $8,
+           is_bot_admin = $8,
+           permissions_verified = $8,
+           sync_status = $9,
+           status = $10,
+           updated_at = $11
        WHERE id = $1`,
       [
         prev.id,
@@ -281,29 +336,58 @@ async function processBotMyChatMemberUpdate(update) {
         chat.username,
         nextPhotoUrl,
         subscribersCount,
+        delta24h,
         hasAdmin,
+        hasAdmin ? "ok" : "bot_removed",
         nextStatus,
         nowTs
       ]
     );
 
+    if (
+      ownerId &&
+      prev.title &&
+      nextTitle &&
+      prev.title.trim() !== nextTitle.trim()
+    ) {
+      await notifyChannelTitleChanged(ownerId, {
+        oldTitle: prev.title,
+        newTitle: nextTitle,
+        username: chat.username
+      });
+    }
+
+    if (
+      ownerId &&
+      prevSubscribers >= 100 &&
+      subscribersCount <= prevSubscribers * SUBSCRIBER_DROP_ALERT_RATIO
+    ) {
+      await notifyChannelSubscriberDrop(ownerId, {
+        title: nextTitle,
+        username: chat.username,
+        previousSubscribers: prevSubscribers,
+        currentSubscribers: subscribersCount,
+        delta: subscribersCount - prevSubscribers
+      });
+    }
+
     if (!hasAdmin) {
-      const wasAlreadyLost = prev.status === "permission_lost";
+      const wasAlreadyLost =
+        prev.status === "permission_lost" || prev.status === "bot_removed";
       if (
         ownerId &&
         !wasAlreadyLost &&
         prev.status !== "awaiting_setup" &&
-        prev.status !== "discovered"
+        prev.status !== "discovered" &&
+        prev.status !== "archived"
       ) {
-        await sendSystemNotification(
-          ownerId,
-          "تنبيه صلاحيات البوت في TG Ads",
-          `فقد البوت صلاحية النشر أو الإشراف في القناة "${nextTitle}". يرجى إعادة منح الصلاحيات لاستمرار استقبال الإعلانات.`,
-          "permission_warning"
-        );
+        await notifyChannelAdminAccessLost(ownerId, {
+          title: nextTitle,
+          username: chat.username
+        });
       }
     } else if (
-      prev.status === "permission_lost" &&
+      (prev.status === "permission_lost" || prev.status === "bot_removed") &&
       nextStatus === "approved" &&
       !prev.promoPostSent
     ) {
@@ -426,7 +510,9 @@ export async function telegramWebhookHandler(req, res, next) {
       const text = msg.text.trim();
       const userId = String(msg.from.id);
 
-      if (text.startsWith("/start") || text.startsWith("/help")) {
+      if (text.startsWith("/channels")) {
+        await sendChannelsSummaryCommand(msg.chat.id, userId);
+      } else if (text.startsWith("/start") || text.startsWith("/help")) {
         const parts = text.split(/\s+/);
         let referrerId = null;
         if (parts[1] && parts[1].startsWith("ref_")) {
@@ -462,7 +548,7 @@ export async function telegramWebhookHandler(req, res, next) {
               referrerId,
               "إحالة جديدة عبر رابطك في TG Ads",
               "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
-              "referral"
+              NOTIFICATION_TYPES.REFERRAL
             );
           }
         }
@@ -475,3 +561,5 @@ export async function telegramWebhookHandler(req, res, next) {
     return next(err);
   }
 }
+
+export { notifyChannelArchiveBlocked };
