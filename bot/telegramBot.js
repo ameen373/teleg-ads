@@ -1,8 +1,18 @@
-import { BOT_TOKEN } from "../config/envConfig.js";
+// bot/telegramBot.js
+import {
+  BOT_TOKEN,
+  TG_RATE_LIMIT_CONFIG
+} from "../config/envConfig.js";
 
-const TELEGRAM_API_TIMEOUT_MS = 15000;
+const TELEGRAM_API_TIMEOUT_MS = TG_RATE_LIMIT_CONFIG.requestTimeoutMs || 8000;
 const TELEGRAM_API_MAX_RETRIES = 2;
 const TELEGRAM_API_RETRY_BASE_DELAY_MS = 300;
+const MAX_CONCURRENT_REQUESTS = TG_RATE_LIMIT_CONFIG.maxConcurrentRequests || 8;
+const DEFAULT_RETRY_AFTER_SEC = TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds || 2;
+const MAX_RETRY_AFTER_SEC = TG_RATE_LIMIT_CONFIG.maxRetryAfterSeconds || 60;
+const BATCH_DELAY_MS = TG_RATE_LIMIT_CONFIG.batchDelayMs || 150;
+const COOLDOWN_MAX_ENTRIES = 2000;
+
 const RETRYABLE_NETWORK_CODES = new Set([
   "ECONNRESET",
   "ETIMEDOUT",
@@ -22,8 +32,112 @@ try {
 export const bot =
   BOT_TOKEN && TelegramBot ? new TelegramBot(BOT_TOKEN, { polling: false }) : null;
 
+// منع التكرار المتزامن (In-flight deduplication) وفترة تهدئة (Cooldown) بعد 429
+const inFlightRequests = new Map();
+const targetCooldowns = new Map();
+let activeRequestsCount = 0;
+const waitQueue = [];
+
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
+function acquireSlot() {
+  if (activeRequestsCount < MAX_CONCURRENT_REQUESTS) {
+    activeRequestsCount += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    waitQueue.push(resolve);
+  });
+}
+
+function releaseSlot() {
+  activeRequestsCount = Math.max(0, activeRequestsCount - 1);
+  const next = waitQueue.shift();
+  if (next) {
+    activeRequestsCount += 1;
+    next();
+  }
+}
+
+function pruneCooldownMap(now = Date.now()) {
+  for (const [key, expiresAt] of targetCooldowns.entries()) {
+    if (expiresAt <= now) {
+      targetCooldowns.delete(key);
+    }
+  }
+  while (targetCooldowns.size > COOLDOWN_MAX_ENTRIES) {
+    const oldestKey = targetCooldowns.keys().next().value;
+    if (!oldestKey) break;
+    targetCooldowns.delete(oldestKey);
+  }
+}
+
+function extractTargetKey(method, body) {
+  if (!body || typeof body !== "object" || (typeof FormData !== "undefined" && body instanceof FormData)) {
+    return `${method}:global`;
+  }
+  const chatId = body.chat_id ?? body.from_chat_id ?? body.user_id ?? "";
+  const messageId = body.message_id ?? "";
+  if (chatId !== "" && messageId !== "") {
+    return `${method}:${String(chatId)}:${String(messageId)}`;
+  }
+  if (chatId !== "") {
+    return `${method}:${String(chatId)}`;
+  }
+  return `${method}:global`;
+}
+
+function buildDedupeKey(method, body, isFormData) {
+  if (isFormData) return null;
+  const targetKey = extractTargetKey(method, body);
+  if (targetKey === `${method}:global`) return null;
+  const safeBody = body && typeof body === "object" ? body : {};
+  const sig = JSON.stringify({
+    text: safeBody.text ?? null,
+    caption: safeBody.caption ?? null,
+    reply_markup: safeBody.reply_markup ?? null
+  });
+  return `${targetKey}:${sig}`;
+}
+
+function getRemainingCooldownMs(targetKey) {
+  const now = Date.now();
+  pruneCooldownMap(now);
+  const expiresAt = targetCooldowns.get(targetKey);
+  if (!expiresAt || expiresAt <= now) return 0;
+  return expiresAt - now;
+}
+
+function setTargetCooldown(targetKey, retryAfterSec) {
+  const clampedSec = Math.min(
+    MAX_RETRY_AFTER_SEC,
+    Math.max(DEFAULT_RETRY_AFTER_SEC, Number(retryAfterSec) || DEFAULT_RETRY_AFTER_SEC)
+  );
+  const expiresAt = Date.now() + clampedSec * 1000;
+  targetCooldowns.set(targetKey, expiresAt);
+  pruneCooldownMap();
+  return clampedSec;
+}
+
+function parseRetryAfterSeconds(data, res) {
+  const fromParameters = Number(data?.parameters?.retry_after);
+  if (Number.isFinite(fromParameters) && fromParameters > 0) {
+    return fromParameters;
+  }
+  const headerVal = res?.headers?.get?.("retry-after");
+  const fromHeader = Number(headerVal);
+  if (Number.isFinite(fromHeader) && fromHeader > 0) {
+    return fromHeader;
+  }
+  const desc = String(data?.description || "");
+  const match = desc.match(/retry after (\d+)/i);
+  if (match && match[1]) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_RETRY_AFTER_SEC;
 }
 
 function getErrorCauseMessage(err) {
@@ -73,21 +187,29 @@ function isRetryableNetworkError(err) {
   return false;
 }
 
-export async function telegramApi(method, body = {}) {
-  if (!BOT_TOKEN) {
-    throw new Error("BOT_TOKEN is not configured");
-  }
-  if (!method || typeof method !== "string") {
-    throw new Error("Telegram API method is required");
-  }
-
-  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
-
+async function executeTelegramRequest(method, body, isFormData, targetKey) {
   for (let attempt = 0; attempt <= TELEGRAM_API_MAX_RETRIES; attempt++) {
+    const cooldownMs = getRemainingCooldownMs(targetKey);
+    if (cooldownMs > 0) {
+      if (cooldownMs <= MAX_RETRY_AFTER_SEC * 1000 && attempt < TELEGRAM_API_MAX_RETRIES) {
+        await sleep(Math.min(cooldownMs, 5000));
+      } else {
+        const coolErr = new Error(
+          `[TG Ads Telegram API] Cooldown active for ${targetKey} (${Math.ceil(cooldownMs / 1000)}s remaining)`
+        );
+        coolErr.code = 429;
+        coolErr.retryAfter = Math.ceil(cooldownMs / 1000);
+        coolErr.__nonRetryable = true;
+        throw coolErr;
+      }
+    }
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), TELEGRAM_API_TIMEOUT_MS);
 
     try {
+      await acquireSlot();
+
       const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
         method: "POST",
         signal: controller.signal,
@@ -104,15 +226,36 @@ export async function telegramApi(method, body = {}) {
       try {
         data = text ? JSON.parse(text) : null;
       } catch {
-        const parseErr = new Error(`Invalid JSON response from Telegram API on ${method}`);
+        const parseErr = new Error(`[TG Ads Telegram API] Invalid JSON response on ${method}`);
         parseErr.__nonRetryable = true;
         throw parseErr;
       }
 
+      if (res.status === 429 || data?.error_code === 429) {
+        const retryAfterSec = parseRetryAfterSeconds(data, res);
+        const appliedCooldownSec = setTargetCooldown(targetKey, retryAfterSec);
+        const rateErr = new Error(
+          data?.description || `Too Many Requests (429) on ${method}; retry after ${appliedCooldownSec}s`
+        );
+        rateErr.code = 429;
+        rateErr.retryAfter = appliedCooldownSec;
+        if (attempt < TELEGRAM_API_MAX_RETRIES && appliedCooldownSec <= 10) {
+          await sleep(appliedCooldownSec * 1000 + BATCH_DELAY_MS);
+          continue;
+        }
+        rateErr.__nonRetryable = true;
+        throw rateErr;
+      }
+
       if (!res.ok || !data || !data.ok) {
         const apiErr = new Error(data?.description || `Telegram API error on ${method}`);
+        apiErr.code = data?.error_code || res.status;
         apiErr.__nonRetryable = true;
         throw apiErr;
+      }
+
+      if (BATCH_DELAY_MS > 0 && waitQueue.length > 0) {
+        await sleep(BATCH_DELAY_MS);
       }
 
       return data.result;
@@ -130,16 +273,47 @@ export async function telegramApi(method, body = {}) {
 
       const detail = getErrorCauseMessage(err);
       if (err?.name === "AbortError") {
-        throw new Error(`Telegram API request timed out on ${method}: ${detail}`);
+        throw new Error(`[TG Ads Telegram API] Request timed out on ${method}: ${detail}`);
       }
-      throw new Error(`Telegram API fetch failed on ${method}: ${detail}`);
+      throw new Error(`[TG Ads Telegram API] Fetch failed on ${method}: ${detail}`);
     } finally {
       clearTimeout(timeoutId);
+      releaseSlot();
     }
   }
 }
 
+export async function telegramApi(method, body = {}) {
+  if (!BOT_TOKEN) {
+    throw new Error("BOT_TOKEN is not configured for TG Ads");
+  }
+  if (!method || typeof method !== "string") {
+    throw new Error("Telegram API method is required");
+  }
+
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
+  const targetKey = extractTargetKey(method, body);
+  const dedupeKey = buildDedupeKey(method, body, isFormData);
+
+  if (dedupeKey && inFlightRequests.has(dedupeKey)) {
+    return inFlightRequests.get(dedupeKey);
+  }
+
+  const promise = executeTelegramRequest(method, body, isFormData, targetKey);
+
+  if (dedupeKey) {
+    inFlightRequests.set(dedupeKey, promise);
+    promise.finally(() => {
+      if (inFlightRequests.get(dedupeKey) === promise) {
+        inFlightRequests.delete(dedupeKey);
+      }
+    });
+  }
+
+  return promise;
+}
+
 // روابط الملف:
-// يستورد من: ../config/envConfig.js (BOT_TOKEN) وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن).
+// يستورد من: ../config/envConfig.js (BOT_TOKEN, TG_RATE_LIMIT_CONFIG) وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن).
 // يصدّر: bot وtelegramApi.
 // يرتبط بـ: bot/botNotifications.js وbot/botCommands.js وservices/channelService.js وservices/campaignService.js وjobs/releaseEarningsJob.js وroutes/adminRoutes.js.
