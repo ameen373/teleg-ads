@@ -167,6 +167,11 @@ export const config = {
   cronSyncPath: CRON_SYNC_PATH,
   cronRunPath: CRON_RUN_PATH,
   cronSchedule: CRON_SCHEDULE,
+  viewsCheckChatId: VIEWS_CHECK_CHAT_ID,
+  viewsSyncBatchSize: Math.max(
+    1,
+    Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 20))
+  ),
   initDataMaxAgeSeconds: parsePositiveNumberEnv(
     process.env.INIT_DATA_MAX_AGE_SECONDS,
     86400
@@ -182,10 +187,7 @@ export const LIVE_STATS_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
   process.env.LIVE_STATS_SYNC_INTERVAL_MS,
   60 * 1000
 );
-export const VIEWS_SYNC_BATCH_SIZE = Math.max(
-  1,
-  Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 20))
-);
+export const VIEWS_SYNC_BATCH_SIZE = config.viewsSyncBatchSize;
 
 // حدود الكاش، التزامن، والمهل الزمنية الآمنة لـ Telegram API وVercel
 export const TG_RATE_LIMIT_CONFIG = {
@@ -217,8 +219,39 @@ export function isUserAdmin(uid) {
   return ADMIN_IDS.has(cleanId);
 }
 
+// التحقق من جاهزية متغيرات المزامنة والكرون دون كشف القيم السرية
+export function validateCronAndSyncEnv() {
+  const missing = [];
+  const warnings = [];
+
+  if (!DATABASE_URL) missing.push("DATABASE_URL");
+  if (!BOT_TOKEN) missing.push("BOT_TOKEN");
+  if (!CRON_SECRET) missing.push("CRON_SECRET");
+  if (!VIEWS_CHECK_CHAT_ID) warnings.push("VIEWS_CHECK_CHAT_ID");
+
+  if (
+    process.env.VIEWS_SYNC_BATCH_SIZE !== undefined &&
+    String(process.env.VIEWS_SYNC_BATCH_SIZE).trim() !== ""
+  ) {
+    const rawBatch = Number(stripWrappingQuotes(process.env.VIEWS_SYNC_BATCH_SIZE));
+    if (!Number.isFinite(rawBatch) || rawBatch < 1) {
+      warnings.push("VIEWS_SYNC_BATCH_SIZE (fallback applied)");
+    }
+  }
+
+  return {
+    ok: missing.length === 0,
+    missing,
+    warnings,
+    viewsCheckChatIdConfigured: Boolean(VIEWS_CHECK_CHAT_ID),
+    viewsSyncBatchSize: VIEWS_SYNC_BATCH_SIZE,
+    cronSecretConfigured: Boolean(CRON_SECRET)
+  };
+}
+
 // تشخيص غير حساس لحالة المتغيرات الأساسية (بدون كشف الأسرار)
 export function getEnvHealthSummary() {
+  const syncCheck = validateCronAndSyncEnv();
   return {
     platformName: PLATFORM_NAME,
     env: NODE_ENV,
@@ -233,6 +266,8 @@ export function getEnvHealthSummary() {
     cronSyncPath: CRON_SYNC_PATH,
     cronRunPath: CRON_RUN_PATH,
     hasCronSecret: Boolean(CRON_SECRET),
+    syncEnvMissing: syncCheck.missing,
+    syncEnvWarnings: syncCheck.warnings,
     hasAdminApiKey: Boolean(config.adminApiKey),
     adminCount: ADMIN_IDS.size
   };
