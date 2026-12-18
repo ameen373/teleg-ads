@@ -1,6 +1,12 @@
 // config/neonConfig.js
 import pg from "pg";
-import { DATABASE_URL, IS_VERCEL, dbConfig, parsePositiveNumberEnv } from "./envConfig.js";
+import {
+  DATABASE_URL,
+  IS_VERCEL,
+  dbConfig,
+  parsePositiveNumberEnv,
+  validateCronAndSyncEnv
+} from "./envConfig.js";
 
 const { Pool, types } = pg;
 
@@ -11,6 +17,22 @@ if (!globalForPg.__tgAdsPgTypeParsersRegistered) {
   types.setTypeParser(1700, (val) => (val === null ? null : Number(val)));
   types.setTypeParser(20, (val) => (val === null ? null : Number(val)));
   globalForPg.__tgAdsPgTypeParsersRegistered = true;
+}
+
+if (!globalForPg.__tgAdsSyncEnvValidated) {
+  const syncValidation = validateCronAndSyncEnv();
+  if (syncValidation.warnings.length > 0) {
+    console.warn(
+      "[TG Ads Sync Config Warning] Optional/fallback env items:",
+      syncValidation.warnings.join(", ")
+    );
+  }
+  if (IS_VERCEL && !syncValidation.cronSecretConfigured) {
+    console.warn(
+      "[TG Ads Cron Config Warning] CRON_SECRET is missing on Vercel."
+    );
+  }
+  globalForPg.__tgAdsSyncEnvValidated = true;
 }
 
 const CONNECTION_TIMEOUT_MS = parsePositiveNumberEnv(
@@ -153,6 +175,7 @@ export const pool = new Proxy(
 export const Tables = {
   USERS: "users",
   CHANNELS: "channels",
+  CHANNEL_SNAPSHOTS: "channel_snapshots",
   DETECTED_CHANNELS: "detected_channels",
   CAMPAIGNS: "campaigns",
   DRAFTS: "campaign_drafts",
