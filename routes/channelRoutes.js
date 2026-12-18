@@ -14,10 +14,7 @@ import {
   createChannelSchema
 } from "../services/channelService.js";
 import { toTimeMs, generateId } from "../services/walletService.js";
-import {
-  isForceSyncRequested,
-  triggerPassiveMonitoringIfDue
-} from "../jobs/releaseEarningsJob.js";
+import { isForceSyncRequested } from "../jobs/releaseEarningsJob.js";
 
 const router = express.Router();
 
@@ -250,8 +247,6 @@ router.get(
   "/channels",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    triggerPassiveMonitoringIfDue({ force: false }).catch(() => {});
-
     const forceSync = isForceSyncRequested(req);
     if (!forceSync) {
       const cachedChannels = getCachedUserChannels(req.uid);
