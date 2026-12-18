@@ -1,4 +1,5 @@
 // server.js
+import crypto from "crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -39,14 +40,33 @@ function extractCronSecret(req) {
   return headerSecret || bearerSecret || querySecret || "";
 }
 
+function timingSafeEqualString(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length === 0 || bufA.length !== bufB.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function authorizeCronRequest(req, res, next) {
   const configuredSecret = String(CRON_SECRET || process.env.CRON_SECRET || "").trim();
   if (!configuredSecret) {
+    if (config.isVercel) {
+      console.warn(
+        `[TG Ads Cron Auth Warning] CRON_SECRET is not configured on Vercel for ${req.method} ${req.originalUrl || req.url}`
+      );
+      return res.status(503).json({
+        ok: false,
+        platform: "TG Ads",
+        error: "CRON_SECRET is not configured"
+      });
+    }
     return next();
   }
 
   const providedSecret = extractCronSecret(req);
-  if (!providedSecret || providedSecret !== configuredSecret) {
+  if (!timingSafeEqualString(providedSecret, configuredSecret)) {
     console.warn(
       `[TG Ads Cron Auth Warning] Unauthorized cron attempt on ${req.method} ${req.originalUrl || req.url}`
     );
@@ -132,8 +152,12 @@ function createTgAdsApp() {
   app.post("/api/bot/webhook", telegramWebhookHandler);
   app.post("/webhook/telegram", telegramWebhookHandler);
 
-  app.all("/api/cron/sync", authorizeCronRequest, invokeCronSyncRoute);
-  app.all("/api/cron/run", authorizeCronRequest, invokeCronSyncRoute);
+  if (!globalForServer.__tgAdsCronRoutesRegistered) {
+    globalForServer.__tgAdsCronRoutesRegistered = true;
+    app.all("/api/cron/sync", authorizeCronRequest, invokeCronSyncRoute);
+    app.all("/api/cron/run", authorizeCronRequest, invokeCronSyncRoute);
+    app.post("/api/cron/channels-sync", authorizeCronRequest, invokeCronSyncRoute);
+  }
 
   // مسارات التطبيق الرئيسية لمنصة TG Ads
   app.use("/api", appRoutes);
