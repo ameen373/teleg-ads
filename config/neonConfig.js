@@ -13,14 +13,34 @@ if (!globalForPg.__tgAdsPgTypeParsersRegistered) {
   globalForPg.__tgAdsPgTypeParsersRegistered = true;
 }
 
-const STATEMENT_TIMEOUT_MS = parsePositiveNumberEnv(
-  process.env.PG_STATEMENT_TIMEOUT_MS,
-  IS_VERCEL ? 15000 : 30000
+const CONNECTION_TIMEOUT_MS = parsePositiveNumberEnv(
+  dbConfig.connectionTimeoutMillis,
+  IS_VERCEL ? 10000 : 10000
 );
 const LOCK_TIMEOUT_MS = parsePositiveNumberEnv(
   process.env.PG_LOCK_TIMEOUT_MS,
-  5000
+  IS_VERCEL ? 4000 : 5000
 );
+const STATEMENT_TIMEOUT_MS = Math.max(
+  LOCK_TIMEOUT_MS + 3000,
+  parsePositiveNumberEnv(
+    process.env.PG_STATEMENT_TIMEOUT_MS,
+    IS_VERCEL ? 12000 : 30000
+  )
+);
+const QUERY_TIMEOUT_MS = Math.max(
+  STATEMENT_TIMEOUT_MS + 2000,
+  parsePositiveNumberEnv(
+    process.env.PG_QUERY_TIMEOUT_MS,
+    STATEMENT_TIMEOUT_MS + 2000
+  )
+);
+const IDLE_TIMEOUT_MS = IS_VERCEL
+  ? Math.min(Math.max(1000, Number(dbConfig.idleTimeoutMillis) || 5000), 10000)
+  : Math.max(5000, Number(dbConfig.idleTimeoutMillis) || 30000);
+const POOL_MAX_CONNECTIONS = IS_VERCEL
+  ? Math.min(Math.max(1, Number(dbConfig.max) || 2), 3)
+  : Math.max(1, Number(dbConfig.max) || 10);
 
 export function sanitizeDbError(err) {
   const rawMsg = String(err?.message || "Database error");
@@ -29,6 +49,7 @@ export function sanitizeDbError(err) {
     : rawMsg.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, "[REDACTED_DATABASE_URL]");
   const sanitized = new Error(safeMsg);
   if (err?.code) sanitized.code = err.code;
+  if (err?.name) sanitized.name = err.name;
   if (err?.statusCode) sanitized.statusCode = err.statusCode;
   return sanitized;
 }
@@ -77,12 +98,14 @@ function createNeonPool() {
 
   const poolOptions = {
     connectionString: effectiveConnectionString,
-    max: dbConfig.max,
-    idleTimeoutMillis: dbConfig.idleTimeoutMillis,
-    connectionTimeoutMillis: dbConfig.connectionTimeoutMillis,
-    query_timeout: STATEMENT_TIMEOUT_MS,
+    max: POOL_MAX_CONNECTIONS,
+    idleTimeoutMillis: IDLE_TIMEOUT_MS,
+    connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+    query_timeout: QUERY_TIMEOUT_MS,
     statement_timeout: STATEMENT_TIMEOUT_MS,
     lock_timeout: LOCK_TIMEOUT_MS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
     allowExitOnIdle: IS_VERCEL,
     ssl: resolveSslConfig()
   };
@@ -95,7 +118,11 @@ function createNeonPool() {
 
   poolInstance.on("error", (err) => {
     const safeErr = sanitizeDbError(err);
-    console.error("[TG Ads Neon Pool Error]:", safeErr.message);
+    const meta = [safeErr.name, safeErr.code].filter(Boolean).join("/");
+    console.error(
+      `[TG Ads Neon Pool Error]${meta ? ` (${meta})` : ""}:`,
+      safeErr.message
+    );
   });
 
   return poolInstance;
