@@ -1,3 +1,4 @@
+// routes/appRoutes.js
 import path from "path";
 import express from "express";
 import {
@@ -24,8 +25,27 @@ import { triggerPassiveMonitoringIfDue } from "../jobs/releaseEarningsJob.js";
 
 const router = express.Router();
 
+const TELEGRAM_FILE_TIMEOUT_MS = 8000;
+const RELEASE_EARNINGS_THROTTLE_MS = 60 * 1000;
+const lastEarningsReleaseAt = new Map();
+
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+function shouldReleaseEarningsForUser(uid, nowMs = Date.now()) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return false;
+  const lastAt = Number(lastEarningsReleaseAt.get(cleanUid) || 0);
+  if (nowMs - lastAt < RELEASE_EARNINGS_THROTTLE_MS) {
+    return false;
+  }
+  lastEarningsReleaseAt.set(cleanUid, nowMs);
+  if (lastEarningsReleaseAt.size > 2000) {
+    const oldestKey = lastEarningsReleaseAt.keys().next().value;
+    if (oldestKey) lastEarningsReleaseAt.delete(oldestKey);
+  }
+  return true;
+}
 
 router.use((_req, res, next) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
@@ -47,12 +67,26 @@ router.get(
       rawPath.startsWith("http") ||
       rawPath.startsWith("/")
     ) {
-      return res.status(400).json({ error: "Invalid file path" });
+      return res.status(400).json({ error: "Invalid file path", platform: "TG Ads" });
     }
     const tgFileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${rawPath}`;
-    const tgRes = await fetch(tgFileUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TELEGRAM_FILE_TIMEOUT_MS);
+
+    let tgRes;
+    try {
+      tgRes = await fetch(tgFileUrl, { signal: controller.signal });
+    } catch (err) {
+      const timeoutErr = new Error("Telegram file request timed out");
+      timeoutErr.statusCode = 504;
+      timeoutErr.name = err?.name === "AbortError" ? "AbortError" : err?.name || "Error";
+      throw timeoutErr;
+    } finally {
+      clearTimeout(timer);
+    }
+
     if (!tgRes.ok) {
-      return res.status(404).json({ error: "File not found" });
+      return res.status(404).json({ error: "File not found", platform: "TG Ads" });
     }
     const extContentType = mimeTypesByExt[path.extname(rawPath).toLowerCase()];
     const headerContentType = tgRes.headers.get("content-type");
@@ -70,7 +104,8 @@ router.get(
 router.get("/health", (_req, res) => {
   res.json({
     ok: true,
-    service: "TG-Ads",
+    service: "TG Ads",
+    platformName: "TG Ads",
     botUsername: BOT_USERNAME,
     timestamp: new Date().toISOString(),
     config: {
@@ -88,7 +123,7 @@ router.get("/health", (_req, res) => {
 
 router.get("/meta", (_req, res) => {
   res.json({
-    platformName: "TG-Ads",
+    platformName: "TG Ads",
     botUsername: BOT_USERNAME,
     botLink: `https://t.me/${BOT_USERNAME}`,
     minPrice: CONFIG.MIN_CPM_PRICE,
@@ -104,11 +139,12 @@ router.get("/meta", (_req, res) => {
   });
 });
 
+// مزامنة تسجيل الدخول السريعة في TG Ads دون تعطيل الواجهة بمزامنة ثقيلة
 router.post(
   "/auth/sync",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
+    triggerPassiveMonitoringIfDue({ force: false }).catch(() => {});
     await upsertTelegramUser(req.tgUser);
     const fullName =
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
@@ -122,7 +158,12 @@ router.post(
       firstName: req.tgUser.first_name || "",
       referredBy: req.body?.referredBy || req.query?.ref
     });
-    await releaseMatureEarningsForUser(req.uid);
+
+    if (shouldReleaseEarningsForUser(req.uid)) {
+      releaseMatureEarningsForUser(req.uid).catch((err) => {
+        console.warn("[TG Ads auth/sync releaseMatureEarnings warning]:", err?.message || err);
+      });
+    }
 
     const lang = req.body?.lang || req.tgUser.language_code || "ar";
     const invite = buildReferralInvitePayload(req.uid, lang);
@@ -130,7 +171,7 @@ router.post(
 
     res.json({
       success: true,
-      platformName: "TG-Ads",
+      platformName: "TG Ads",
       role: ownerFlag ? USER_ROLES.ADMIN : USER_ROLES.USER,
       isOwner: ownerFlag,
       isAdmin: ownerFlag,
@@ -142,11 +183,12 @@ router.post(
   })
 );
 
+// تهيئة بيانات المستخدم الأولية في TG Ads بسرعة
 router.post(
   "/users/init",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue();
+    triggerPassiveMonitoringIfDue({ force: false }).catch(() => {});
     const fullName =
       req.body?.name ||
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
@@ -161,7 +203,13 @@ router.post(
       firstName: req.tgUser.first_name || "",
       referredBy: req.body?.referredBy || req.body?.startParam
     });
-    await releaseMatureEarningsForUser(req.uid);
+
+    if (shouldReleaseEarningsForUser(req.uid)) {
+      releaseMatureEarningsForUser(req.uid).catch((err) => {
+        console.warn("[TG Ads users/init releaseMatureEarnings warning]:", err?.message || err);
+      });
+    }
+
     const userData = user || {};
     const ownerFlag = Boolean(req.isAdmin && isUserAdmin(req.uid));
     const safeUser = {
@@ -174,6 +222,7 @@ router.post(
     const invite = buildReferralInvitePayload(safeUser.referralCode || req.uid, lang);
 
     return res.json({
+      platformName: "TG Ads",
       user: safeUser,
       role: safeUser.role,
       isOwner: ownerFlag,
@@ -189,48 +238,43 @@ router.post(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const channelId = String(req.body?.channelId || "").trim();
-    if (!channelId) return res.status(400).json({ error: "channelId required" });
-
-    try {
-      const nextFavs = await withTransaction(async (client) => {
-        const uRes = await query(
-          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-          [req.uid],
-          client
-        );
-        if (uRes.rows.length === 0) {
-          const err = new Error("User not found");
-          err.statusCode = 404;
-          throw err;
-        }
-
-        const user = mapUserRow(uRes.rows[0]);
-        const currentFavs = Array.isArray(user.favoriteChannels)
-          ? user.favoriteChannels.map((id) => String(id))
-          : [];
-        const exists = currentFavs.includes(channelId);
-        const updatedFavs = exists
-          ? currentFavs.filter((id) => id !== channelId)
-          : [...currentFavs, channelId];
-
-        await query(
-          `UPDATE ${Tables.USERS}
-           SET favorite_channels = $2::jsonb,
-               updated_at = NOW()
-           WHERE telegram_user_id = $1`,
-          [req.uid, JSON.stringify(updatedFavs)],
-          client
-        );
-        return updatedFavs;
-      });
-
-      return res.json({ favoriteChannels: nextFavs });
-    } catch (err) {
-      if (err?.statusCode === 404) {
-        return res.status(404).json({ error: err.message });
-      }
-      throw err;
+    if (!channelId) {
+      return res.status(400).json({ error: "channelId required", platform: "TG Ads" });
     }
+
+    const nextFavs = await withTransaction(async (client) => {
+      const uRes = await query(
+        `SELECT telegram_user_id, favorite_channels FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+        [req.uid],
+        client
+      );
+      if (uRes.rows.length === 0) {
+        const err = new Error("User not found");
+        err.statusCode = 404;
+        throw err;
+      }
+
+      const user = mapUserRow(uRes.rows[0]);
+      const currentFavs = Array.isArray(user.favoriteChannels)
+        ? user.favoriteChannels.map((id) => String(id))
+        : [];
+      const exists = currentFavs.includes(channelId);
+      const updatedFavs = exists
+        ? currentFavs.filter((id) => id !== channelId)
+        : [...currentFavs, channelId];
+
+      await query(
+        `UPDATE ${Tables.USERS}
+         SET favorite_channels = $2::jsonb,
+             updated_at = NOW()
+         WHERE telegram_user_id = $1`,
+        [req.uid, JSON.stringify(updatedFavs)],
+        client
+      );
+      return updatedFavs;
+    });
+
+    return res.json({ platformName: "TG Ads", favoriteChannels: nextFavs });
   })
 );
 
