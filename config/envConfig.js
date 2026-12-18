@@ -66,6 +66,7 @@ export function normalizeBotUsername(rawUsername, fallback = "TGAds_bot") {
   return cleaned || fallback;
 }
 
+export const PLATFORM_NAME = "TG Ads";
 export const IS_VERCEL = Boolean(process.env.VERCEL);
 export const NODE_ENV = stripWrappingQuotes(process.env.NODE_ENV) || "development";
 
@@ -82,7 +83,7 @@ export const BOT_LINK = `https://t.me/${BOT_USERNAME}`;
 
 export const VIEWS_CHECK_CHAT_ID = sanitizeEnvId(process.env.VIEWS_CHECK_CHAT_ID || "");
 
-// عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام
+// عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام في منصة TG Ads
 export const OWNER_ID = sanitizeEnvId(
   process.env.OWNER_TELEGRAM_ID || process.env.ADMIN_TELEGRAM_ID || ""
 );
@@ -99,8 +100,15 @@ export const EXTRA_ADMIN_IDS = String(process.env.ADMIN_TELEGRAM_IDS || "")
 
 export const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
 
+// إعدادات Cron والجدولة المتوافقة مع Vercel Serverless
+export const CRON_SECRET = stripWrappingQuotes(process.env.CRON_SECRET || "");
+export const CRON_SYNC_PATH = stripWrappingQuotes(process.env.CRON_SYNC_PATH) || "/api/cron/sync";
+export const CRON_RUN_PATH = stripWrappingQuotes(process.env.CRON_RUN_PATH) || "/api/cron/run";
+export const CRON_SCHEDULE = stripWrappingQuotes(process.env.CRON_SCHEDULE) || "0 0 * * *";
+
 export const dbConfig = {
   connectionString: DATABASE_URL,
+  sslMode: stripWrappingQuotes(process.env.PGSSLMODE || process.env.PG_SSL_MODE) || "verify-full",
   max: parsePositiveNumberEnv(process.env.PG_POOL_MAX, IS_VERCEL ? 5 : 12),
   idleTimeoutMillis: parsePositiveNumberEnv(process.env.PG_IDLE_TIMEOUT_MS, 15000),
   connectionTimeoutMillis: parsePositiveNumberEnv(
@@ -118,6 +126,7 @@ export const platformFeePercent = parsePlatformFeePercent(
 export const platformFeeRate = platformFeePercent / 100;
 
 export const config = {
+  platformName: PLATFORM_NAME,
   env: NODE_ENV,
   isVercel: IS_VERCEL,
   port: parsePositiveNumberEnv(process.env.PORT, 3000),
@@ -154,6 +163,10 @@ export const config = {
     3000
   ),
   adminApiKey: stripWrappingQuotes(process.env.ADMIN_API_KEY || ""),
+  cronSecret: CRON_SECRET,
+  cronSyncPath: CRON_SYNC_PATH,
+  cronRunPath: CRON_RUN_PATH,
+  cronSchedule: CRON_SCHEDULE,
   initDataMaxAgeSeconds: parsePositiveNumberEnv(
     process.env.INIT_DATA_MAX_AGE_SECONDS,
     86400
@@ -174,8 +187,53 @@ export const VIEWS_SYNC_BATCH_SIZE = Math.max(
   Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 20))
 );
 
+// حدود الكاش، التزامن، والمهل الزمنية الآمنة لـ Telegram API وVercel
+export const TG_RATE_LIMIT_CONFIG = {
+  maxConcurrentRequests: Math.max(
+    1,
+    Math.floor(parsePositiveNumberEnv(process.env.TG_MAX_CONCURRENT_REQUESTS, 8))
+  ),
+  requestTimeoutMs: parsePositiveNumberEnv(process.env.TG_REQUEST_TIMEOUT_MS, 8000),
+  defaultRetryAfterSeconds: parsePositiveNumberEnv(
+    process.env.TG_DEFAULT_RETRY_AFTER_SEC,
+    2
+  ),
+  maxRetryAfterSeconds: parsePositiveNumberEnv(
+    process.env.TG_MAX_RETRY_AFTER_SEC,
+    60
+  ),
+  cacheTtlMs: parsePositiveNumberEnv(process.env.TG_CACHE_TTL_MS, 30 * 1000),
+  cacheMaxEntries: Math.max(
+    50,
+    Math.floor(parsePositiveNumberEnv(process.env.TG_CACHE_MAX_ENTRIES, 2000))
+  ),
+  batchDelayMs: parseNonNegativeNumberEnv(process.env.TG_BATCH_DELAY_MS, 150),
+  syncBudgetMs: parsePositiveNumberEnv(process.env.SYNC_BUDGET_MS, 25000)
+};
+
 export function isUserAdmin(uid) {
   const cleanId = sanitizeEnvId(uid);
   if (!cleanId || ADMIN_IDS.size === 0) return false;
   return ADMIN_IDS.has(cleanId);
+}
+
+// تشخيص غير حساس لحالة المتغيرات الأساسية (بدون كشف الأسرار)
+export function getEnvHealthSummary() {
+  return {
+    platformName: PLATFORM_NAME,
+    env: NODE_ENV,
+    isVercel: IS_VERCEL,
+    hasDatabaseUrl: Boolean(DATABASE_URL),
+    sslMode: dbConfig.sslMode,
+    hasBotToken: Boolean(BOT_TOKEN),
+    botUsername: BOT_USERNAME,
+    hasViewsCheckChatId: Boolean(VIEWS_CHECK_CHAT_ID),
+    viewsSyncBatchSize: VIEWS_SYNC_BATCH_SIZE,
+    cronSchedule: CRON_SCHEDULE,
+    cronSyncPath: CRON_SYNC_PATH,
+    cronRunPath: CRON_RUN_PATH,
+    hasCronSecret: Boolean(CRON_SECRET),
+    hasAdminApiKey: Boolean(config.adminApiKey),
+    adminCount: ADMIN_IDS.size
+  };
 }
