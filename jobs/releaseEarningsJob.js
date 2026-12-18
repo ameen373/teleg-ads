@@ -51,9 +51,12 @@ const CYCLE_TIME_BUDGET_MS = Math.max(
 
 let inMemoryLastSyncAt = 0;
 let inMemoryCycleStartedAt = 0;
+let inMemoryLockWarnAt = 0;
 let activePassiveRunPromise = null;
 let activeFullCyclePromise = null;
 let cronJobStarted = false;
+
+const LOCK_WARN_COOLDOWN_MS = 5 * 60 * 1000;
 
 function sleepMs(ms) {
   const delay = Math.max(0, Number(ms) || 0);
@@ -115,6 +118,27 @@ function isLockStale(startedAt, nowMs = Date.now()) {
   const startMs = Number(startedAt || 0);
   if (!Number.isFinite(startMs) || startMs <= 0) return true;
   return nowMs - startMs >= PASSIVE_LOCK_STALE_MS;
+}
+
+async function upsertMonitoringLockSafely(payload, nowMs = Date.now(), logWarning = false) {
+  try {
+    await query(
+      `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
+       VALUES ('monitoring_lock', $1::jsonb, NOW())
+       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [JSON.stringify(payload)]
+    );
+    return true;
+  } catch (lockErr) {
+    if (logWarning && nowMs - inMemoryLockWarnAt >= LOCK_WARN_COOLDOWN_MS) {
+      inMemoryLockWarnAt = nowMs;
+      console.warn(
+        "[TG Ads Passive Monitoring lock update warning]:",
+        lockErr?.message || lockErr
+      );
+    }
+    return false;
+  }
 }
 
 export async function monitorAllChannelsPermissions() {
@@ -552,70 +576,71 @@ export async function unlockExhaustedCampaignBudgetRewards() {
 }
 
 async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
-  const dueCheckRes = await query(
-    `SELECT
-       EXISTS(
-         SELECT 1 FROM ${Tables.CAMPAIGNS}
-         WHERE (
-           LOWER(COALESCE(status, '')) = 'scheduled'
-           AND (
-             (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
-             OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
-           )
+  const checks = await Promise.allSettled([
+    query(
+      `SELECT 1 FROM ${Tables.CAMPAIGNS}
+       WHERE (
+         LOWER(COALESCE(status, '')) = 'scheduled'
+         AND (
+           (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
+           OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
          )
-         OR (
-           LOWER(COALESCE(status, '')) = 'active'
-           AND (
-             COALESCE(budget_usd, 0)::numeric <= 0
-             OR COALESCE(
-               remaining_budget_usd,
-               COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric
-             )::numeric > 0
-           )
+       )
+       OR (
+         LOWER(COALESCE(status, '')) = 'active'
+         AND (
+           COALESCE(budget_usd, 0)::numeric <= 0
+           OR COALESCE(
+             remaining_budget_usd,
+             COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric
+           )::numeric > 0
          )
-         OR (
-           budget_reward_status = $2
-           AND COALESCE(budget_usd, 0)::numeric > 0
-           AND (
-             COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
-             OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
-           )
+       )
+       OR (
+         budget_reward_status = $2
+         AND COALESCE(budget_usd, 0)::numeric > 0
+         AND (
+           COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
+           OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
          )
-       ) AS has_campaign_work,
-       EXISTS(
-         SELECT 1 FROM ${Tables.POST_LOGS} pl
-         INNER JOIN ${Tables.CAMPAIGNS} c ON c.id = pl.campaign_id
-         WHERE LOWER(COALESCE(pl.status, '')) = 'published'
-           AND pl.message_id IS NOT NULL
-           AND BTRIM(pl.message_id::text) <> ''
-           AND LOWER(COALESCE(c.status, '')) = 'active'
-           AND (
-             COALESCE(c.budget_usd, 0)::numeric <= 0
-             OR COALESCE(
-               c.remaining_budget_usd,
-               COALESCE(c.budget_usd, 0)::numeric - COALESCE(c.spent_budget_usd, 0)::numeric
-             )::numeric > 0
-           )
-       ) AS has_active_published_posts,
-       EXISTS(
-         SELECT 1 FROM ${Tables.EARNING_HOLDS}
-         WHERE released = FALSE AND release_at <= $1::timestamptz
-       ) AS has_due_holds,
-       ${
-         includeChannelPermissions && BOT_TOKEN
-           ? `EXISTS(SELECT 1 FROM ${Tables.CHANNELS} WHERE status IN ('approved', 'pending_admin', 'permission_lost', 'awaiting_setup')) AS has_channels`
-           : `FALSE AS has_channels`
-       }`,
-    [nowIso, BUDGET_REWARD_STATUS.PENDING]
-  );
+       )
+       LIMIT 1`,
+      [nowIso, BUDGET_REWARD_STATUS.PENDING]
+    ),
+    query(
+      `SELECT 1 FROM ${Tables.POST_LOGS}
+       WHERE LOWER(COALESCE(status, '')) = 'published'
+         AND message_id IS NOT NULL
+         AND BTRIM(message_id::text) <> ''
+       LIMIT 1`
+    ),
+    query(
+      `SELECT 1 FROM ${Tables.EARNING_HOLDS}
+       WHERE released = FALSE AND release_at <= $1::timestamptz
+       LIMIT 1`,
+      [nowIso]
+    ),
+    includeChannelPermissions && BOT_TOKEN
+      ? query(
+          `SELECT 1 FROM ${Tables.CHANNELS}
+           WHERE status IN ('approved', 'pending_admin', 'permission_lost', 'awaiting_setup')
+           LIMIT 1`
+        )
+      : Promise.resolve({ rows: [] })
+  ]);
 
-  const row = dueCheckRes.rows[0] || {};
-  return Boolean(
-    row.has_campaign_work ||
-      row.has_active_published_posts ||
-      row.has_due_holds ||
-      row.has_channels
-  );
+  let anyCheckSucceeded = false;
+  for (const res of checks) {
+    if (res.status === "fulfilled") {
+      anyCheckSucceeded = true;
+      if ((res.value?.rows?.length || 0) > 0) {
+        return true;
+      }
+    }
+  }
+
+  // إذا فشلت جميع الاستعلامات الفرعية، نُرجع true للحفاظ على سلوك الاحتياط السابق
+  return !anyCheckSucceeded;
 }
 
 export async function runFullMonitoringCycle() {
@@ -654,17 +679,15 @@ export async function runFullMonitoringCycle() {
 async function executePassiveCycleBody(now, includeChannelPermissions, force) {
   inMemoryCycleStartedAt = now;
 
-  await query(
-    `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
-     VALUES ('monitoring_lock', $1::jsonb, NOW())
-     ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-    [JSON.stringify({ lastRunAt: inMemoryLastSyncAt || now, startedAt: now, forced: Boolean(force) })]
-  ).catch((lockErr) => {
-    console.warn(
-      "[TG Ads Passive Monitoring lock update warning]:",
-      lockErr?.message || lockErr
-    );
-  });
+  await upsertMonitoringLockSafely(
+    {
+      lastRunAt: inMemoryLastSyncAt || now,
+      startedAt: now,
+      forced: Boolean(force)
+    },
+    now,
+    true
+  );
 
   try {
     const schedResult = await activateDueScheduledCampaigns();
@@ -680,12 +703,16 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
     const finishedAt = Date.now();
     inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, finishedAt);
 
-    await query(
-      `INSERT INTO ${Tables.SYSTEM_STATE} (id, payload, updated_at)
-       VALUES ('monitoring_lock', $1::jsonb, NOW())
-       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-      [JSON.stringify({ lastRunAt: finishedAt, startedAt: now, completedAt: finishedAt, forced: Boolean(force) })]
-    ).catch(() => {});
+    await upsertMonitoringLockSafely(
+      {
+        lastRunAt: finishedAt,
+        startedAt: now,
+        completedAt: finishedAt,
+        forced: Boolean(force)
+      },
+      finishedAt,
+      false
+    );
 
     return {
       ok: true,
