@@ -10,6 +10,7 @@ import {
   buildQuickAdPayload,
   getQuickAdBotDirectUrl,
   normalizeQuickAdPreviewPayload,
+  sanitizeCustomCtaLabel,
 } from '../services/quickAdFormatterService.js';
 
 const router = Router();
@@ -81,6 +82,9 @@ router.get('/cta-options', (req, res) => {
 router.post('/preview', async (req, res) => {
   const rawUrl = req.body?.targetUrl ?? req.body?.url ?? '';
   const ctaKey = req.body?.ctaKey ?? 'open_app';
+  const customCtaLabel = sanitizeCustomCtaLabel(
+    req.body?.customCtaLabel ?? req.body?.custom_cta_label ?? req.body?.ctaLabel ?? ''
+  );
   const lang = req.body?.lang === 'en' ? 'en' : 'ar';
 
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
@@ -123,6 +127,7 @@ router.post('/preview', async (req, res) => {
   const formatted = buildQuickAdPayload({
     targetUrl: mergedPreview.targetUrl,
     ctaKey,
+    customCtaLabel,
     preview: mergedPreview,
     lang,
   });
@@ -135,13 +140,18 @@ router.post('/preview', async (req, res) => {
     });
   }
 
+  const card = {
+    ...formatted.payload,
+    customCtaLabel: customCtaLabel || null,
+  };
+
   res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120');
   return res.json({
     ok: true,
     preview: mergedPreview,
     mediaUrl: mergedPreview.mediaUrl,
     photoUrl: mergedPreview.photoUrl,
-    card: formatted.payload,
+    card,
   });
 });
 
