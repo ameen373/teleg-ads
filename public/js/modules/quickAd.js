@@ -27,6 +27,8 @@ export const quickAdState = {
   cardPayload: null,
   loading: false,
   errorKey: '',
+  errorCode: '',
+  status: null,
 };
 
 let debounceTimer = null;
@@ -34,6 +36,9 @@ let activeAbortController = null;
 let lastRequestedUrlNormalized = '';
 let onStandardModeSelected = null;
 let onQuickAdStep1Confirmed = null;
+let listenersBound = false;
+let isSyncingCustomInput = false;
+let isRenderingCtaOptions = false;
 
 function getLang() {
   const docLang = document.documentElement.lang || localStorage.getItem('tg_ads_lang') || 'ar';
@@ -79,15 +84,53 @@ function sanitizeHttpUrl(url) {
   }
 }
 
-function normalizeUrlForComparison(url) {
-  const safe = sanitizeHttpUrl(url);
-  if (safe === '#') return String(url || '').trim().toLowerCase();
+/**
+ * تطبيع الرابط قبل الإرسال إلى /api/quick-ads/preview:
+ * - يضيف https:// إذا لم يوجد بروتوكول.
+ * - يحول http:// إلى https:// عند الإمكان (باستثناء النطاقات المحلية الصريحة إن لزم، مع إبقاء التحقق آمناً).
+ * - يزيل الفراغات والـ hash غير الضروري للمقارنة الموحدة.
+ */
+function normalizeTargetUrlForPreview(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+
+  const withScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+
   try {
-    const parsed = new URL(safe);
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return trimmed;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isLocalHost =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local');
+
+    if (parsed.protocol === 'http:' && !isLocalHost) {
+      parsed.protocol = 'https:';
+    }
+
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+function normalizeUrlForComparison(url) {
+  const normalized = normalizeTargetUrlForPreview(url);
+  if (!normalized) return '';
+  try {
+    const parsed = new URL(normalized);
     parsed.hash = '';
     return parsed.toString().replace(/\/+$/, '').toLowerCase();
   } catch {
-    return safe.toLowerCase();
+    return normalized.replace(/\/+$/, '').toLowerCase();
   }
 }
 
@@ -126,34 +169,82 @@ function normalizeClientPreview(rawPreview, safeTargetUrl) {
 
 function getEffectiveCtaLabel() {
   const custom = String(quickAdState.customCtaLabel || '').trim();
-  if (quickAdState.ctaKey === 'custom' && custom) {
-    return custom.slice(0, 40);
+  if (quickAdState.ctaKey === 'custom') {
+    return custom ? custom.slice(0, 40) : translate('quick_ad_cta_custom', 'زر مخصص', 'Custom Button');
   }
   const lang = getLang();
   const found =
     DEFAULT_CTA_OPTIONS.find((item) => item.key === quickAdState.ctaKey) ||
     DEFAULT_CTA_OPTIONS.find((item) => item.key === 'open_app') ||
     DEFAULT_CTA_OPTIONS[0];
-  return custom && quickAdState.ctaKey === 'custom' ? custom.slice(0, 40) : found[lang];
+  return found[lang];
 }
 
 function renderCtaOptions(selectEl) {
   if (!selectEl) return;
   const lang = getLang();
-  const current = quickAdState.ctaKey || 'open_app';
-  selectEl.innerHTML = DEFAULT_CTA_OPTIONS.map(
-    (opt) => `<option value="${opt.key}" ${opt.key === current ? 'selected' : ''}>${opt[lang]}</option>`
-  ).join('');
+  const current = DEFAULT_CTA_OPTIONS.some((o) => o.key === quickAdState.ctaKey)
+    ? quickAdState.ctaKey
+    : 'open_app';
+
+  const hasCustomOption =
+    selectEl.options.length === DEFAULT_CTA_OPTIONS.length &&
+    Array.from(selectEl.options).every((opt, i) => opt.value === DEFAULT_CTA_OPTIONS[i].key);
+
+  isRenderingCtaOptions = true;
+  try {
+    if (!hasCustomOption) {
+      const fragment = document.createDocumentFragment();
+      for (const opt of DEFAULT_CTA_OPTIONS) {
+        const optionEl = document.createElement('option');
+        optionEl.value = opt.key;
+        optionEl.textContent = opt[lang];
+        optionEl.selected = opt.key === current;
+        fragment.appendChild(optionEl);
+      }
+      selectEl.replaceChildren(fragment);
+    } else {
+      for (const optionEl of selectEl.options) {
+        const item = DEFAULT_CTA_OPTIONS.find((o) => o.key === optionEl.value);
+        if (item) optionEl.textContent = item[lang];
+        optionEl.selected = optionEl.value === current;
+      }
+    }
+    selectEl.value = current;
+  } finally {
+    isRenderingCtaOptions = false;
+  }
 }
 
 function syncCustomCtaInputVisibility() {
   const customInput = document.getElementById('quick-ad-custom-cta-input');
   if (!customInput) return;
-  const show = quickAdState.ctaKey === 'custom';
-  customInput.classList.toggle('hidden', !show);
-  customInput.hidden = !show;
-  if (customInput.value !== quickAdState.customCtaLabel) {
-    customInput.value = quickAdState.customCtaLabel || '';
+
+  const isCustom = quickAdState.ctaKey === 'custom';
+  const wrapEl =
+    customInput.closest('[data-custom-cta-wrap]') ||
+    customInput.closest('.quick-ad-custom-cta-wrap') ||
+    null;
+
+  // إظهار الحقل تلقائياً عند اختيار custom، وإبقاؤه متاحاً/واضحاً كحقل اختياري دون تعطيل التفاعل
+  customInput.classList.toggle('hidden', !isCustom);
+  customInput.hidden = !isCustom;
+  customInput.setAttribute('aria-hidden', String(!isCustom));
+  customInput.setAttribute('aria-required', 'false');
+  customInput.dataset.optional = 'true';
+
+  if (wrapEl) {
+    wrapEl.classList.toggle('hidden', !isCustom);
+    wrapEl.hidden = !isCustom;
+  }
+
+  if (document.activeElement !== customInput && customInput.value !== (quickAdState.customCtaLabel || '')) {
+    isSyncingCustomInput = true;
+    try {
+      customInput.value = quickAdState.customCtaLabel || '';
+    } finally {
+      isSyncingCustomInput = false;
+    }
   }
 }
 
@@ -162,7 +253,7 @@ function updateLiveCardPreview() {
   if (!hostEl) return;
 
   const botUrl = sanitizeDirectBotUrl(quickAdState.botDirectUrl);
-  const safeTarget = sanitizeHttpUrl(quickAdState.targetUrl);
+  const safeTarget = sanitizeHttpUrl(normalizeTargetUrlForPreview(quickAdState.targetUrl) || quickAdState.targetUrl);
   const ctaLabel = getEffectiveCtaLabel();
   const preview = quickAdState.preview;
   const mediaUrl = resolvePreviewMediaUrl(preview);
@@ -263,9 +354,27 @@ function setStatus(message, isError = false) {
   statusEl.classList.toggle('is-error', Boolean(isError));
 }
 
+function resolvePreviewErrorMessage(responseStatus, errorCode, errorKey) {
+  const code = String(errorCode || '').toUpperCase();
+  if (code === 'INVALID_URL' || errorKey === 'quick_ad_err_invalid_url') {
+    return translate('quick_ad_err_invalid_url', 'الرابط غير صالح أو غير مدعوم.', 'Invalid or unsupported URL.');
+  }
+  if (responseStatus === 429 || code === 'RATE_LIMITED') {
+    return translate('quick_ad_err_rate_limit', 'تم تجاوز حد الطلبات مؤقتاً، حاول مجدداً.', 'Rate limit reached; try again shortly.');
+  }
+  if (responseStatus >= 500 || code === 'PREVIEW_UPSTREAM_ERROR' || code === 'FETCH_FAILED') {
+    return translate('quick_ad_err_server', 'تعذر جلب المعاينة بسبب خطأ في الخادم، يمكنك المتابعة.', 'Preview failed due to a server error; you can still continue.');
+  }
+  if (errorKey && errorKey !== 'quick_ad_err_invalid_url') {
+    return translate(errorKey, 'تعذر جلب المعاينة حالياً.', 'Unable to fetch preview right now.');
+  }
+  return translate('quick_ad_err_preview_generic', 'تعذر جلب المعاينة حالياً، يمكنك المتابعة.', 'Unable to fetch preview right now; you can still continue.');
+}
+
 export async function requestQuickAdPreview(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
-  const normalizedUrl = normalizeUrlForComparison(trimmed);
+  const normalizedForRequest = normalizeTargetUrlForPreview(trimmed);
+  const normalizedUrl = normalizeUrlForComparison(normalizedForRequest);
 
   if (lastRequestedUrlNormalized && normalizedUrl !== lastRequestedUrlNormalized) {
     if (quickAdState.preview) {
@@ -295,6 +404,8 @@ export async function requestQuickAdPreview(rawUrl) {
     quickAdState.preview = null;
     quickAdState.cardPayload = null;
     quickAdState.errorKey = '';
+    quickAdState.errorCode = '';
+    quickAdState.status = null;
     lastRequestedUrlNormalized = '';
     setStatus('');
     updateLiveCardPreview();
@@ -308,11 +419,13 @@ export async function requestQuickAdPreview(rawUrl) {
 
   quickAdState.loading = true;
   quickAdState.errorKey = '';
+  quickAdState.errorCode = '';
+  quickAdState.status = 'loading';
   setStatus(translate('quick_ad_fetching_preview', 'جاري جلب المعاينة...', 'Fetching preview...'), false);
 
   try {
     const lang = getLang();
-    const safeTarget = sanitizeHttpUrl(trimmed);
+    const safeTarget = sanitizeHttpUrl(normalizedForRequest);
     const sameUrlAsPreview =
       quickAdState.preview &&
       normalizeUrlForComparison(quickAdState.preview.targetUrl || quickAdState.targetUrl) === normalizedUrl;
@@ -324,7 +437,7 @@ export async function requestQuickAdPreview(rawUrl) {
       headers: { 'Content-Type': 'application/json' },
       signal: activeAbortController.signal,
       body: JSON.stringify({
-        targetUrl: trimmed,
+        targetUrl: normalizedForRequest || trimmed,
         ctaKey: quickAdState.ctaKey,
         customCtaLabel,
         lang,
@@ -339,24 +452,35 @@ export async function requestQuickAdPreview(rawUrl) {
     });
 
     const data = await response.json().catch(() => ({}));
+    quickAdState.status = response.status;
+
     if (!response.ok || !data.ok) {
+      const errorCode =
+        data.errorCode ||
+        data.code ||
+        (response.status === 400 ? 'INVALID_URL' : `HTTP_${response.status}`);
+      const errorKey =
+        data.errorKey ||
+        (errorCode === 'INVALID_URL' ? 'quick_ad_err_invalid_url' : 'quick_ad_err_preview_generic');
+
       quickAdState.preview = null;
       quickAdState.cardPayload = null;
-      quickAdState.errorKey = data.errorKey || 'quick_ad_err_invalid_url';
-      setStatus(
-        translate(quickAdState.errorKey, 'الرابط غير صالح أو غير مدعوم.', 'Invalid or unsupported URL.'),
-        true
-      );
+      quickAdState.errorCode = String(errorCode);
+      quickAdState.errorKey = errorKey;
+
+      setStatus(resolvePreviewErrorMessage(response.status, quickAdState.errorCode, errorKey), true);
       updateLiveCardPreview();
       return null;
     }
 
     const normalizedPreview = normalizeClientPreview(
       data.preview || data.card?.preview || null,
-      safeTarget !== '#' ? safeTarget : trimmed
+      safeTarget !== '#' ? safeTarget : normalizedForRequest || trimmed
     );
 
     quickAdState.preview = normalizedPreview;
+    quickAdState.errorCode = '';
+    quickAdState.errorKey = '';
     quickAdState.cardPayload = data.card
       ? {
           ...data.card,
@@ -395,9 +519,15 @@ export async function requestQuickAdPreview(rawUrl) {
     return data;
   } catch (err) {
     if (err?.name === 'AbortError') return null;
+    quickAdState.status = 'network_error';
+    quickAdState.errorCode = err?.name === 'TimeoutError' ? 'PREVIEW_TIMEOUT' : 'NETWORK_ERROR';
     quickAdState.errorKey = 'quick_ad_err_preview_timeout';
     setStatus(
-      translate('quick_ad_err_preview_timeout', 'تعذر جلب المعاينة حالياً، يمكنك المتابعة.', 'Preview timed out; you can still continue.'),
+      translate(
+        'quick_ad_err_preview_timeout',
+        'تعذر جلب المعاينة حالياً بسبب مشكلة في الشبكة، يمكنك المتابعة.',
+        'Preview timed out due to a network error; you can still continue.'
+      ),
       true
     );
     updateLiveCardPreview();
@@ -436,9 +566,8 @@ export function openQuickAdStep1() {
 
   renderCtaOptions(ctaSelect);
   syncCustomCtaInputVisibility();
-  if (urlInput) {
+  if (urlInput && document.activeElement !== urlInput) {
     urlInput.value = quickAdState.targetUrl || '';
-    urlInput.focus();
   }
   updateLiveCardPreview();
 
@@ -462,6 +591,13 @@ export function hideQuickAdStep1() {
 }
 
 export function resetQuickAdState() {
+  clearTimeout(debounceTimer);
+  debounceTimer = null;
+  if (activeAbortController) {
+    activeAbortController.abort();
+    activeAbortController = null;
+  }
+
   quickAdState.active = false;
   quickAdState.step = 1;
   quickAdState.targetUrl = '';
@@ -469,8 +605,14 @@ export function resetQuickAdState() {
   quickAdState.customCtaLabel = '';
   quickAdState.preview = null;
   quickAdState.cardPayload = null;
+  quickAdState.loading = false;
   quickAdState.errorKey = '';
+  quickAdState.errorCode = '';
+  quickAdState.status = null;
   lastRequestedUrlNormalized = '';
+
+  const ctaSelect = document.getElementById('quick-ad-cta-select');
+  renderCtaOptions(ctaSelect);
   syncCustomCtaInputVisibility();
   setStatus('');
   hideQuickAdStep1();
@@ -479,7 +621,8 @@ export function resetQuickAdState() {
 
 export function getQuickAdSubmissionPayload() {
   if (!quickAdState.active) return null;
-  const safeUrl = sanitizeHttpUrl(quickAdState.targetUrl);
+  const normalizedUrl = normalizeTargetUrlForPreview(quickAdState.targetUrl);
+  const safeUrl = sanitizeHttpUrl(normalizedUrl);
   if (safeUrl === '#') return null;
 
   const normalizedPreview = normalizeClientPreview(quickAdState.preview, safeUrl);
@@ -512,6 +655,12 @@ export function getQuickAdSubmissionPayload() {
   };
 }
 
+function handleCustomCtaChangeOrInput(event) {
+  if (isSyncingCustomInput) return;
+  quickAdState.customCtaLabel = String(event.target.value || '').slice(0, 40);
+  updateLiveCardPreview();
+}
+
 export function initQuickAdModule(hooks = {}) {
   onStandardModeSelected = hooks.onStandardModeSelected || null;
   onQuickAdStep1Confirmed = hooks.onQuickAdStep1Confirmed || null;
@@ -525,87 +674,96 @@ export function initQuickAdModule(hooks = {}) {
   const customCtaInput = document.getElementById('quick-ad-custom-cta-input');
   const nextStepBtn = document.getElementById('btn-camp-step1-next');
 
-  closeChooserBtn?.addEventListener('click', closeNewCampaignChooser);
-  chooserBackdrop?.addEventListener('click', (event) => {
-    if (event.target === chooserBackdrop) closeNewCampaignChooser();
-  });
-
-  chooseStandardBtn?.addEventListener('click', () => {
-    closeNewCampaignChooser();
-    resetQuickAdState();
-    onStandardModeSelected?.();
-  });
-
-  chooseQuickAdBtn?.addEventListener('click', () => {
-    openQuickAdStep1();
-  });
-
   renderCtaOptions(ctaSelect);
   syncCustomCtaInputVisibility();
 
-  urlInput?.addEventListener('input', (event) => {
-    const val = event.target.value;
-    const normalized = normalizeUrlForComparison(val);
-    if (lastRequestedUrlNormalized && normalized !== lastRequestedUrlNormalized && quickAdState.preview) {
-      quickAdState.preview = {
-        ...quickAdState.preview,
-        mediaUrl: null,
-        photoUrl: null,
-        mediaType: 'none',
-      };
-    }
-    quickAdState.targetUrl = val;
-    updateLiveCardPreview();
+  if (!listenersBound) {
+    listenersBound = true;
 
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      requestQuickAdPreview(val);
-    }, 420);
-  });
+    closeChooserBtn?.addEventListener('click', closeNewCampaignChooser);
+    chooserBackdrop?.addEventListener('click', (event) => {
+      if (event.target === chooserBackdrop) closeNewCampaignChooser();
+    });
 
-  ctaSelect?.addEventListener('change', (event) => {
-    quickAdState.ctaKey = event.target.value || 'open_app';
-    syncCustomCtaInputVisibility();
-    updateLiveCardPreview();
-    if (quickAdState.targetUrl.trim()) {
-      requestQuickAdPreview(quickAdState.targetUrl);
-    }
-  });
+    chooseStandardBtn?.addEventListener('click', () => {
+      closeNewCampaignChooser();
+      resetQuickAdState();
+      onStandardModeSelected?.();
+    });
 
-  customCtaInput?.addEventListener('input', (event) => {
-    quickAdState.customCtaLabel = String(event.target.value || '').slice(0, 40);
-    updateLiveCardPreview();
-  });
+    chooseQuickAdBtn?.addEventListener('click', () => {
+      openQuickAdStep1();
+    });
 
-  nextStepBtn?.addEventListener('click', async () => {
-    if (!quickAdState.active) return;
-    const currentUrl = (urlInput?.value || quickAdState.targetUrl || '').trim();
-    const safeUrl = sanitizeHttpUrl(currentUrl);
-    if (!currentUrl || safeUrl === '#') {
-      setStatus(
-        translate('quick_ad_err_url_required', 'يرجى إدخال رابط مستهدف صحيح أولاً.', 'Please enter a valid target URL first.'),
-        true
-      );
-      urlInput?.focus();
-      return;
-    }
+    urlInput?.addEventListener('input', (event) => {
+      const val = event.target.value;
+      const normalized = normalizeUrlForComparison(val);
+      if (lastRequestedUrlNormalized && normalized !== lastRequestedUrlNormalized && quickAdState.preview) {
+        quickAdState.preview = {
+          ...quickAdState.preview,
+          mediaUrl: null,
+          photoUrl: null,
+          mediaType: 'none',
+        };
+      }
+      quickAdState.targetUrl = val;
+      updateLiveCardPreview();
 
-    if (!quickAdState.preview) {
-      await requestQuickAdPreview(currentUrl);
-    }
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        requestQuickAdPreview(val);
+      }, 420);
+    });
 
-    const submission = getQuickAdSubmissionPayload();
-    if (!submission) return;
+    ctaSelect?.addEventListener('change', (event) => {
+      if (isRenderingCtaOptions) return;
+      quickAdState.ctaKey = event.target.value || 'open_app';
+      syncCustomCtaInputVisibility();
+      updateLiveCardPreview();
+      if (quickAdState.targetUrl.trim()) {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          requestQuickAdPreview(quickAdState.targetUrl);
+        }, 120);
+      }
+    });
 
-    quickAdState.step = 2;
-    hideQuickAdStep1();
-    onQuickAdStep1Confirmed?.(submission);
-  });
+    customCtaInput?.addEventListener('change', handleCustomCtaChangeOrInput);
+    customCtaInput?.addEventListener('input', handleCustomCtaChangeOrInput);
 
-  document.addEventListener('tg-ads:lang-changed', () => {
-    renderCtaOptions(ctaSelect);
-    updateLiveCardPreview();
-  });
+    nextStepBtn?.addEventListener('click', async () => {
+      if (!quickAdState.active) return;
+      const currentUrl = (urlInput?.value || quickAdState.targetUrl || '').trim();
+      const normalizedUrl = normalizeTargetUrlForPreview(currentUrl);
+      const safeUrl = sanitizeHttpUrl(normalizedUrl);
+      if (!currentUrl || safeUrl === '#') {
+        setStatus(
+          translate('quick_ad_err_url_required', 'يرجى إدخال رابط مستهدف صحيح أولاً.', 'Please enter a valid target URL first.'),
+          true
+        );
+        urlInput?.focus();
+        return;
+      }
+
+      if (!quickAdState.preview) {
+        await requestQuickAdPreview(normalizedUrl);
+      }
+
+      const submission = getQuickAdSubmissionPayload();
+      if (!submission) return;
+
+      quickAdState.step = 2;
+      hideQuickAdStep1();
+      onQuickAdStep1Confirmed?.(submission);
+    });
+
+    document.addEventListener('tg-ads:lang-changed', () => {
+      const currentSelect = document.getElementById('quick-ad-cta-select');
+      renderCtaOptions(currentSelect);
+      syncCustomCtaInputVisibility();
+      updateLiveCardPreview();
+    });
+  }
 
   updateLiveCardPreview();
 }
