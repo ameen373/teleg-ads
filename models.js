@@ -1246,6 +1246,7 @@ export function createSupportTicketSchema(input = {}) {
   const message = String(input.message ?? input.text ?? "").trim().slice(0, 2000);
   const rawAdminReply =
     typeof input.adminReply === "string" ? input.adminReply.trim().slice(0, 2000) : "";
+  const repliedByName = String(input.repliedByName || "الإدارة").trim();
 
   const normalizedReplies = Array.isArray(input.replies)
     ? input.replies
@@ -1268,7 +1269,7 @@ export function createSupportTicketSchema(input = {}) {
       id: `rep_${Date.now()}`,
       sender: "admin",
       senderId: input.repliedBy ? String(input.repliedBy).trim() : null,
-      senderName: String(r.repliedByName || "الإدارة").trim(),
+      senderName: repliedByName,
       message: rawAdminReply,
       createdAt: input.repliedAt || input.updatedAt || nowIso
     });
