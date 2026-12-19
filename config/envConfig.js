@@ -1,13 +1,28 @@
 // config/envConfig.js
 import dotenv from "dotenv";
 
-dotenv.config();
+if (!process.env.VERCEL) {
+  dotenv.config();
+}
 
 function stripWrappingQuotes(rawValue) {
   return String(rawValue ?? "")
     .trim()
     .replace(/^['"]|['"]$/g, "")
     .trim();
+}
+
+function normalizeWebAppUrl(rawValue, fallback = "https://tg-ads-theta.vercel.app/") {
+  const cleaned = stripWrappingQuotes(rawValue);
+  if (!cleaned) return fallback;
+  const withScheme = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (!["http:", "https:"].includes(parsed.protocol)) return fallback;
+    return parsed.toString().endsWith("/") ? parsed.toString() : `${parsed.toString()}/`;
+  } catch {
+    return fallback;
+  }
 }
 
 export function parseNumberEnv(rawValue, fallback, minValue = null) {
@@ -70,6 +85,16 @@ export const PLATFORM_NAME = "TG Ads";
 export const IS_VERCEL = Boolean(process.env.VERCEL);
 export const NODE_ENV = stripWrappingQuotes(process.env.NODE_ENV) || "development";
 
+export const WEBAPP_URL = normalizeWebAppUrl(
+  process.env.WEBAPP_URL ||
+    process.env.APP_URL ||
+    (process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : "") ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : ""),
+  "https://tg-ads-theta.vercel.app/"
+);
+
 export const DATABASE_URL = stripWrappingQuotes(
   process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || ""
 );
@@ -129,6 +154,7 @@ export const config = {
   platformName: PLATFORM_NAME,
   env: NODE_ENV,
   isVercel: IS_VERCEL,
+  webappUrl: WEBAPP_URL,
   port: parsePositiveNumberEnv(process.env.PORT, 3000),
   botUsername: BOT_USERNAME,
   botLink: BOT_LINK,
@@ -256,6 +282,7 @@ export function getEnvHealthSummary() {
     platformName: PLATFORM_NAME,
     env: NODE_ENV,
     isVercel: IS_VERCEL,
+    webappUrl: WEBAPP_URL,
     hasDatabaseUrl: Boolean(DATABASE_URL),
     sslMode: dbConfig.sslMode,
     hasBotToken: Boolean(BOT_TOKEN),
