@@ -34,6 +34,10 @@ import {
   formatAdvertiserPost
 } from "./referralService.js";
 import {
+  buildQuickAdInlineButtons,
+  formatQuickAdCaption
+} from "./quickAdFormatterService.js";
+import {
   generateId,
   toTimeMs,
   sortByCreatedAtDesc
@@ -850,6 +854,15 @@ function toPlainChannel(channelInput) {
   return channelInput;
 }
 
+function isQuickAdCampaign(campaign) {
+  const fmt = String(
+    campaign?.adFormat ?? campaign?.ad_format ?? campaign?.campaignType ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  return fmt === "quick_ad" || fmt === "quick";
+}
+
 export async function publishCampaignToChannel(campaignInput, channelInput, options = {}) {
   const skipStatsSync = Boolean(options?.skipStatsSync);
   if (!BOT_TOKEN) return { ok: false, reason: "bot_not_configured" };
@@ -999,19 +1012,43 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     baseExtra
   } = lockOutcome;
 
-  const formattedText = formatAdvertiserPost(campaign, publisherId);
-  const replyMarkup = campaign.buttonText
-    ? {
-        inline_keyboard: [
-          [
-            {
-              text: campaign.buttonText,
-              url: campaign.buttonUrl || buildReferralLink(publisherId)
-            }
+  const isQuick = isQuickAdCampaign(campaign);
+  const formattedText = isQuick
+    ? formatQuickAdCaption({
+        targetUrl: campaign.targetUrl || campaign.buttonUrl || "",
+        ctaKey: campaign.ctaKey || "open_app",
+        preview: campaign.previewPayload || {
+          title: campaign.title,
+          description: campaign.adText
+        },
+        lang: campaign.targetLanguage === "en" ? "en" : "ar"
+      })
+    : formatAdvertiserPost(campaign, publisherId);
+
+  const quickButtons = isQuick
+    ? buildQuickAdInlineButtons({
+        targetUrl: campaign.targetUrl || campaign.buttonUrl || "",
+        ctaKey: campaign.ctaKey || "open_app",
+        lang: campaign.targetLanguage === "en" ? "en" : "ar"
+      })
+    : null;
+
+  const replyMarkup = isQuick
+    ? quickButtons?.length
+      ? { inline_keyboard: quickButtons }
+      : undefined
+    : campaign.buttonText
+      ? {
+          inline_keyboard: [
+            [
+              {
+                text: campaign.buttonText,
+                url: campaign.buttonUrl || buildReferralLink(publisherId)
+              }
+            ]
           ]
-        ]
-      }
-    : undefined;
+        }
+      : undefined;
 
   let sentMessage;
   try {
@@ -1131,7 +1168,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     await sendSystemNotification(
       publisherId,
       isRepublish ? "إعادة نشر إعلان في قناتك عبر TG Ads" : "نشر إعلان جديد في قناتك عبر TG Ads",
-      `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع ربط الإحالة وتفعيل تتبع المشاهدات.`,
+      `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع تفعيل تتبع المشاهدات.`,
       "campaign"
     ).catch((notifyErr) => {
       console.warn(
