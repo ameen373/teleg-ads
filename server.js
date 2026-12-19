@@ -23,6 +23,7 @@ import appRoutes from "./routes/appRoutes.js";
 import walletRoutes from "./routes/walletRoutes.js";
 import channelRoutes from "./routes/channelRoutes.js";
 import campaignRoutes from "./routes/campaignRoutes.js";
+import quickAdRoutes from "./routes/quickAdRoutes.js";
 import referralRoutes from "./routes/referralRoutes.js";
 import supportRoutes from "./routes/supportRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
@@ -164,6 +165,7 @@ function createTgAdsApp() {
   app.use("/api", walletRoutes);
   app.use("/api", channelRoutes);
   app.use("/api", campaignRoutes);
+  app.use("/api/quick-ad", quickAdRoutes);
   app.use("/api", referralRoutes);
   app.use("/api", supportRoutes);
   app.use("/api", adminRoutes);
