@@ -103,12 +103,15 @@ async function deliverTelegramMessage(
     return;
   }
 
-  const hasCustomCaptionHtml =
-    customDelivery && typeof customDelivery.captionHtml === "string" && customDelivery.captionHtml.trim().length > 0;
+  const rawCustomCaptionHtml =
+    customDelivery && typeof customDelivery.captionHtml === "string"
+      ? customDelivery.captionHtml
+      : "";
+  const hasCustomCaptionHtml = rawCustomCaptionHtml.trim().length > 0;
   const photoUrl = normalizePhotoUrl(customDelivery?.photoUrl);
 
   const dedupeKeyPart = hasCustomCaptionHtml
-    ? `${photoUrl}|${customDelivery.captionHtml}`
+    ? `${photoUrl}|${rawCustomCaptionHtml}`
     : `${title}:${message}`;
 
   if (shouldSkipDuplicateDelivery(targetStr, dedupeKeyPart)) {
@@ -118,7 +121,7 @@ async function deliverTelegramMessage(
   const safeTitle = escapeHtml(title);
   const safeMessage = escapeHtml(message);
   const fallbackText = `<b>${safeTitle}</b>\n\n${safeMessage}`;
-  const contentText = hasCustomCaptionHtml ? customDelivery.captionHtml.trim() : fallbackText;
+  const contentText = hasCustomCaptionHtml ? rawCustomCaptionHtml : fallbackText;
 
   const previewOpts =
     linkPreviewOptions && typeof linkPreviewOptions === "object"
