@@ -137,13 +137,7 @@
 }
 
 .qa-url-input,
-.qa-cta-select,
-#quick-ad-cta-select,
-#quick-ad-custom-cta-input {
-  position: relative;
-  z-index: 30;
-  pointer-events: auto;
-  touch-action: manipulation;
+.qa-cta-select {
   width: 100%;
   padding: 11px 13px;
   border-radius: 12px;
@@ -155,15 +149,8 @@
 }
 
 .qa-url-input:focus,
-.qa-cta-select:focus,
-#quick-ad-cta-select:focus,
-#quick-ad-custom-cta-input:focus {
+.qa-cta-select:focus {
   border-color: var(--accent, #2aabee);
-}
-
-#quick-ad-custom-cta-input.hidden,
-#quick-ad-custom-cta-input[hidden] {
-  display: none;
 }
 
 .qa-status-text {
@@ -289,111 +276,6 @@
 }
 
 .qa-tg-meta-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.04);
-  color: #9ab3c9;
-  font-size: 0.78rem;
-  text-decoration: none;
-}
-
-/* Live Card Preview Host (#quick-ad-live-preview) */
-.quick-ad-preview-host {
-  position: relative;
-  z-index: 10;
-}
-
-.quick-ad-sponsored-card {
-  border-radius: 16px;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #17212b;
-  color: #e9eff5;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
-}
-
-.quick-ad-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px;
-  font-size: 0.78rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-.quick-ad-brand-link {
-  color: #64b5f6;
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.quick-ad-brand-link:hover {
-  text-decoration: underline;
-}
-
-.quick-ad-what-link {
-  color: #8ea9c1;
-  text-decoration: none;
-  font-size: 0.75rem;
-}
-
-.quick-ad-media-wrap {
-  width: 100%;
-  max-height: 210px;
-  overflow: hidden;
-  background: #0f161d;
-}
-
-.quick-ad-media-img {
-  display: block;
-  width: 100%;
-  height: 210px;
-  object-fit: cover;
-}
-
-.quick-ad-card-body {
-  padding: 12px 14px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.quick-ad-card-title {
-  font-size: 0.94rem;
-  font-weight: 700;
-  color: #f2f7fc;
-}
-
-.quick-ad-card-desc {
-  font-size: 0.84rem;
-  line-height: 1.45;
-  color: #c8d6e5;
-}
-
-.quick-ad-card-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
-}
-
-.quick-ad-cta-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 10px;
-  text-decoration: none;
-  font-weight: 700;
-}
-
-.quick-ad-meta-link {
   display: flex;
   align-items: center;
   justify-content: center;
