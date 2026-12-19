@@ -64,6 +64,57 @@ export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') 
   };
 }
 
+export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
+  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const sourcePayload = input?.telegram?.replyMarkup?.inline_keyboard
+    ? input
+    : input?.payload && typeof input.payload === 'object'
+      ? input.payload
+      : input || {};
+
+  const existingKeyboard = sourcePayload?.telegram?.replyMarkup?.inline_keyboard;
+  if (Array.isArray(existingKeyboard) && existingKeyboard.length > 0) {
+    return existingKeyboard;
+  }
+
+  const botDirectUrl =
+    typeof sourcePayload.brandUrl === 'string' && /^https?:\/\//i.test(sourcePayload.brandUrl.trim())
+      ? sourcePayload.brandUrl.trim()
+      : getQuickAdBotDirectUrl();
+
+  const cta = resolveQuickAdCta(sourcePayload.ctaKey, normalizedLang);
+  const ctaLabel =
+    sourcePayload?.ctaLabels?.[normalizedLang] ||
+    sourcePayload?.ctaLabel ||
+    cta.label;
+
+  const badgeText = 'TG Ads';
+  const whatIsThisLabel = normalizedLang === 'en' ? 'What is this?' : 'ما هذا؟';
+
+  const normalizedUrl = normalizeTargetUrl(
+    sourcePayload.targetUrl || sourcePayload?.preview?.targetUrl || ''
+  );
+
+  const rows = [];
+  if (normalizedUrl.ok) {
+    rows.push([
+      {
+        text: ctaLabel,
+        url: normalizedUrl.url,
+      },
+    ]);
+  }
+
+  rows.push([
+    {
+      text: `${badgeText} · ${whatIsThisLabel}`,
+      url: botDirectUrl,
+    },
+  ]);
+
+  return rows;
+}
+
 export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'ar' }) {
   const normalizedUrl = normalizeTargetUrl(targetUrl);
   if (!normalizedUrl.ok) {
@@ -99,20 +150,16 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
     cardTextLines.push(escapeHtml(fallbackNote));
   }
 
-  const inlineKeyboard = [
-    [
-      {
-        text: cta.label,
-        url: normalizedUrl.url,
-      },
-    ],
-    [
-      {
-        text: `${badgeText} · ${whatIsThisLabel}`,
-        url: botDirectUrl,
-      },
-    ],
-  ];
+  const inlineKeyboard = buildQuickAdInlineButtons(
+    {
+      targetUrl: normalizedUrl.url,
+      ctaKey: cta.key,
+      ctaLabels: cta.labels,
+      brandUrl: botDirectUrl,
+      preview: normalizedPreview,
+    },
+    lang
+  );
 
   return {
     ok: true,
