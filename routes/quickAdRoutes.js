@@ -9,6 +9,7 @@ import {
   QUICK_AD_CTA_OPTIONS,
   buildQuickAdPayload,
   getQuickAdBotDirectUrl,
+  normalizeQuickAdPreviewPayload,
 } from '../services/quickAdFormatterService.js';
 
 const router = Router();
@@ -35,6 +36,31 @@ function setCachedPreview(cacheKey, value) {
     value,
     expiresAt: Date.now() + PREVIEW_CACHE_TTL_MS,
   });
+}
+
+function extractIncomingPreview(body = {}, targetUrl = '') {
+  const rawPreview =
+    body?.preview && typeof body.preview === 'object' ? body.preview : {};
+  const mediaUrl =
+    rawPreview.mediaUrl ??
+    rawPreview.photoUrl ??
+    rawPreview.imageUrl ??
+    body?.mediaUrl ??
+    body?.photoUrl ??
+    body?.imageUrl ??
+    null;
+
+  return normalizeQuickAdPreviewPayload(
+    {
+      ...rawPreview,
+      title: rawPreview.title ?? body?.title ?? '',
+      description: rawPreview.description ?? body?.description ?? body?.adText ?? '',
+      mediaUrl,
+      photoUrl: mediaUrl,
+      targetUrl,
+    },
+    targetUrl
+  );
 }
 
 router.get('/cta-options', (req, res) => {
@@ -83,10 +109,21 @@ router.post('/preview', async (req, res) => {
     });
   }
 
+  const mergedPreview = extractIncomingPreview(
+    {
+      ...req.body,
+      preview: {
+        ...previewResult.preview,
+        ...(req.body?.preview && typeof req.body.preview === 'object' ? req.body.preview : {}),
+      },
+    },
+    previewResult.preview.targetUrl
+  );
+
   const formatted = buildQuickAdPayload({
-    targetUrl: previewResult.preview.targetUrl,
+    targetUrl: mergedPreview.targetUrl,
     ctaKey,
-    preview: previewResult.preview,
+    preview: mergedPreview,
     lang,
   });
 
@@ -101,7 +138,9 @@ router.post('/preview', async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120');
   return res.json({
     ok: true,
-    preview: previewResult.preview,
+    preview: mergedPreview,
+    mediaUrl: mergedPreview.mediaUrl,
+    photoUrl: mergedPreview.photoUrl,
     card: formatted.payload,
   });
 });
