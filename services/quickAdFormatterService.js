@@ -47,23 +47,43 @@ export function escapeHtml(text = '') {
     .replace(/"/g, '&quot;');
 }
 
+function normalizeHttpUrl(rawUrl = '') {
+  const str = String(rawUrl ?? '').trim();
+  if (!str) return null;
+  try {
+    const parsed = new URL(str);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') {
   const fallback = buildFallbackPreview(targetUrl || WEBAPP_URL || 'https://t.me');
   const mediaUrl =
-    typeof rawPayload.mediaUrl === 'string' && /^https?:\/\//i.test(rawPayload.mediaUrl.trim())
-      ? rawPayload.mediaUrl.trim()
-      : null;
+    normalizeHttpUrl(rawPayload?.mediaUrl) ||
+    normalizeHttpUrl(rawPayload?.photoUrl) ||
+    normalizeHttpUrl(rawPayload?.imageUrl) ||
+    null;
+
+  const resolvedTargetUrl =
+    normalizeTargetUrl(targetUrl || rawPayload?.targetUrl || fallback.targetUrl).url ||
+    String(targetUrl || rawPayload?.targetUrl || fallback.targetUrl);
 
   return {
-    sourceType: String(rawPayload.sourceType || fallback.sourceType),
-    isPrivateFallback: Boolean(rawPayload.isPrivateFallback ?? !mediaUrl),
-    title: String(rawPayload.title || fallback.title).slice(0, 140),
-    description: String(rawPayload.description || '').slice(0, 260),
+    sourceType: String(rawPayload?.sourceType || fallback.sourceType),
+    isPrivateFallback: Boolean(rawPayload?.isPrivateFallback ?? !mediaUrl),
+    title: String(rawPayload?.title || fallback.title).slice(0, 140),
+    description: String(rawPayload?.description || '').slice(0, 260),
     mediaUrl,
+    photoUrl: mediaUrl,
     mediaType: mediaUrl ? 'image' : 'none',
-    siteName: String(rawPayload.siteName || fallback.siteName).slice(0, 100),
-    targetUrl: targetUrl || String(rawPayload.targetUrl || fallback.targetUrl),
-    fetchedAt: rawPayload.fetchedAt || new Date().toISOString(),
+    siteName: String(rawPayload?.siteName || fallback.siteName).slice(0, 100),
+    targetUrl: resolvedTargetUrl,
+    fetchedAt: rawPayload?.fetchedAt || new Date().toISOString(),
   };
 }
 
@@ -112,7 +132,7 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
       : input || {};
 
   if (typeof sourcePayload?.telegram?.text === 'string' && sourcePayload.telegram.text.trim()) {
-    return sourcePayload.telegram.text;
+    return sourcePayload.telegram.text.trim();
   }
 
   const built = buildQuickAdPayload({
@@ -126,12 +146,14 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
     return built.payload.telegram.text;
   }
 
-  const botDirectUrl = getQuickAdBotDirectUrl();
-  const headerLabel =
-    normalizedLang === 'en'
-      ? 'Sponsored ad via TG Ads'
-      : 'اعلان ممول عبر منصة TG Ads';
-  return `<a href="${escapeHtml(botDirectUrl)}"><b>${escapeHtml(headerLabel)}</b></a>`;
+  const fallbackTitle = String(sourcePayload?.title || '').trim();
+  const fallbackDesc = String(sourcePayload?.description || '').trim();
+  const fallbackUrl = normalizeHttpUrl(sourcePayload?.targetUrl || WEBAPP_URL || '');
+  const lines = [];
+  if (fallbackTitle) lines.push(`<b>${escapeHtml(fallbackTitle)}</b>`);
+  if (fallbackDesc) lines.push(escapeHtml(fallbackDesc));
+  if (fallbackUrl) lines.push(`<a href="${escapeHtml(fallbackUrl)}">${escapeHtml(fallbackUrl)}</a>`);
+  return lines.join('\n');
 }
 
 export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'ar' }) {
@@ -149,22 +171,19 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
   const botDirectUrl = getQuickAdBotDirectUrl();
   const normalizedPreview = normalizeQuickAdPreviewPayload(preview, normalizedUrl.url);
 
-  const headerLabel =
-    normalizedLang === 'en'
-      ? 'Sponsored ad via TG Ads'
-      : 'اعلان ممول عبر منصة TG Ads';
+  const cardTextLines = [];
 
-  const cardTextLines = [
-    `<a href="${escapeHtml(botDirectUrl)}"><b>${escapeHtml(headerLabel)}</b></a>`,
-  ];
-
-  if (normalizedPreview.title && !normalizedPreview.isPrivateFallback) {
+  if (normalizedPreview.title) {
     cardTextLines.push(`<b>${escapeHtml(normalizedPreview.title)}</b>`);
   }
 
   if (normalizedPreview.description) {
     cardTextLines.push(escapeHtml(normalizedPreview.description));
   }
+
+  cardTextLines.push(
+    `<a href="${escapeHtml(normalizedUrl.url)}">${escapeHtml(normalizedUrl.url)}</a>`
+  );
 
   const inlineKeyboard = buildQuickAdInlineButtons(
     {
@@ -178,10 +197,10 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
   );
 
   const linkPreviewOptions = {
-    is_disabled: false,
+    is_disabled: Boolean(normalizedPreview.mediaUrl),
     url: normalizedUrl.url,
     prefer_small_media: false,
-    show_above_text: false,
+    show_above_text: true,
   };
 
   return {
@@ -196,7 +215,7 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
       preview: normalizedPreview,
       telegram: {
         parseMode: 'HTML',
-        text: cardTextLines.join('\n'),
+        text: cardTextLines.join('\n\n'),
         photoUrl: normalizedPreview.mediaUrl,
         linkPreviewOptions,
         replyMarkup: {
