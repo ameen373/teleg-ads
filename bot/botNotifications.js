@@ -3,6 +3,10 @@ import crypto from "crypto";
 import { BOT_TOKEN, ADMIN_IDS, TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
 import { bot, telegramApi } from "./telegramBot.js";
+import {
+  formatQuickAdCaption,
+  buildQuickAdInlineButtons
+} from "../services/quickAdFormatterService.js";
 
 const NOTIFICATION_BATCH_SIZE = Math.max(
   1,
@@ -22,7 +26,9 @@ export const NOTIFICATION_TYPES = Object.freeze({
   CHANNEL_TITLE_CHANGED: "channel_title_changed",
   CHANNEL_SUBSCRIBER_DROP: "channel_subscriber_drop",
   CHANNEL_ADMIN_LOST: "channel_admin_lost",
-  CHANNEL_ARCHIVED_BLOCKED: "channel_archived_blocked"
+  CHANNEL_ARCHIVED_BLOCKED: "channel_archived_blocked",
+  QUICK_AD_CREATED: "quick_ad_created",
+  QUICK_AD_PUBLISHED: "quick_ad_published"
 });
 
 function generateNotifId() {
@@ -71,7 +77,7 @@ function shouldSkipDuplicateDelivery(targetStr, title, message) {
   return false;
 }
 
-async function deliverTelegramMessage(targetStr, title, message) {
+async function deliverTelegramMessage(targetStr, title, message, replyMarkup = null) {
   if (!BOT_TOKEN || !targetStr || targetStr === "ADMIN" || !/^\d+$/.test(targetStr)) {
     return;
   }
@@ -89,11 +95,13 @@ async function deliverTelegramMessage(targetStr, title, message) {
       await telegramApi("sendMessage", {
         chat_id: targetStr,
         text: formattedText,
-        parse_mode: "HTML"
+        parse_mode: "HTML",
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     } else if (bot) {
       await bot.sendMessage(targetStr, formattedText, {
-        parse_mode: "HTML"
+        parse_mode: "HTML",
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
   } catch {
@@ -128,7 +136,8 @@ async function insertNotificationRecord({
   targetTelegramId,
   title,
   message,
-  type
+  type,
+  extraPayload = null
 }) {
   const id = generateNotifId();
   const payload = {
@@ -140,7 +149,8 @@ async function insertNotificationRecord({
     message,
     type,
     read: false,
-    createdAt: Date.now()
+    createdAt: Date.now(),
+    ...(extraPayload && typeof extraPayload === "object" ? extraPayload : {})
   };
 
   await query(
@@ -151,7 +161,13 @@ async function insertNotificationRecord({
   return id;
 }
 
-export async function sendSystemNotification(userId, title, message, type = NOTIFICATION_TYPES.INFO) {
+export async function sendSystemNotification(
+  userId,
+  title,
+  message,
+  type = NOTIFICATION_TYPES.INFO,
+  options = {}
+) {
   if (!userId) return;
   try {
     const targetStr = String(userId).trim();
@@ -162,12 +178,111 @@ export async function sendSystemNotification(userId, title, message, type = NOTI
       targetTelegramId: targetStr,
       title,
       message,
-      type
+      type,
+      extraPayload: options?.extraPayload || null
     });
 
-    scheduleNonBlockingDelivery(() => deliverTelegramMessage(targetStr, title, message));
+    const replyMarkup = options?.replyMarkup || null;
+    scheduleNonBlockingDelivery(() =>
+      deliverTelegramMessage(targetStr, title, message, replyMarkup)
+    );
   } catch (err) {
     console.error("[TG Ads sendSystemNotification Error]:", err?.message || err);
+  }
+}
+
+export function buildQuickAdNotificationPreview(details = {}) {
+  const lang = details.lang === "en" ? "en" : "ar";
+  const targetUrl = String(details.targetUrl || details.buttonUrl || "").trim();
+  const ctaKey = String(details.ctaKey || "open_app").trim();
+  const preview = details.preview || {
+    title: details.campaignTitle || details.title || "",
+    description: details.description || details.adText || ""
+  };
+
+  const captionHtml = formatQuickAdCaption({
+    targetUrl,
+    ctaKey,
+    preview,
+    lang
+  });
+  const buttons = buildQuickAdInlineButtons({
+    targetUrl,
+    ctaKey,
+    lang
+  });
+
+  return {
+    captionHtml,
+    replyMarkup: buttons.length > 0 ? { inline_keyboard: buttons } : null
+  };
+}
+
+export async function notifyQuickAdCreated(advertiserId, details = {}) {
+  if (!advertiserId) return;
+  try {
+    const campaignTitle = String(
+      details.campaignTitle || details.title || details.campaignId || "إعلان سريع"
+    ).trim();
+    const budgetFormatted = formatUsd(details.budgetUsd ?? details.budget ?? 0);
+    const previewData = buildQuickAdNotificationPreview(details);
+
+    const title = "تم إنشاء حملة Quick Ad بنجاح";
+    const message =
+      `تم تجهيز إعلانك السريع "${campaignTitle}" بميزانية $${budgetFormatted} في TG Ads.\n` +
+      `• رابط الوجهة: ${details.targetUrl || details.buttonUrl || "غير محدد"}\n` +
+      `• جاهز للنشر المباشر في القنوات المتوافقة.`;
+
+    await sendSystemNotification(
+      advertiserId,
+      title,
+      message,
+      NOTIFICATION_TYPES.QUICK_AD_CREATED,
+      {
+        extraPayload: {
+          adFormat: "quick_ad",
+          campaignId: details.campaignId || null,
+          previewCaptionHtml: previewData.captionHtml
+        },
+        replyMarkup: previewData.replyMarkup
+      }
+    );
+  } catch (err) {
+    console.error("[TG Ads notifyQuickAdCreated Error]:", err?.message || err);
+  }
+}
+
+export async function notifyQuickAdPublished(ownerId, details = {}) {
+  if (!ownerId) return;
+  try {
+    const campaignTitle = String(
+      details.campaignTitle || details.title || details.campaignId || "إعلان سريع"
+    ).trim();
+    const channelTitle = String(details.channelTitle || "القناة").trim();
+    const previewData = buildQuickAdNotificationPreview(details);
+
+    const title = "تم نشر إعلان Quick Ad في قناتك";
+    const message =
+      `تم نشر الإعلان السريع "${campaignTitle}" في قناة ${channelTitle} عبر TG Ads.\n` +
+      `• تتبع المشاهدات مفعّل تلقائياً.`;
+
+    await sendSystemNotification(
+      ownerId,
+      title,
+      message,
+      NOTIFICATION_TYPES.QUICK_AD_PUBLISHED,
+      {
+        extraPayload: {
+          adFormat: "quick_ad",
+          campaignId: details.campaignId || null,
+          channelId: details.channelId || null,
+          previewCaptionHtml: previewData.captionHtml
+        },
+        replyMarkup: previewData.replyMarkup
+      }
+    );
+  } catch (err) {
+    console.error("[TG Ads notifyQuickAdPublished Error]:", err?.message || err);
   }
 }
 
