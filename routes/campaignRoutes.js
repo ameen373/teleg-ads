@@ -36,6 +36,8 @@ import {
   dispatchCampaign,
   syncViewsAndSettle
 } from "../services/campaignService.js";
+import { fetchQuickAdPreview } from "../services/quickAdPreviewService.js";
+import { buildQuickAdPayload } from "../services/quickAdFormatterService.js";
 import {
   isForceSyncRequested,
   triggerPassiveMonitoringIfDue
@@ -58,6 +60,100 @@ function shouldRunExplicitSync(req) {
   if (!isForceSyncRequested(req)) return false;
   const rawSync = String(req?.query?.sync ?? "").trim().toLowerCase();
   return rawSync === "1" || rawSync === "true" || rawSync === "yes";
+}
+
+function normalizeCampaignFormat(payload = {}, existing = null) {
+  const raw = String(
+    payload.adFormat ??
+      payload.ad_format ??
+      payload.campaignType ??
+      payload.campaign_type ??
+      ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (raw === "quick_ad" || raw === "quick") return "quick_ad";
+  if (raw === "standard" || raw === "custom") return "standard";
+
+  const existingFormat = String(
+    existing?.adFormat ?? existing?.ad_format ?? existing?.campaignType ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  return existingFormat === "quick_ad" ? "quick_ad" : "standard";
+}
+
+async function resolveQuickAdFields(payload = {}, existing = null) {
+  const lang = payload.lang === "en" ? "en" : "ar";
+  const targetUrl = String(
+    payload.targetUrl ??
+      payload.target_url ??
+      existing?.targetUrl ??
+      existing?.target_url ??
+      payload.buttonUrl ??
+      existing?.buttonUrl ??
+      ""
+  ).trim();
+  const ctaKey = String(
+    payload.ctaKey ??
+      payload.cta_key ??
+      existing?.ctaKey ??
+      existing?.cta_key ??
+      "open_app"
+  ).trim();
+
+  let preview =
+    payload.previewPayload && typeof payload.previewPayload === "object"
+      ? payload.previewPayload
+      : payload.preview_payload && typeof payload.preview_payload === "object"
+        ? payload.preview_payload
+        : existing?.previewPayload && typeof existing.previewPayload === "object"
+          ? existing.previewPayload
+          : null;
+
+  if (!preview && targetUrl) {
+    const previewRes = await fetchQuickAdPreview(targetUrl, { timeoutMs: 3200 });
+    if (previewRes?.ok && previewRes.preview) {
+      preview = previewRes.preview;
+    }
+  }
+
+  const formatted = buildQuickAdPayload({
+    targetUrl,
+    ctaKey,
+    preview,
+    lang
+  });
+
+  if (!formatted?.ok || !formatted.payload) {
+    return {
+      ok: false,
+      error: formatted?.error || "الرابط المستهدف غير صالح لإعلان سريع"
+    };
+  }
+
+  const card = formatted.payload;
+  const resolvedMediaUrl = String(
+    payload.mediaUrl || card.mediaUrl || existing?.mediaUrl || ""
+  ).trim();
+  const resolvedMediaType = resolvedMediaUrl
+    ? String(payload.mediaType || card.mediaType || "photo").toLowerCase()
+    : "none";
+
+  return {
+    ok: true,
+    adFormat: "quick_ad",
+    targetUrl: card.targetUrl,
+    ctaKey: card.ctaKey,
+    previewPayload: card,
+    title: String(payload.title || card.title || "TG Ads").slice(0, 100),
+    adText: String(payload.adText || card.description || card.title || "TG Ads").slice(0, 1000),
+    mediaUrl: resolvedMediaUrl,
+    mediaType: resolvedMediaType,
+    buttonText: String(card.buttonText || "Open").slice(0, 64),
+    buttonUrl: String(card.buttonUrl || card.targetUrl).slice(0, 500)
+  };
 }
 
 async function insertTransactionInClient(txRec, nowIso, client) {
@@ -296,26 +392,52 @@ router.get(
   })
 );
 
-// إنشاء حملة إعلانية جديدة في TG Ads
+// إنشاء حملة إعلانية جديدة في TG Ads (يدعم standard و quick_ad)
 router.post(
   "/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const payload = req.body || {};
     const isDraft = payload.saveAsDraft === true;
-    const title = (payload.title || "").toString().trim();
-    const adText = (payload.adText || payload.postText || payload.content || "")
-      .toString()
-      .trim();
+    const adFormat = normalizeCampaignFormat(payload);
     const budgetUsd = roundMoney(payload.budgetUsd ?? payload.budget ?? 0);
 
-    if (!isDraft && (!title || !adText || !Number.isFinite(budgetUsd) || budgetUsd <= 0)) {
+    let title = (payload.title || "").toString().trim();
+    let adText = (payload.adText || payload.postText || payload.content || "")
+      .toString()
+      .trim();
+    let mediaUrl = String(payload.mediaUrl || "").trim();
+    let buttonText = payload.buttonText || "Open";
+    let buttonUrl = payload.buttonUrl || "";
+    let targetUrl = String(payload.targetUrl || payload.target_url || "").trim();
+    let ctaKey = String(payload.ctaKey || payload.cta_key || "").trim();
+    let previewPayload = null;
+
+    if (adFormat === "quick_ad") {
+      const quickResolved = await resolveQuickAdFields(payload);
+      if (!quickResolved.ok && !isDraft) {
+        return res.status(400).json({ error: quickResolved.error, platform: "TG Ads" });
+      }
+      if (quickResolved.ok) {
+        title = quickResolved.title;
+        adText = quickResolved.adText;
+        mediaUrl = quickResolved.mediaUrl;
+        buttonText = quickResolved.buttonText;
+        buttonUrl = quickResolved.buttonUrl;
+        targetUrl = quickResolved.targetUrl;
+        ctaKey = quickResolved.ctaKey;
+        previewPayload = quickResolved.previewPayload;
+      }
+    } else if (!isDraft && (!title || !adText)) {
+      return res.status(400).json({ error: "يرجى استكمال بيانات الحملة والميزانية", platform: "TG Ads" });
+    }
+
+    if (!isDraft && (!Number.isFinite(budgetUsd) || budgetUsd <= 0)) {
       return res.status(400).json({ error: "يرجى استكمال بيانات الحملة والميزانية", platform: "TG Ads" });
     }
 
     await ensureUserDoc(req.uid);
 
-    let mediaUrl = String(payload.mediaUrl || "").trim();
     let uploadedMediaType = "";
     if (payload.mediaBase64) {
       if (!BOT_TOKEN) {
@@ -382,14 +504,19 @@ router.post(
       id: campaignId,
       advertiserId: req.uid,
       advertiserTelegramId: req.uid,
-      title: title.slice(0, 100),
-      adText: adText.slice(0, 1000),
-      postText: adText.slice(0, 1000),
-      content: adText.slice(0, 1000),
+      adFormat,
+      campaignType: adFormat,
+      targetUrl,
+      ctaKey,
+      previewPayload,
+      title: (title || "TG Ads").slice(0, 100),
+      adText: (adText || "TG Ads").slice(0, 1000),
+      postText: (adText || "TG Ads").slice(0, 1000),
+      content: (adText || "TG Ads").slice(0, 1000),
       mediaUrl,
       mediaType: resolvedMediaType,
-      buttonText: payload.buttonText || "Open",
-      buttonUrl: payload.buttonUrl || "",
+      buttonText,
+      buttonUrl,
       budget: budgetUsd,
       budgetUsd,
       spentUsd: 0,
@@ -512,6 +639,26 @@ router.post(
           client
         );
 
+        // تحديث حقول quick_ad الاختيارية إن كانت موجودة في الجدول بعد الترحيل
+        if (adFormat === "quick_ad") {
+          await query(
+            `UPDATE ${Tables.CAMPAIGNS}
+             SET ad_format = $2,
+                 target_url = $3,
+                 cta_key = $4,
+                 preview_payload = $5::jsonb
+             WHERE id = $1`,
+            [
+              campaignId,
+              adFormat,
+              targetUrl || null,
+              ctaKey || null,
+              JSON.stringify(previewPayload || {})
+            ],
+            client
+          ).catch(() => {});
+        }
+
         return { id: campaignId, campaign: campaignRecord, transaction: spendTx };
       });
 
@@ -547,7 +694,13 @@ router.post(
         success: true,
         platform: "TG Ads",
         id: created.id,
-        campaign: latestCampaign,
+        campaign: {
+          ...latestCampaign,
+          adFormat,
+          targetUrl: targetUrl || latestCampaign.targetUrl || "",
+          ctaKey: ctaKey || latestCampaign.ctaKey || "",
+          previewPayload: previewPayload || latestCampaign.previewPayload || null
+        },
         transaction: created.transaction,
         eligibleChannelsCount: dispatchSummary.eligibleChannelsCount,
         publishedChannelsCount: dispatchSummary.publishedChannelsCount,
@@ -608,6 +761,18 @@ router.patch(
 
     if (hasBudgetUpdate && (!Number.isFinite(requestedBudget) || requestedBudget < 0)) {
       return res.status(400).json({ error: "قيمة الميزانية غير صالحة", platform: "TG Ads" });
+    }
+
+    const adFormat = normalizeCampaignFormat(body, existingCampaign);
+    let quickUpdate = null;
+    if (
+      adFormat === "quick_ad" &&
+      (body.targetUrl !== undefined || body.target_url !== undefined || body.ctaKey !== undefined || body.cta_key !== undefined)
+    ) {
+      const resolvedQuick = await resolveQuickAdFields(body, existingCampaign);
+      if (resolvedQuick.ok) {
+        quickUpdate = resolvedQuick;
+      }
     }
 
     const budgetTxId = generateId("tx");
@@ -746,30 +911,36 @@ router.patch(
         }
 
         const nextTitle =
-          body.title !== undefined
+          quickUpdate?.title ??
+          (body.title !== undefined
             ? String(body.title || "").trim().slice(0, 100)
-            : curr.title;
+            : curr.title);
 
         const rawText = body.adText ?? body.postText ?? body.content;
         const nextAdText =
-          rawText !== undefined
+          quickUpdate?.adText ??
+          (rawText !== undefined
             ? String(rawText || "").trim().slice(0, 1000)
-            : curr.adText;
+            : curr.adText);
 
         const nextMediaUrl =
-          body.mediaUrl !== undefined ? String(body.mediaUrl || "").trim() : curr.mediaUrl;
+          quickUpdate?.mediaUrl ??
+          (body.mediaUrl !== undefined ? String(body.mediaUrl || "").trim() : curr.mediaUrl);
         const nextMediaType =
-          body.mediaType !== undefined
+          quickUpdate?.mediaType ??
+          (body.mediaType !== undefined
             ? String(body.mediaType || "none").trim().toLowerCase() || "none"
-            : curr.mediaType;
+            : curr.mediaType);
         const nextButtonText =
-          body.buttonText !== undefined
+          quickUpdate?.buttonText ??
+          (body.buttonText !== undefined
             ? String(body.buttonText || "").trim()
-            : curr.buttonText;
+            : curr.buttonText);
         const nextButtonUrl =
-          body.buttonUrl !== undefined
+          quickUpdate?.buttonUrl ??
+          (body.buttonUrl !== undefined
             ? String(body.buttonUrl || "").trim()
-            : curr.buttonUrl;
+            : curr.buttonUrl);
 
         const mergedTargeting = { ...(curr.targeting || {}) };
         if (body.targeting !== undefined && body.targeting && typeof body.targeting === "object") {
@@ -835,6 +1006,25 @@ router.patch(
           ],
           client
         );
+
+        if (quickUpdate) {
+          await query(
+            `UPDATE ${Tables.CAMPAIGNS}
+             SET ad_format = $2,
+                 target_url = $3,
+                 cta_key = $4,
+                 preview_payload = $5::jsonb
+             WHERE id = $1`,
+            [
+              campaignId,
+              adFormat,
+              quickUpdate.targetUrl,
+              quickUpdate.ctaKey,
+              JSON.stringify(quickUpdate.previewPayload || {})
+            ],
+            client
+          ).catch(() => {});
+        }
       });
 
       if (hasBudgetUpdate) {
@@ -870,6 +1060,7 @@ router.patch(
         id: campaignId,
         campaign: {
           ...finalData,
+          adFormat,
           stats: {
             ...(finalData.stats || {}),
             channelsPublished: publishedCount
