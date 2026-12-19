@@ -210,3 +210,14 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
     },
   };
 }
+
+export default {
+  QUICK_AD_CTA_OPTIONS,
+  getQuickAdBotDirectUrl,
+  resolveQuickAdCta,
+  escapeHtml,
+  normalizeQuickAdPreviewPayload,
+  buildQuickAdInlineButtons,
+  formatQuickAdCaption,
+  buildQuickAdPayload,
+};
