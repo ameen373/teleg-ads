@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { Router } from 'express';
-import { fetchQuickAdPreview } from '../services/quickAdPreviewService.js';
+import { buildFallbackPreview, fetchQuickAdPreview } from '../services/quickAdPreviewService.js';
 import {
   QUICK_AD_CTA_OPTIONS,
   buildQuickAdPayload,
@@ -157,7 +157,16 @@ router.post('/preview', async (req, res) => {
   let previewResult = getCachedPreview(cacheKey);
 
   if (!previewResult) {
-    previewResult = await fetchQuickAdPreview(rawUrl, { timeoutMs: 3600 });
+    try {
+      previewResult = await fetchQuickAdPreview(rawUrl, { timeoutMs: 3600 });
+    } catch (err) {
+      previewResult = {
+        ok: false,
+        errorCode: 'PREVIEW_FETCH_FAILED',
+        details: { reason: err?.name || 'fetch_error' },
+      };
+    }
+
     if (previewResult?.ok && previewResult?.preview) {
       setCachedPreview(cacheKey, previewResult);
     } else if (normalizedUrlForCache) {
@@ -165,33 +174,57 @@ router.post('/preview', async (req, res) => {
     }
   }
 
-  if (!previewResult?.ok || !previewResult?.preview) {
-    const errorCode = previewResult?.errorCode || 'PREVIEW_FETCH_FAILED';
-    const isInvalidUrl = errorCode === 'INVALID_URL' || errorCode === 'UNSUPPORTED_PROTOCOL';
-    const statusCode = isInvalidUrl ? 400 : 422;
+  let usedFallback = false;
+  let basePreview = previewResult?.preview;
 
-    return res.status(statusCode).json({
-      ok: false,
-      errorCode,
-      errorKey: isInvalidUrl ? 'quick_ad_err_invalid_url' : 'quick_ad_err_preview_generic',
-      details: sanitizeErrorDetails(
-        previewResult?.details || {
-          reason: errorCode.toLowerCase(),
-          normalizedUrl: normalizedUrlForCache,
-        }
-      ),
-    });
+  if (!previewResult?.ok || !basePreview) {
+    const errorCode = String(previewResult?.errorCode || 'PREVIEW_FETCH_FAILED').toUpperCase();
+    const isInvalidUrl =
+      errorCode === 'INVALID_URL' ||
+      errorCode === 'UNSUPPORTED_PROTOCOL' ||
+      errorCode === 'BLOCKED_URL' ||
+      errorCode === 'TARGET_URL_REQUIRED';
+
+    if (isInvalidUrl) {
+      return res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_URL',
+        errorKey: 'quick_ad_err_invalid_url',
+        details: sanitizeErrorDetails(
+          previewResult?.details || {
+            reason: errorCode.toLowerCase(),
+            normalizedUrl: normalizedUrlForCache,
+          }
+        ),
+      });
+    }
+
+    const fallbackCandidate = buildFallbackPreview(rawUrl);
+    if (!fallbackCandidate?.targetUrl) {
+      return res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_URL',
+        errorKey: 'quick_ad_err_invalid_url',
+        details: { reason: 'unparseable_target_url' },
+      });
+    }
+
+    usedFallback = true;
+    basePreview = {
+      ...fallbackCandidate,
+      isPrivateFallback: true,
+    };
   }
 
   const mergedPreview = extractIncomingPreview(
     {
       ...req.body,
       preview: {
-        ...previewResult.preview,
+        ...basePreview,
         ...(req.body?.preview && typeof req.body.preview === 'object' ? req.body.preview : {}),
       },
     },
-    previewResult.preview.targetUrl
+    basePreview.targetUrl
   );
 
   const formatted = buildQuickAdPayload({
@@ -203,19 +236,54 @@ router.post('/preview', async (req, res) => {
   });
 
   if (!formatted?.ok) {
-    const errorCode = formatted?.errorCode || 'FORMAT_FAILED';
-    const statusCode = errorCode === 'INVALID_URL' ? 400 : 422;
+    const errorCode = String(formatted?.errorCode || 'FORMAT_FAILED').toUpperCase();
+    const isInvalidUrl = errorCode === 'INVALID_URL' || errorCode === 'UNSUPPORTED_PROTOCOL';
 
-    return res.status(statusCode).json({
-      ok: false,
-      errorCode,
-      errorKey: errorCode === 'INVALID_URL' ? 'quick_ad_err_invalid_url' : 'quick_ad_err_format_failed',
-      details: sanitizeErrorDetails(
-        formatted?.details || {
-          reason: errorCode.toLowerCase(),
-          ctaKey,
-        }
-      ),
+    if (isInvalidUrl) {
+      return res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_URL',
+        errorKey: 'quick_ad_err_invalid_url',
+        details: sanitizeErrorDetails(
+          formatted?.details || {
+            reason: errorCode.toLowerCase(),
+            ctaKey,
+          }
+        ),
+      });
+    }
+
+    const fallbackUrl = normalizedUrlForCache || getQuickAdBotDirectUrl();
+    const fallbackCard = buildQuickAdPayload({
+      targetUrl: fallbackUrl,
+      ctaKey,
+      customCtaLabel,
+      preview: normalizeQuickAdPreviewPayload({ isPrivateFallback: true }, fallbackUrl),
+      lang,
+    });
+
+    if (fallbackCard?.ok && fallbackCard?.payload) {
+      res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60');
+      return res.json({
+        ok: true,
+        fallback: true,
+        preview: fallbackCard.payload.preview,
+        mediaUrl: fallbackCard.payload.preview.mediaUrl,
+        photoUrl: fallbackCard.payload.preview.photoUrl,
+        card: {
+          ...fallbackCard.payload,
+          customCtaLabel: customCtaLabel || null,
+        },
+      });
+    }
+
+    return res.status(200).json({
+      ok: true,
+      fallback: true,
+      preview: mergedPreview,
+      mediaUrl: mergedPreview.mediaUrl,
+      photoUrl: mergedPreview.photoUrl,
+      card: null,
     });
   }
 
@@ -224,9 +292,10 @@ router.post('/preview', async (req, res) => {
     customCtaLabel: customCtaLabel || null,
   };
 
-  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120');
+  res.setHeader('Cache-Control', usedFallback ? 'public, max-age=30, s-maxage=60' : 'public, max-age=60, s-maxage=120');
   return res.json({
     ok: true,
+    fallback: usedFallback,
     preview: mergedPreview,
     mediaUrl: mergedPreview.mediaUrl,
     photoUrl: mergedPreview.photoUrl,
