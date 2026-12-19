@@ -35,7 +35,9 @@ import {
 } from "./referralService.js";
 import {
   buildQuickAdInlineButtons,
-  formatQuickAdCaption
+  buildQuickAdPayload,
+  formatQuickAdCaption,
+  normalizeQuickAdPreviewPayload
 } from "./quickAdFormatterService.js";
 import {
   generateId,
@@ -863,6 +865,98 @@ function isQuickAdCampaign(campaign) {
   return fmt === "quick_ad" || fmt === "quick";
 }
 
+function resolveQuickAdContext(campaign = {}) {
+  const lang = campaign?.targetLanguage === "en" ? "en" : "ar";
+  const targetUrl = String(
+    campaign?.targetUrl ||
+      campaign?.buttonUrl ||
+      campaign?.previewPayload?.targetUrl ||
+      campaign?.preview?.targetUrl ||
+      ""
+  ).trim();
+  const ctaKey = String(campaign?.ctaKey || campaign?.cta_key || "open_app").trim();
+  const rawPreview =
+    campaign?.previewPayload && typeof campaign.previewPayload === "object"
+      ? campaign.previewPayload
+      : campaign?.preview && typeof campaign.preview === "object"
+        ? campaign.preview
+        : {};
+
+  const mediaUrl =
+    rawPreview?.mediaUrl ??
+    rawPreview?.photoUrl ??
+    rawPreview?.imageUrl ??
+    campaign?.mediaUrl ??
+    campaign?.media_url ??
+    null;
+
+  const preview = normalizeQuickAdPreviewPayload(
+    {
+      ...rawPreview,
+      title: rawPreview?.title ?? campaign?.title ?? "",
+      description: rawPreview?.description ?? campaign?.adText ?? campaign?.ad_text ?? "",
+      mediaUrl,
+      photoUrl: mediaUrl,
+      targetUrl
+    },
+    targetUrl
+  );
+
+  const built = targetUrl
+    ? buildQuickAdPayload({
+        targetUrl,
+        ctaKey,
+        preview,
+        lang
+      })
+    : null;
+
+  const formattedText =
+    built?.ok && built.payload?.telegram?.text
+      ? built.payload.telegram.text
+      : formatQuickAdCaption(
+          {
+            targetUrl,
+            ctaKey,
+            preview
+          },
+          lang
+        );
+
+  const quickButtons =
+    built?.ok && Array.isArray(built.payload?.telegram?.replyMarkup?.inline_keyboard)
+      ? built.payload.telegram.replyMarkup.inline_keyboard
+      : buildQuickAdInlineButtons(
+          {
+            targetUrl,
+            ctaKey,
+            preview
+          },
+          lang
+        );
+
+  const linkPreviewOptions =
+    built?.ok && built.payload?.telegram?.linkPreviewOptions
+      ? built.payload.telegram.linkPreviewOptions
+      : {
+          is_disabled: Boolean(preview.mediaUrl),
+          ...(targetUrl ? { url: targetUrl } : {}),
+          prefer_small_media: false,
+          show_above_text: true
+        };
+
+  return {
+    lang,
+    targetUrl,
+    ctaKey,
+    preview,
+    mediaUrl: preview.mediaUrl,
+    formattedText,
+    quickButtons,
+    linkPreviewOptions
+  };
+}
+
 export async function publishCampaignToChannel(campaignInput, channelInput, options = {}) {
   const skipStatsSync = Boolean(options?.skipStatsSync);
   if (!BOT_TOKEN) return { ok: false, reason: "bot_not_configured" };
@@ -1013,25 +1107,13 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   } = lockOutcome;
 
   const isQuick = isQuickAdCampaign(campaign);
+  const quickCtx = isQuick ? resolveQuickAdContext(campaign) : null;
+
   const formattedText = isQuick
-    ? formatQuickAdCaption({
-        targetUrl: campaign.targetUrl || campaign.buttonUrl || "",
-        ctaKey: campaign.ctaKey || "open_app",
-        preview: campaign.previewPayload || {
-          title: campaign.title,
-          description: campaign.adText
-        },
-        lang: campaign.targetLanguage === "en" ? "en" : "ar"
-      })
+    ? quickCtx.formattedText
     : formatAdvertiserPost(campaign, publisherId);
 
-  const quickButtons = isQuick
-    ? buildQuickAdInlineButtons({
-        targetUrl: campaign.targetUrl || campaign.buttonUrl || "",
-        ctaKey: campaign.ctaKey || "open_app",
-        lang: campaign.targetLanguage === "en" ? "en" : "ar"
-      })
-    : null;
+  const quickButtons = isQuick ? quickCtx.quickButtons : null;
 
   const replyMarkup = isQuick
     ? quickButtons?.length
@@ -1050,10 +1132,19 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         }
       : undefined;
 
+  const effectiveMediaUrl = isQuick ? quickCtx.mediaUrl : campaign.mediaUrl;
+  const effectiveMediaType = isQuick
+    ? campaign.mediaType === "video" && campaign.mediaUrl
+      ? "video"
+      : quickCtx.mediaUrl
+        ? "photo"
+        : null
+    : campaign.mediaType;
+
   let sentMessage;
   try {
-    if (campaign.mediaType === "photo" && campaign.mediaUrl) {
-      const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "photo");
+    if (effectiveMediaType === "photo" && effectiveMediaUrl) {
+      const mediaInput = await buildTelegramMediaInput(effectiveMediaUrl, "photo");
       if (mediaInput.isBlob) {
         const formData = new FormData();
         formData.append("chat_id", String(channel.chatId));
@@ -1074,8 +1165,8 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           ...(replyMarkup ? { reply_markup: replyMarkup } : {})
         });
       }
-    } else if (campaign.mediaType === "video" && campaign.mediaUrl) {
-      const mediaInput = await buildTelegramMediaInput(campaign.mediaUrl, "video");
+    } else if (effectiveMediaType === "video" && effectiveMediaUrl) {
+      const mediaInput = await buildTelegramMediaInput(effectiveMediaUrl, "video");
       if (mediaInput.isBlob) {
         const formData = new FormData();
         formData.append("chat_id", String(channel.chatId));
@@ -1097,11 +1188,18 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
         });
       }
     } else {
+      const linkPreviewOptions = isQuick
+        ? quickCtx.linkPreviewOptions
+        : {
+            is_disabled: false,
+            show_above_text: true
+          };
+
       sentMessage = await telegramApi("sendMessage", {
         chat_id: channel.chatId,
         text: formattedText,
         parse_mode: "HTML",
-        disable_web_page_preview: false,
+        link_preview_options: linkPreviewOptions,
         protect_content: false,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
@@ -1165,11 +1263,32 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   }
 
   if (publisherId) {
+    const quickNotifyOptions = isQuick
+      ? {
+          extraPayload: {
+            adFormat: "quick_ad",
+            campaignId: campaign.id,
+            channelId: channel.id,
+            photoUrl: quickCtx.mediaUrl || null,
+            previewCaptionHtml: quickCtx.formattedText
+          },
+          replyMarkup: quickCtx.quickButtons?.length
+            ? { inline_keyboard: quickCtx.quickButtons }
+            : null,
+          linkPreviewOptions: quickCtx.linkPreviewOptions,
+          customDelivery: {
+            captionHtml: quickCtx.formattedText,
+            photoUrl: quickCtx.mediaUrl
+          }
+        }
+      : undefined;
+
     await sendSystemNotification(
       publisherId,
       isRepublish ? "إعادة نشر إعلان في قناتك عبر TG Ads" : "نشر إعلان جديد في قناتك عبر TG Ads",
       `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع تفعيل تتبع المشاهدات.`,
-      "campaign"
+      "campaign",
+      quickNotifyOptions
     ).catch((notifyErr) => {
       console.warn(
         `[TG Ads publishCampaignToChannel notification warning] (publisher=${publisherId}, campaign=${campaign.id}):`,
