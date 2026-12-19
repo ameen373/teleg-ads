@@ -37,7 +37,8 @@ import {
   buildQuickAdInlineButtons,
   buildQuickAdPayload,
   formatQuickAdCaption,
-  normalizeQuickAdPreviewPayload
+  normalizeQuickAdPreviewPayload,
+  sanitizeCustomCtaLabel
 } from "./quickAdFormatterService.js";
 import {
   generateId,
@@ -875,6 +876,18 @@ function resolveQuickAdContext(campaign = {}) {
       ""
   ).trim();
   const ctaKey = String(campaign?.ctaKey || campaign?.cta_key || "open_app").trim();
+  const customCtaLabel = sanitizeCustomCtaLabel(
+    campaign?.customCtaLabel ??
+      campaign?.custom_cta_label ??
+      campaign?.ctaLabel ??
+      campaign?.cta_label ??
+      campaign?.buttonText ??
+      campaign?.previewPayload?.customCtaLabel ??
+      campaign?.previewPayload?.custom_cta_label ??
+      campaign?.preview?.customCtaLabel ??
+      campaign?.preview?.custom_cta_label ??
+      ""
+  );
   const rawPreview =
     campaign?.previewPayload && typeof campaign.previewPayload === "object"
       ? campaign.previewPayload
@@ -906,6 +919,7 @@ function resolveQuickAdContext(campaign = {}) {
     ? buildQuickAdPayload({
         targetUrl,
         ctaKey,
+        customCtaLabel,
         preview,
         lang
       })
@@ -918,6 +932,7 @@ function resolveQuickAdContext(campaign = {}) {
           {
             targetUrl,
             ctaKey,
+            customCtaLabel,
             preview
           },
           lang
@@ -930,6 +945,7 @@ function resolveQuickAdContext(campaign = {}) {
           {
             targetUrl,
             ctaKey,
+            customCtaLabel,
             preview
           },
           lang
@@ -949,6 +965,7 @@ function resolveQuickAdContext(campaign = {}) {
     lang,
     targetUrl,
     ctaKey,
+    customCtaLabel,
     preview,
     mediaUrl: preview.mediaUrl,
     formattedText,
@@ -1268,17 +1285,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
           extraPayload: {
             adFormat: "quick_ad",
             campaignId: campaign.id,
-            channelId: channel.id,
-            photoUrl: quickCtx.mediaUrl || null,
-            previewCaptionHtml: quickCtx.formattedText
-          },
-          replyMarkup: quickCtx.quickButtons?.length
-            ? { inline_keyboard: quickCtx.quickButtons }
-            : null,
-          linkPreviewOptions: quickCtx.linkPreviewOptions,
-          customDelivery: {
-            captionHtml: quickCtx.formattedText,
-            photoUrl: quickCtx.mediaUrl
+            channelId: channel.id
           }
         }
       : undefined;
