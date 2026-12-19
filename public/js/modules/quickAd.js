@@ -75,6 +75,39 @@ function sanitizeHttpUrl(url) {
   }
 }
 
+function resolvePreviewMediaUrl(preview) {
+  if (!preview || typeof preview !== 'object') return '';
+  const candidate = String(preview.mediaUrl || preview.photoUrl || preview.imageUrl || '').trim();
+  if (!candidate) return '';
+  if (candidate.startsWith('/api/telegram/file')) return candidate;
+  const safe = sanitizeHttpUrl(candidate);
+  return safe === '#' ? '' : safe;
+}
+
+function normalizeClientPreview(rawPreview, safeTargetUrl) {
+  const host = (() => {
+    try {
+      return new URL(safeTargetUrl).hostname;
+    } catch {
+      return 'TG Ads';
+    }
+  })();
+  const src = rawPreview && typeof rawPreview === 'object' ? rawPreview : {};
+  const mediaUrl = resolvePreviewMediaUrl(src) || null;
+  return {
+    sourceType: String(src.sourceType || (mediaUrl ? 'og_media' : 'fallback_private')),
+    isPrivateFallback: Boolean(src.isPrivateFallback ?? !mediaUrl),
+    title: String(src.title || host).slice(0, 140),
+    description: String(src.description || '').slice(0, 260),
+    mediaUrl,
+    photoUrl: mediaUrl,
+    mediaType: mediaUrl ? 'image' : 'none',
+    siteName: String(src.siteName || host).slice(0, 100),
+    targetUrl: String(src.targetUrl || safeTargetUrl),
+    fetchedAt: src.fetchedAt || new Date().toISOString(),
+  };
+}
+
 function getCtaLabel(ctaKey) {
   const lang = getLang();
   const found = DEFAULT_CTA_OPTIONS.find((item) => item.key === ctaKey) || DEFAULT_CTA_OPTIONS[1];
@@ -104,6 +137,7 @@ function updateLiveCardPreview() {
   const safeTarget = sanitizeHttpUrl(quickAdState.targetUrl);
   const ctaLabel = getCtaLabel(quickAdState.ctaKey);
   const preview = quickAdState.preview;
+  const mediaUrl = resolvePreviewMediaUrl(preview);
 
   if (brandLink) {
     brandLink.href = botUrl;
@@ -126,9 +160,9 @@ function updateLiveCardPreview() {
   }
 
   if (mediaWrap && mediaImg) {
-    if (preview?.mediaUrl) {
-      mediaImg.src = preview.mediaUrl;
-      mediaImg.alt = preview.title || 'TG Ads';
+    if (mediaUrl) {
+      mediaImg.src = mediaUrl;
+      mediaImg.alt = preview?.title || 'TG Ads';
       mediaWrap.hidden = false;
     } else {
       mediaImg.removeAttribute('src');
@@ -197,6 +231,9 @@ export async function requestQuickAdPreview(rawUrl) {
 
   try {
     const lang = getLang();
+    const safeTarget = sanitizeHttpUrl(trimmed);
+    const existingMediaUrl = resolvePreviewMediaUrl(quickAdState.preview);
+
     const response = await fetch('/api/quick-ads/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -205,6 +242,13 @@ export async function requestQuickAdPreview(rawUrl) {
         targetUrl: trimmed,
         ctaKey: quickAdState.ctaKey,
         lang,
+        preview: quickAdState.preview
+          ? {
+              ...quickAdState.preview,
+              mediaUrl: existingMediaUrl || null,
+              photoUrl: existingMediaUrl || null,
+            }
+          : undefined,
       }),
     });
 
@@ -221,22 +265,40 @@ export async function requestQuickAdPreview(rawUrl) {
       return null;
     }
 
-    quickAdState.preview = data.preview || null;
-    quickAdState.cardPayload = data.card || null;
+    const normalizedPreview = normalizeClientPreview(
+      data.preview || data.card?.preview || null,
+      safeTarget !== '#' ? safeTarget : trimmed
+    );
+
+    quickAdState.preview = normalizedPreview;
+    quickAdState.cardPayload = data.card
+      ? {
+          ...data.card,
+          ctaKey: quickAdState.ctaKey,
+          preview: normalizedPreview,
+          telegram: data.card.telegram
+            ? {
+                ...data.card.telegram,
+                photoUrl: normalizedPreview.mediaUrl,
+              }
+            : undefined,
+        }
+      : null;
+
     if (data.card?.brandUrl) {
       quickAdState.botDirectUrl = sanitizeDirectBotUrl(data.card.brandUrl);
     }
 
-    const statusKey = data.preview?.isPrivateFallback
+    const statusKey = normalizedPreview.isPrivateFallback
       ? 'quick_ad_status_fallback'
       : 'quick_ad_status_ready';
     setStatus(
       translate(
         statusKey,
-        data.preview?.isPrivateFallback
+        normalizedPreview.isPrivateFallback
           ? 'تم تجهيز بطاقة افتراضية نظيفة للرابط.'
           : 'تم تحديث المعاينة الحية بنجاح.',
-        data.preview?.isPrivateFallback
+        normalizedPreview.isPrivateFallback
           ? 'Clean fallback card ready for this link.'
           : 'Live preview updated.'
       ),
@@ -322,21 +384,29 @@ export function getQuickAdSubmissionPayload() {
   const safeUrl = sanitizeHttpUrl(quickAdState.targetUrl);
   if (safeUrl === '#') return null;
 
+  const normalizedPreview = normalizeClientPreview(quickAdState.preview, safeUrl);
+  const mediaUrl = normalizedPreview.mediaUrl;
+
   return {
     ad_format: 'quick_ad',
     target_url: safeUrl,
     cta_key: quickAdState.ctaKey,
-    preview_payload: quickAdState.preview || {
-      sourceType: 'fallback_private',
-      isPrivateFallback: true,
-      title: new URL(safeUrl).hostname,
-      description: '',
-      mediaUrl: null,
-      mediaType: 'none',
-      siteName: new URL(safeUrl).hostname,
-      targetUrl: safeUrl,
-    },
-    quick_ad_card: quickAdState.cardPayload,
+    media_url: mediaUrl,
+    media_type: mediaUrl ? 'photo' : null,
+    preview_payload: normalizedPreview,
+    quick_ad_card: quickAdState.cardPayload
+      ? {
+          ...quickAdState.cardPayload,
+          ctaKey: quickAdState.ctaKey,
+          preview: normalizedPreview,
+          telegram: quickAdState.cardPayload.telegram
+            ? {
+                ...quickAdState.cardPayload.telegram,
+                photoUrl: mediaUrl,
+              }
+            : undefined,
+        }
+      : null,
   };
 }
 
