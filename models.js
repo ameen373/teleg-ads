@@ -124,6 +124,11 @@ export const CAMPAIGN_STATUS = {
   ENDED: "ended"
 };
 
+export const CAMPAIGN_FORMATS = {
+  STANDARD: "standard",
+  QUICK_AD: "quick_ad"
+};
+
 export const SUPPORTED_LANGUAGES = [
   { code: "en", name: "English", label: "🇬🇧 English" },
   { code: "zh", name: "Chinese", label: "🇨🇳 Chinese" },
@@ -187,6 +192,25 @@ function toIsoOrNull(value) {
   }
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+export function normalizeCampaignFormat(rawFormat) {
+  const normalized = String(rawFormat || "")
+    .trim()
+    .toLowerCase()
+    .replace(/-/g, "_");
+  if (normalized === CAMPAIGN_FORMATS.QUICK_AD) {
+    return CAMPAIGN_FORMATS.QUICK_AD;
+  }
+  return CAMPAIGN_FORMATS.STANDARD;
+}
+
+function normalizePreviewPayload(rawPayload) {
+  const parsed = safeJsonParse(rawPayload, null);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  return parsed;
 }
 
 export async function logSecurityEvent(eventType, details = {}) {
@@ -717,6 +741,17 @@ export function createCampaignSchema(input = {}) {
       ? input.selectedChannelIds
       : [];
 
+  const adFormat = normalizeCampaignFormat(
+    input.adFormat ?? input.ad_format ?? input.campaignType ?? input.campaign_type
+  );
+  const targetUrl = String(
+    input.targetUrl ?? input.target_url ?? input.buttonUrl ?? ""
+  ).trim();
+  const ctaKey = String(input.ctaKey ?? input.cta_key ?? "").trim();
+  const previewPayload = normalizePreviewPayload(
+    input.previewPayload ?? input.preview_payload ?? null
+  );
+
   const rewardCalc = calculateBudgetReward(
     cleanBudget,
     spentBudget,
@@ -758,6 +793,16 @@ export function createCampaignSchema(input = {}) {
     id: String(input.id || "").trim(),
     advertiserId,
     advertiserTelegramId: advertiserId,
+    adFormat,
+    ad_format: adFormat,
+    campaignType: adFormat,
+    campaign_type: adFormat,
+    targetUrl,
+    target_url: targetUrl,
+    ctaKey,
+    cta_key: ctaKey,
+    previewPayload,
+    preview_payload: previewPayload,
     title: String(input.title || "").trim(),
     adText,
     postText: adText,
@@ -765,7 +810,7 @@ export function createCampaignSchema(input = {}) {
     mediaUrl: String(input.mediaUrl || ""),
     mediaType: String(input.mediaType || "none"),
     buttonText: String(input.buttonText || "Open"),
-    buttonUrl: String(input.buttonUrl || ""),
+    buttonUrl: String(input.buttonUrl || targetUrl || ""),
     budget: cleanBudget,
     budgetUsd: cleanBudget,
     totalBudget: cleanBudget,
@@ -839,11 +884,27 @@ export function mapCampaignRow(row) {
   const spentUsd = roundMoney(row.spent_budget_usd ?? 0);
   const remainingBudgetUsd = roundMoney(row.remaining_budget_usd ?? 0);
   const totalViews = Number(row.total_views ?? stats.totalViews ?? 0);
+  const adFormat = normalizeCampaignFormat(
+    row.ad_format ?? row.campaign_type ?? CAMPAIGN_FORMATS.STANDARD
+  );
+  const targetUrl = String(row.target_url ?? row.button_url ?? "").trim();
+  const ctaKey = String(row.cta_key ?? "").trim();
+  const previewPayload = normalizePreviewPayload(row.preview_payload);
 
   return {
     id: String(row.id),
     advertiserId: String(row.advertiser_id || ""),
     advertiserTelegramId: String(row.advertiser_id || ""),
+    adFormat,
+    ad_format: adFormat,
+    campaignType: adFormat,
+    campaign_type: adFormat,
+    targetUrl,
+    target_url: targetUrl,
+    ctaKey,
+    cta_key: ctaKey,
+    previewPayload,
+    preview_payload: previewPayload,
     title: row.title || "",
     adText: row.ad_text || "",
     postText: row.ad_text || "",
@@ -851,7 +912,7 @@ export function mapCampaignRow(row) {
     mediaUrl: row.media_url || "",
     mediaType: row.media_type || "none",
     buttonText: row.button_text || "Open",
-    buttonUrl: row.button_url || "",
+    buttonUrl: row.button_url || targetUrl || "",
     budget: budgetUsd,
     budgetUsd,
     totalBudget: budgetUsd,
