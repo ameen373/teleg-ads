@@ -24,6 +24,15 @@ let selectedChannelIdsForCampaign = new Set();
 let currentCampaignStep = 1;
 let advertiserBalanceUsd = 0;
 
+// حالة منفصلة لمسار Quick Ad لتجنب التداخل مع campaignState
+let quickAdState = {
+  active: false,
+  targetUrl: "",
+  ctaKey: "open_app",
+  ctaLabel: "Open App",
+  preview: null
+};
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -197,6 +206,13 @@ function getCampaignChannelsPublished(c) {
     return Math.max(numericCount, publishedFromLogs);
   }
   return publishedFromLogs;
+}
+
+function isQuickAdCampaign(c) {
+  const fmt = String(c?.adFormat ?? c?.ad_format ?? c?.campaignType ?? c?.campaign_type ?? "")
+    .trim()
+    .toLowerCase();
+  return fmt === "quick_ad";
 }
 
 function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget) {
@@ -568,9 +584,24 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const openVerifiedBtn = document.getElementById("btn-open-verified-channels");
   const openLogsBtn = document.getElementById("btn-open-publish-logs");
 
+  // نافذة اختيار نوع الإعلان (Standard vs Quick Ad)
+  const chooserModal = document.getElementById("ad-format-chooser-modal");
+  const closeChooserBtn = document.getElementById("btn-close-ad-format-chooser");
+  const chooseStandardBtn = document.getElementById("btn-choose-standard-ad");
+  const chooseQuickAdBtn = document.getElementById("btn-choose-quick-ad");
+
   // عناصر معالج الـ 3 خطوات
   const panel = document.getElementById("create-campaign-panel");
+  const wizardTitleEl = document.getElementById("campaign-wizard-title");
   const editingIdInput = document.getElementById("campaign-editing-id");
+  const adFormatInput = document.getElementById("campaign-ad-format");
+  const quickAdPayloadInput = document.getElementById("campaign-quick-ad-payload");
+
+  const standardStep1Box = document.getElementById("standard-ad-step1-container");
+  const quickAdStep1Box = document.getElementById("quick-ad-step1-container");
+  const quickAdUrlInput = document.getElementById("quick-ad-target-url");
+  const quickAdCtaSelect = document.getElementById("quick-ad-cta-select");
+
   const titleInput = document.getElementById("ad-title-input");
   const contentInput = document.getElementById("ad-content-input");
   const mediaInput = document.getElementById("campaign-media-file");
@@ -607,6 +638,121 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const publishLogsListEl = document.getElementById("publish-logs-list");
 
   const panelsGroupSelector = "#section-campaigns .collapsible-panel";
+
+  function openFormatChooserModal() {
+    chooserModal?.classList.remove("hidden");
+  }
+
+  function closeFormatChooserModal() {
+    chooserModal?.classList.add("hidden");
+  }
+
+  function isQuickAdMode() {
+    const hiddenVal = String(adFormatInput?.value || "").trim().toLowerCase();
+    return hiddenVal === "quick_ad" || quickAdState.active === true;
+  }
+
+  function applyAdFormatMode(format = "standard") {
+    const isQuick = String(format).trim().toLowerCase() === "quick_ad";
+    quickAdState.active = isQuick;
+    if (adFormatInput) {
+      adFormatInput.value = isQuick ? "quick_ad" : "standard";
+    }
+
+    standardStep1Box?.classList.toggle("hidden", isQuick);
+    quickAdStep1Box?.classList.toggle("hidden", !isQuick);
+
+    if (wizardTitleEl) {
+      wizardTitleEl.textContent = isQuick
+        ? safeTranslate("quick_ad_wizard_title", "Create Quick Ad")
+        : safeTranslate("createCampaignTitle", "Create New Ad Campaign");
+    }
+
+    ctxObj?.quickAdCtrl?.setMode?.(isQuick ? "quick_ad" : "standard");
+    if (currentCampaignStep === 3) {
+      renderStep3SummaryAndPreview();
+    }
+  }
+
+  function readQuickAdPayloadFromDom() {
+    let parsedFromInput = null;
+    const rawJson = String(quickAdPayloadInput?.value || "").trim();
+    if (rawJson) {
+      try {
+        parsedFromInput = JSON.parse(rawJson);
+      } catch {
+        parsedFromInput = null;
+      }
+    }
+
+    const ctrlState = ctxObj?.quickAdCtrl?.getState?.() || null;
+    const preview =
+      ctrlState?.preview ||
+      parsedFromInput?.previewPayload ||
+      quickAdState.preview ||
+      null;
+
+    const targetUrl = String(
+      quickAdUrlInput?.value ||
+        ctrlState?.targetUrl ||
+        parsedFromInput?.targetUrl ||
+        quickAdState.targetUrl ||
+        ""
+    ).trim();
+
+    const ctaKey = String(
+      quickAdCtaSelect?.value ||
+        ctrlState?.ctaKey ||
+        parsedFromInput?.ctaKey ||
+        quickAdState.ctaKey ||
+        "open_app"
+    ).trim();
+
+    const selectedOptionText =
+      quickAdCtaSelect && quickAdCtaSelect.selectedIndex >= 0
+        ? String(quickAdCtaSelect.options[quickAdCtaSelect.selectedIndex]?.text || "").trim()
+        : "";
+
+    const buttonText = String(
+      ctrlState?.buttonText ||
+        selectedOptionText ||
+        parsedFromInput?.buttonText ||
+        quickAdState.ctaLabel ||
+        "Open App"
+    ).trim();
+
+    const derivedTitle = String(
+      preview?.title ||
+        preview?.siteName ||
+        titleInput?.value ||
+        safeTranslate("quick_ad_default_title", "Quick Ad")
+    )
+      .trim()
+      .slice(0, 100);
+
+    const derivedDescription = String(
+      preview?.description ||
+        preview?.text ||
+        contentInput?.value ||
+        ""
+    )
+      .trim()
+      .slice(0, 1000);
+
+    const mediaUrl = isSafeMediaUrl(preview?.imageUrl || preview?.mediaUrl || "");
+    const mediaType = mediaUrl ? "photo" : "none";
+
+    return {
+      targetUrl,
+      ctaKey,
+      buttonText,
+      title: derivedTitle,
+      description: derivedDescription,
+      mediaUrl,
+      mediaType,
+      previewPayload: preview
+    };
+  }
 
   function setMediaFileNameDisplay(fileNameText = "No file chosen") {
     if (!mediaFileNameEl) return;
@@ -664,11 +810,15 @@ export function initCampaignsModule(apiServiceOrCtx) {
   }
 
   function openMyCampaignsView() {
+    closeFormatChooserModal();
     showOnlyPanel("my-campaigns-panel", panelsGroupSelector);
     highlightTopNavButton(openMyCampaignsBtn);
   }
 
   function getSelectedButtonLabel() {
+    if (isQuickAdMode()) {
+      return readQuickAdPayloadFromDom().buttonText;
+    }
     if (!btnPreset) return "Open";
     if (btnPreset.value === "custom") {
       return (btnCustom?.value || "").trim() || "Open";
@@ -834,14 +984,22 @@ export function initCampaignsModule(apiServiceOrCtx) {
   }
 
   function renderStep3SummaryAndPreview() {
-    const title = titleInput?.value?.trim() || "—";
-    const bodyText = contentInput?.value?.trim() || "...";
+    const isQuick = isQuickAdMode();
+    const quickData = isQuick ? readQuickAdPayloadFromDom() : null;
+
+    const title = isQuick
+      ? quickData.title || "Quick Ad"
+      : titleInput?.value?.trim() || "—";
+    const bodyText = isQuick
+      ? quickData.description || quickData.targetUrl || "..."
+      : contentInput?.value?.trim() || "...";
     const budget = Number(budgetInput?.value || 0);
     const rewardInfo = resolveBudgetRewardSummary({}, budget, 0, budget);
     const btnLabel = getSelectedButtonLabel();
-    const btnLink =
-      btnUrl?.value?.trim() ||
-      safeTranslate("autoPublisherReferralLink", "Automatic publisher referral link");
+    const btnLink = isQuick
+      ? quickData.targetUrl || "—"
+      : btnUrl?.value?.trim() ||
+        safeTranslate("autoPublisherReferralLink", "Automatic publisher referral link");
     const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
     const minCpm = Number(minPriceInput?.value || 1).toFixed(2);
     const maxCpm = Number(maxPriceInput?.value || 3).toFixed(2);
@@ -882,6 +1040,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
       const summaryTitle = escapeHtml(
         safeTranslate("campaignSummaryTitle", "📋 Campaign Summary Before Launch")
       );
+      const formatLabel = escapeHtml(safeTranslate("quick_ad_format_label", "Ad Format"));
+      const formatValue = escapeHtml(
+        isQuick
+          ? safeTranslate("quick_ad_badge", "Quick Ad")
+          : safeTranslate("quick_ad_option_standard_title", "Custom Post Ad")
+      );
       const nameLabel = escapeHtml(safeTranslate("campaignNameLabel", "Campaign Name"));
       const budgetLabel = escapeHtml(safeTranslate("totalBudgetLabel", "Total Budget"));
       const rewardSummaryLabel = escapeHtml(
@@ -897,6 +1061,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       step3SummaryEl.innerHTML = `
         <h4 style="margin:0 0 8px 0;">${summaryTitle}</h4>
         <div class="hint-text" style="line-height:1.7;">
+          <div><strong>${formatLabel}:</strong> ${formatValue}</div>
           <div><strong>${nameLabel}:</strong> ${escapeHtml(title)}</div>
           <div><strong>${budgetLabel}:</strong> <span class="highlight-success">$${budget.toFixed(2)} USDT</span></div>
           <div><strong>${rewardSummaryLabel}:</strong> <strong>${escapeHtml(String(rewardInfo.rewardPercentage))}%</strong> ($${rewardInfo.rewardAmountUsd.toFixed(2)} ${uponCompletionLabel})</div>
@@ -908,19 +1073,29 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
 
     if (previewBox) {
-      const previewSrc = uploadedMedia.mediaUrl || uploadedMedia.localPreviewUrl;
+      const previewSrc = isQuick
+        ? quickData.mediaUrl
+        : uploadedMedia.mediaUrl || uploadedMedia.localPreviewUrl;
+      const previewMediaType = isQuick ? quickData.mediaType : uploadedMedia.mediaType;
       const mediaHtml =
-        uploadedMedia.mediaType !== "none" && previewSrc
-          ? renderCampaignMediaHtml(uploadedMedia.mediaType, previewSrc, title)
+        previewMediaType !== "none" && previewSrc
+          ? renderCampaignMediaHtml(previewMediaType, previewSrc, title)
           : "";
 
+      const botUsername = String(ctxObj?.botUsername || "adTelega_bot").replace(/^@/, "");
+      const directBotUrl = `https://t.me/${encodeURIComponent(botUsername)}`;
+      const whatIsThisLabel = escapeHtml(
+        safeTranslate("quick_ad_what_is_this", "What is this?")
+      );
+
       previewBox.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;opacity:0.85;margin-bottom:6px;">
+          <a href="${escapeHtml(directBotUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;font-weight:600;">TG Ads</a>
+          <span>${whatIsThisLabel}</span>
+        </div>
         <div style="font-weight:700;margin-bottom:6px;">${escapeHtml(title)}</div>
         ${mediaHtml}
         <div style="white-space:pre-wrap;margin-bottom:10px;">${escapeHtml(bodyText)}</div>
-        <div style="border-top:1px solid rgba(255,255,255,0.12);padding-top:6px;font-size:0.82rem;opacity:0.85;">
-          Powered by <span style="text-decoration:underline;">TG Ads</span>
-        </div>
         <div style="margin-top:10px;">
           <span class="primary-btn btn-sm" style="display:inline-block;width:100%;text-align:center;pointer-events:none;">
             🔗 ${escapeHtml(btnLabel)}
@@ -939,6 +1114,21 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
 
     if (stepNumber === 1) {
+      if (isQuickAdMode()) {
+        const quickData = readQuickAdPayloadFromDom();
+        if (!quickData.targetUrl || !/^https?:\/\//i.test(quickData.targetUrl)) {
+          showToast(
+            safeTranslate(
+              "quick_ad_invalid_url",
+              "Please enter a valid target URL starting with https:// or http://"
+            )
+          );
+          quickAdUrlInput?.focus();
+          return false;
+        }
+        return true;
+      }
+
       const title = titleInput?.value?.trim() || "";
       const content = contentInput?.value?.trim() || "";
       if (!title) {
@@ -996,7 +1186,9 @@ export function initCampaignsModule(apiServiceOrCtx) {
       if (box) box.classList.toggle("hidden", num !== targetStep);
     });
 
-    if (targetStep === 2) {
+    if (targetStep === 1) {
+      applyAdFormatMode(isQuickAdMode() ? "quick_ad" : "standard");
+    } else if (targetStep === 2) {
       syncBudgetAndBalanceState();
       renderWizardSelectableChannels();
     } else if (targetStep === 3) {
@@ -1024,8 +1216,15 @@ export function initCampaignsModule(apiServiceOrCtx) {
   }
 
   function collectCampaignForm(saveAsDraft = false) {
-    const title = titleInput?.value?.trim() || "";
-    const adText = contentInput?.value?.trim() || "";
+    const isQuick = isQuickAdMode();
+    const quickData = isQuick ? readQuickAdPayloadFromDom() : null;
+
+    const title = isQuick
+      ? quickData.title || safeTranslate("quick_ad_default_title", "Quick Ad")
+      : titleInput?.value?.trim() || "";
+    const adText = isQuick
+      ? quickData.description || quickData.targetUrl
+      : contentInput?.value?.trim() || "";
     const budget = Number(budgetInput?.value || 0);
     const openTargeting = Boolean(openTargetCheckbox?.checked && budget > 1000);
     const minPrice = Number(minPriceInput?.value || 1);
@@ -1033,7 +1232,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const langVal = targetLangSelect?.value || "all";
     const catVal = targetCatSelect?.value || "all";
     const buttonText = getSelectedButtonLabel();
-    const buttonUrl = btnUrl?.value?.trim() || "";
+    const buttonUrl = isQuick ? quickData.targetUrl : btnUrl?.value?.trim() || "";
     const scheduleType = scheduleSelect?.value || "immediate";
     const scheduledAt =
       scheduleType === "custom_date" && scheduleAtInput?.value
@@ -1042,12 +1241,36 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const advertiserId = resolveAdvertiserId(apiService, ctxObj);
     const specificChannelIds = Array.from(selectedChannelIdsForCampaign);
 
-    const hasValidMedia = Boolean(uploadedMedia.mediaUrl);
-    const finalMediaUrl = hasValidMedia ? uploadedMedia.mediaUrl : "";
-    const finalMediaType = hasValidMedia ? uploadedMedia.mediaType : "none";
+    const hasValidMedia = isQuick
+      ? Boolean(quickData.mediaUrl)
+      : Boolean(uploadedMedia.mediaUrl);
+    const finalMediaUrl = isQuick
+      ? quickData.mediaUrl
+      : hasValidMedia
+        ? uploadedMedia.mediaUrl
+        : "";
+    const finalMediaType = isQuick
+      ? quickData.mediaType
+      : hasValidMedia
+        ? uploadedMedia.mediaType
+        : "none";
 
     return {
       ...(advertiserId ? { advertiserId, userId: advertiserId } : {}),
+      adFormat: isQuick ? "quick_ad" : "standard",
+      ad_format: isQuick ? "quick_ad" : "standard",
+      campaignType: isQuick ? "quick_ad" : "standard",
+      campaign_type: isQuick ? "quick_ad" : "standard",
+      ...(isQuick
+        ? {
+            targetUrl: quickData.targetUrl,
+            target_url: quickData.targetUrl,
+            ctaKey: quickData.ctaKey,
+            cta_key: quickData.ctaKey,
+            previewPayload: quickData.previewPayload,
+            preview_payload: quickData.previewPayload
+          }
+        : {}),
       title,
       content: adText,
       adText,
@@ -1085,6 +1308,18 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
   function resetCampaignForm() {
     setEditingCampaignId("");
+    quickAdState = {
+      active: false,
+      targetUrl: "",
+      ctaKey: "open_app",
+      ctaLabel: "Open App",
+      preview: null
+    };
+    if (quickAdPayloadInput) quickAdPayloadInput.value = "";
+    if (quickAdUrlInput) quickAdUrlInput.value = "";
+    ctxObj?.quickAdCtrl?.reset?.();
+    applyAdFormatMode("standard");
+
     if (titleInput) titleInput.value = "";
     if (contentInput) contentInput.value = "";
     if (budgetInput) budgetInput.value = "";
@@ -1106,11 +1341,55 @@ export function initCampaignsModule(apiServiceOrCtx) {
     goToCampaignStep(1);
   }
 
+  async function openWizardWithFormat(format = "standard") {
+    closeFormatChooserModal();
+    if (!getEditingCampaignId()) {
+      resetCampaignForm();
+    }
+    applyAdFormatMode(format);
+    showOnlyPanel("create-campaign-panel", panelsGroupSelector);
+    highlightTopNavButton(null);
+    goToCampaignStep(1);
+    await refreshAdvertiserBalance();
+    if (!verifiedChannelsCache.length) {
+      await fetchAndRenderVerifiedChannels();
+    } else {
+      renderWizardSelectableChannels();
+    }
+  }
+
   async function openCampaignEditor(campaign) {
     if (!campaign || !campaign.id) return;
 
     resetCampaignForm();
     setEditingCampaignId(String(campaign.id));
+
+    const isQuick = isQuickAdCampaign(campaign);
+    applyAdFormatMode(isQuick ? "quick_ad" : "standard");
+
+    if (isQuick) {
+      const targetUrl = String(campaign.targetUrl || campaign.target_url || campaign.buttonUrl || "").trim();
+      const ctaKey = String(campaign.ctaKey || campaign.cta_key || "open_app").trim();
+      const previewPayload = campaign.previewPayload || campaign.preview_payload || null;
+      quickAdState = {
+        active: true,
+        targetUrl,
+        ctaKey,
+        ctaLabel: String(campaign.buttonText || "Open App").trim(),
+        preview: previewPayload
+      };
+      if (quickAdUrlInput) quickAdUrlInput.value = targetUrl;
+      if (quickAdCtaSelect && ctaKey) quickAdCtaSelect.value = ctaKey;
+      if (quickAdPayloadInput && previewPayload) {
+        quickAdPayloadInput.value = JSON.stringify({
+          targetUrl,
+          ctaKey,
+          buttonText: campaign.buttonText || "Open App",
+          previewPayload
+        });
+      }
+      ctxObj?.quickAdCtrl?.hydrateFromCampaign?.(campaign);
+    }
 
     if (titleInput) titleInput.value = String(campaign.title || "");
     const bodyText = String(
@@ -1178,7 +1457,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
     const rawMediaUrl = String(campaign.mediaUrl || "").trim();
     const rawMediaType = inferMediaTypeFromCampaign(campaign);
-    if (rawMediaUrl && rawMediaType !== "none") {
+    if (!isQuick && rawMediaUrl && rawMediaType !== "none") {
       uploadedMedia = {
         mediaUrl: rawMediaUrl,
         mediaType: rawMediaType,
@@ -1347,6 +1626,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const openTargetBadgeText = escapeHtml(
       safeTranslate("openTargetingBadge", "Open Targeting")
     );
+    const quickAdBadgeText = escapeHtml(safeTranslate("quick_ad_badge", "Quick Ad"));
     const pauseBtnText = escapeHtml(safeTranslate("pauseCampaignBtn", "⏸️ Pause"));
     const topupPlaceholder = escapeHtml(
       safeTranslate("topupBudgetPlaceholder", "Add budget ($)")
@@ -1393,7 +1673,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
         return `
           <div class="item-card">
             <div class="item-header" style="gap:10px;align-items:flex-start;">
-              <strong style="word-break:break-word;line-height:1.4;">${safeTitle}</strong>
+              <div style="min-width:0;flex:1;">
+                <strong style="word-break:break-word;line-height:1.4;">${safeTitle}</strong>
+                ${isQuickAdCampaign(c) ? `<span class="pill" style="margin-inline-start:6px;font-size:0.72rem;">⚡ ${quickAdBadgeText}</span>` : ""}
+              </div>
               <span class="status-pill status-${escapeHtml(statusKey)}" style="flex-shrink:0;">${statusLabel}</span>
             </div>
             ${campaignMediaHtml}
@@ -1914,24 +2197,57 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
   }
 
-  // ==================== ربط أحداث التبويبات والـ 3 خطوات ====================
+  // ==================== ربط أحداث نافذة الاختيار والـ 3 خطوات ====================
+
+  if (closeChooserBtn && !closeChooserBtn.dataset.bound) {
+    closeChooserBtn.dataset.bound = "true";
+    closeChooserBtn.addEventListener("click", closeFormatChooserModal);
+  }
+
+  if (chooserModal && !chooserModal.dataset.bound) {
+    chooserModal.dataset.bound = "true";
+    chooserModal.addEventListener("click", (e) => {
+      if (e.target === chooserModal) {
+        closeFormatChooserModal();
+      }
+    });
+  }
+
+  if (chooseStandardBtn && !chooseStandardBtn.dataset.bound) {
+    chooseStandardBtn.dataset.bound = "true";
+    chooseStandardBtn.addEventListener("click", () => {
+      openWizardWithFormat("standard").catch(() => {});
+    });
+  }
+
+  if (chooseQuickAdBtn && !chooseQuickAdBtn.dataset.bound) {
+    chooseQuickAdBtn.dataset.bound = "true";
+    chooseQuickAdBtn.addEventListener("click", () => {
+      openWizardWithFormat("quick_ad").catch(() => {});
+    });
+  }
 
   if (toggleCreateBtn && !toggleCreateBtn.dataset.bound) {
     toggleCreateBtn.dataset.bound = "true";
     toggleCreateBtn.addEventListener("click", async () => {
       const isCurrentlyHidden = panel?.classList.contains("hidden");
       if (isCurrentlyHidden) {
-        if (!getEditingCampaignId()) {
-          resetCampaignForm();
+        if (getEditingCampaignId()) {
+          showOnlyPanel("create-campaign-panel", panelsGroupSelector);
+          highlightTopNavButton(null);
+          goToCampaignStep(currentCampaignStep || 1);
+          await refreshAdvertiserBalance();
+          if (!verifiedChannelsCache.length) {
+            await fetchAndRenderVerifiedChannels();
+          } else {
+            renderWizardSelectableChannels();
+          }
+          return;
         }
-        showOnlyPanel("create-campaign-panel", panelsGroupSelector);
-        highlightTopNavButton(null);
-        goToCampaignStep(currentCampaignStep || 1);
-        await refreshAdvertiserBalance();
-        if (!verifiedChannelsCache.length) {
-          await fetchAndRenderVerifiedChannels();
+        if (chooserModal) {
+          openFormatChooserModal();
         } else {
-          renderWizardSelectableChannels();
+          await openWizardWithFormat("standard");
         }
       } else {
         openMyCampaignsView();
@@ -2042,13 +2358,20 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  [btnCustom, contentInput, titleInput, btnUrl].forEach((el) => {
+  [btnCustom, contentInput, titleInput, btnUrl, quickAdUrlInput].forEach((el) => {
     if (!el || el.dataset.previewBound) return;
     el.dataset.previewBound = "true";
     el.addEventListener("input", () => {
       if (currentCampaignStep === 3) renderStep3SummaryAndPreview();
     });
   });
+
+  if (quickAdCtaSelect && !quickAdCtaSelect.dataset.previewBound) {
+    quickAdCtaSelect.dataset.previewBound = "true";
+    quickAdCtaSelect.addEventListener("change", () => {
+      if (currentCampaignStep === 3) renderStep3SummaryAndPreview();
+    });
+  }
 
   if (budgetInput && !budgetInput.dataset.bound) {
     budgetInput.dataset.bound = "true";
@@ -2265,6 +2588,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   if (openVerifiedBtn && !openVerifiedBtn.dataset.bound) {
     openVerifiedBtn.dataset.bound = "true";
     openVerifiedBtn.addEventListener("click", async () => {
+      closeFormatChooserModal();
       showOnlyPanel("verified-channels-panel", panelsGroupSelector);
       highlightTopNavButton(openVerifiedBtn);
       await fetchAndRenderVerifiedChannels();
@@ -2290,6 +2614,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         if (!verifiedChannelsCache.length) {
           await fetchAndRenderVerifiedChannels();
         }
+        closeFormatChooserModal();
         showOnlyPanel("create-campaign-panel", panelsGroupSelector);
         highlightTopNavButton(null);
         goToCampaignStep(1);
@@ -2308,6 +2633,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   if (openLogsBtn && !openLogsBtn.dataset.bound) {
     openLogsBtn.dataset.bound = "true";
     openLogsBtn.addEventListener("click", async () => {
+      closeFormatChooserModal();
       showOnlyPanel("publish-logs-panel", panelsGroupSelector);
       highlightTopNavButton(openLogsBtn);
       await renderPublishLogs();
