@@ -1,6 +1,6 @@
 // bot/botNotifications.js
 import crypto from "crypto";
-import { BOT_TOKEN, ADMIN_IDS, TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
+import { BOT_TOKEN, ADMIN_IDS, TG_RATE_LIMIT_CONFIG, WEBAPP_URL } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
 import { bot, telegramApi } from "./telegramBot.js";
 import {
@@ -77,7 +77,13 @@ function shouldSkipDuplicateDelivery(targetStr, title, message) {
   return false;
 }
 
-async function deliverTelegramMessage(targetStr, title, message, replyMarkup = null) {
+async function deliverTelegramMessage(
+  targetStr,
+  title,
+  message,
+  replyMarkup = null,
+  linkPreviewOptions = null
+) {
   if (!BOT_TOKEN || !targetStr || targetStr === "ADMIN" || !/^\d+$/.test(targetStr)) {
     return;
   }
@@ -89,6 +95,11 @@ async function deliverTelegramMessage(targetStr, title, message, replyMarkup = n
   const safeMessage = escapeHtml(message);
   const formattedText = `🔔 <b>${safeTitle}</b>\n\n${safeMessage}`;
 
+  const previewOpts =
+    linkPreviewOptions && typeof linkPreviewOptions === "object"
+      ? { is_disabled: false, ...linkPreviewOptions }
+      : { is_disabled: false };
+
   try {
     // توحيد التسليم عبر telegramApi لضمان احترام 429 والـ Cooldown والتزامن دون تكرار منطق الانتظار
     if (typeof telegramApi === "function") {
@@ -96,11 +107,13 @@ async function deliverTelegramMessage(targetStr, title, message, replyMarkup = n
         chat_id: targetStr,
         text: formattedText,
         parse_mode: "HTML",
+        link_preview_options: previewOpts,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     } else if (bot) {
       await bot.sendMessage(targetStr, formattedText, {
         parse_mode: "HTML",
+        link_preview_options: previewOpts,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
@@ -183,8 +196,9 @@ export async function sendSystemNotification(
     });
 
     const replyMarkup = options?.replyMarkup || null;
+    const linkPreviewOptions = options?.linkPreviewOptions || null;
     scheduleNonBlockingDelivery(() =>
-      deliverTelegramMessage(targetStr, title, message, replyMarkup)
+      deliverTelegramMessage(targetStr, title, message, replyMarkup, linkPreviewOptions)
     );
   } catch (err) {
     console.error("[TG Ads sendSystemNotification Error]:", err?.message || err);
@@ -193,7 +207,7 @@ export async function sendSystemNotification(
 
 export function buildQuickAdNotificationPreview(details = {}) {
   const lang = details.lang === "en" ? "en" : "ar";
-  const targetUrl = String(details.targetUrl || details.buttonUrl || "").trim();
+  const targetUrl = String(details.targetUrl || details.buttonUrl || WEBAPP_URL || "").trim();
   const ctaKey = String(details.ctaKey || "open_app").trim();
   const preview = details.preview || {
     title: details.campaignTitle || details.title || "",
@@ -212,9 +226,19 @@ export function buildQuickAdNotificationPreview(details = {}) {
     lang
   });
 
+  const linkPreviewOptions = targetUrl
+    ? {
+        is_disabled: false,
+        url: targetUrl,
+        prefer_small_media: false,
+        show_above_text: false
+      }
+    : { is_disabled: false };
+
   return {
     captionHtml,
-    replyMarkup: buttons.length > 0 ? { inline_keyboard: buttons } : null
+    replyMarkup: buttons.length > 0 ? { inline_keyboard: buttons } : null,
+    linkPreviewOptions
   };
 }
 
@@ -244,7 +268,8 @@ export async function notifyQuickAdCreated(advertiserId, details = {}) {
           campaignId: details.campaignId || null,
           previewCaptionHtml: previewData.captionHtml
         },
-        replyMarkup: previewData.replyMarkup
+        replyMarkup: previewData.replyMarkup,
+        linkPreviewOptions: previewData.linkPreviewOptions
       }
     );
   } catch (err) {
@@ -278,7 +303,8 @@ export async function notifyQuickAdPublished(ownerId, details = {}) {
           channelId: details.channelId || null,
           previewCaptionHtml: previewData.captionHtml
         },
-        replyMarkup: previewData.replyMarkup
+        replyMarkup: previewData.replyMarkup,
+        linkPreviewOptions: previewData.linkPreviewOptions
       }
     );
   } catch (err) {
