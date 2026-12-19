@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { buildFallbackPreview, normalizeTargetUrl } from './quickAdPreviewService.js';
+import { BOT_USERNAME, WEBAPP_URL } from '../config/envConfig.js';
 
 export const QUICK_AD_CTA_OPTIONS = Object.freeze([
   { key: 'play', ar: 'تشغيل', en: 'Play' },
@@ -17,7 +18,9 @@ export const QUICK_AD_CTA_OPTIONS = Object.freeze([
 const CTA_MAP = new Map(QUICK_AD_CTA_OPTIONS.map((item) => [item.key, item]));
 
 export function getQuickAdBotDirectUrl() {
-  const rawUsername = String(process.env.BOT_USERNAME || process.env.TELEGRAM_BOT_USERNAME || 'TGAdsBot')
+  const rawUsername = String(
+    process.env.BOT_USERNAME || process.env.TELEGRAM_BOT_USERNAME || BOT_USERNAME || 'TGAdsBot'
+  )
     .trim()
     .replace(/^@/, '')
     .split(/[?#]/)[0];
@@ -45,7 +48,7 @@ export function escapeHtml(text = '') {
 }
 
 export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') {
-  const fallback = buildFallbackPreview(targetUrl || 'https://t.me');
+  const fallback = buildFallbackPreview(targetUrl || WEBAPP_URL || 'https://t.me');
   const mediaUrl =
     typeof rawPayload.mediaUrl === 'string' && /^https?:\/\//i.test(rawPayload.mediaUrl.trim())
       ? rawPayload.mediaUrl.trim()
@@ -74,22 +77,14 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
 
   const existingKeyboard = sourcePayload?.telegram?.replyMarkup?.inline_keyboard;
   if (Array.isArray(existingKeyboard) && existingKeyboard.length > 0) {
-    return existingKeyboard;
+    return existingKeyboard.slice(0, 1);
   }
-
-  const botDirectUrl =
-    typeof sourcePayload.brandUrl === 'string' && /^https?:\/\//i.test(sourcePayload.brandUrl.trim())
-      ? sourcePayload.brandUrl.trim()
-      : getQuickAdBotDirectUrl();
 
   const cta = resolveQuickAdCta(sourcePayload.ctaKey, normalizedLang);
   const ctaLabel =
     sourcePayload?.ctaLabels?.[normalizedLang] ||
     sourcePayload?.ctaLabel ||
     cta.label;
-
-  const badgeText = 'TG Ads';
-  const whatIsThisLabel = normalizedLang === 'en' ? 'What is this?' : 'ما هذا؟';
 
   const normalizedUrl = normalizeTargetUrl(
     sourcePayload.targetUrl || sourcePayload?.preview?.targetUrl || ''
@@ -104,13 +99,6 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
       },
     ]);
   }
-
-  rows.push([
-    {
-      text: `${badgeText} · ${whatIsThisLabel}`,
-      url: botDirectUrl,
-    },
-  ]);
 
   return rows;
 }
@@ -128,7 +116,7 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
   }
 
   const built = buildQuickAdPayload({
-    targetUrl: sourcePayload.targetUrl || sourcePayload?.preview?.targetUrl || 'https://t.me',
+    targetUrl: sourcePayload.targetUrl || sourcePayload?.preview?.targetUrl || WEBAPP_URL || 'https://t.me',
     ctaKey: sourcePayload.ctaKey,
     preview: sourcePayload.preview || sourcePayload,
     lang: normalizedLang,
@@ -139,8 +127,11 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
   }
 
   const botDirectUrl = getQuickAdBotDirectUrl();
-  const whatIsThisLabel = normalizedLang === 'en' ? 'What is this?' : 'ما هذا؟';
-  return `<a href="${escapeHtml(botDirectUrl)}"><b>TG Ads</b></a> · ${escapeHtml(whatIsThisLabel)}`;
+  const headerLabel =
+    normalizedLang === 'en'
+      ? 'Sponsored ad via TG Ads'
+      : 'اعلان ممول عبر منصة TG Ads';
+  return `<a href="${escapeHtml(botDirectUrl)}"><b>${escapeHtml(headerLabel)}</b></a>`;
 }
 
 export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'ar' }) {
@@ -153,19 +144,18 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
     };
   }
 
-  const cta = resolveQuickAdCta(ctaKey, lang);
+  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const cta = resolveQuickAdCta(ctaKey, normalizedLang);
   const botDirectUrl = getQuickAdBotDirectUrl();
   const normalizedPreview = normalizeQuickAdPreviewPayload(preview, normalizedUrl.url);
 
-  const badgeText = lang === 'en' ? 'TG Ads' : 'TG Ads';
-  const whatIsThisLabel = lang === 'en' ? 'What is this?' : 'ما هذا؟';
-  const fallbackNote =
-    lang === 'en'
-      ? 'Direct destination link card.'
-      : 'بطاقة رابط مباشر بدون نص إضافي.';
+  const headerLabel =
+    normalizedLang === 'en'
+      ? 'Sponsored ad via TG Ads'
+      : 'اعلان ممول عبر منصة TG Ads';
 
   const cardTextLines = [
-    `<a href="${escapeHtml(botDirectUrl)}"><b>${escapeHtml(badgeText)}</b></a> · ${escapeHtml(whatIsThisLabel)}`,
+    `<a href="${escapeHtml(botDirectUrl)}"><b>${escapeHtml(headerLabel)}</b></a>`,
   ];
 
   if (normalizedPreview.title && !normalizedPreview.isPrivateFallback) {
@@ -174,8 +164,6 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
 
   if (normalizedPreview.description) {
     cardTextLines.push(escapeHtml(normalizedPreview.description));
-  } else if (normalizedPreview.isPrivateFallback) {
-    cardTextLines.push(escapeHtml(fallbackNote));
   }
 
   const inlineKeyboard = buildQuickAdInlineButtons(
@@ -186,8 +174,15 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
       brandUrl: botDirectUrl,
       preview: normalizedPreview,
     },
-    lang
+    normalizedLang
   );
+
+  const linkPreviewOptions = {
+    is_disabled: false,
+    url: normalizedUrl.url,
+    prefer_small_media: false,
+    show_above_text: false,
+  };
 
   return {
     ok: true,
@@ -203,6 +198,7 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
         parseMode: 'HTML',
         text: cardTextLines.join('\n'),
         photoUrl: normalizedPreview.mediaUrl,
+        linkPreviewOptions,
         replyMarkup: {
           inline_keyboard: inlineKeyboard,
         },
