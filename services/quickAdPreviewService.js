@@ -82,7 +82,9 @@ export function normalizeTargetUrl(rawUrl = '') {
     return { ok: false, errorCode: 'INVALID_URL' };
   }
 
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const withScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
 
   let parsed;
   try {
@@ -95,15 +97,27 @@ export function normalizeTargetUrl(rawUrl = '') {
     return { ok: false, errorCode: 'UNSUPPORTED_PROTOCOL' };
   }
 
-  if (isPrivateOrUnsafeHost(parsed.hostname)) {
+  const hostname = parsed.hostname.toLowerCase();
+  if (isPrivateOrUnsafeHost(hostname)) {
     return { ok: false, errorCode: 'BLOCKED_HOST' };
+  }
+
+  // Upgrade http:// to https:// when safe and not an explicit local host
+  const isLocalHost =
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '0.0.0.0' ||
+    hostname.endsWith('.local');
+
+  if (parsed.protocol === 'http:' && !isLocalHost) {
+    parsed.protocol = 'https:';
   }
 
   parsed.hash = '';
   return {
     ok: true,
     url: parsed.toString(),
-    hostname: parsed.hostname.toLowerCase(),
+    hostname,
     pathname: parsed.pathname,
   };
 }
@@ -120,9 +134,27 @@ function parseTelegramTarget(parsedUrl) {
 
   const segments = parsedUrl.pathname.split('/').filter(Boolean);
   if (segments.length === 0) {
-    return { kind: 'telegram_root', username: null, messageId: null };
+    return { kind: 'telegram_root', username: null, messageId: null, appName: null };
   }
 
+  // Private invite links: t.me/+hash or t.me/joinchat/hash
+  if (segments[0].startsWith('+') || segments[0].toLowerCase() === 'joinchat') {
+    return { kind: 'telegram_private', username: null, messageId: null, appName: null };
+  }
+
+  // Mini App / Direct Link App URLs: t.me/<username>/<appname> or t.me/<username>/app
+  if (segments.length >= 2 && !/^\d+$/.test(segments[1]) && segments[0] !== 's') {
+    const username = segments[0].replace(/^@/, '');
+    const appName = segments[1];
+    return {
+      kind: 'telegram_app',
+      username,
+      messageId: null,
+      appName,
+    };
+  }
+
+  // Public post embed: t.me/s/<username>/<id>
   if (segments[0] === 's' && segments.length >= 2) {
     const username = segments[1].replace(/^@/, '');
     const messageId = segments[2] && /^\d+$/.test(segments[2]) ? segments[2] : null;
@@ -130,11 +162,8 @@ function parseTelegramTarget(parsedUrl) {
       kind: messageId ? 'telegram_post' : 'telegram_entity',
       username,
       messageId,
+      appName: null,
     };
-  }
-
-  if (segments[0].startsWith('+') || segments[0].toLowerCase() === 'joinchat') {
-    return { kind: 'telegram_private', username: null, messageId: null };
   }
 
   const username = segments[0].replace(/^@/, '');
@@ -144,6 +173,7 @@ function parseTelegramTarget(parsedUrl) {
     kind: messageId ? 'telegram_post' : 'telegram_entity',
     username,
     messageId,
+    appName: null,
   };
 }
 
@@ -232,7 +262,7 @@ function parseTelegramEmbedHtml(html, targetUrl, username, messageId) {
   };
 }
 
-function parseTelegramEntityHtml(html, targetUrl, username) {
+function parseTelegramEntityHtml(html, targetUrl, username, appName = null) {
   const ogTitle = extractMetaContent(html, ['og:title', 'twitter:title']);
   const ogDescription = extractMetaContent(html, ['og:description', 'twitter:description', 'description']);
   const ogImage = resolveUrlSafe(
@@ -244,13 +274,14 @@ function parseTelegramEntityHtml(html, targetUrl, username) {
   const descMatch = html.match(/<div[^>]+class="[^"]*tgme_page_description[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
   const photoMatch = html.match(/<img[^>]+class="[^"]*tgme_page_photo_image[^"]*"[^>]+src="([^"]+)"/i);
 
-  const title = ogTitle || (titleMatch ? stripTags(titleMatch[1]) : '') || `@${username}`;
+  const baseTitle = ogTitle || (titleMatch ? stripTags(titleMatch[1]) : '') || `@${username}`;
+  const title = appName ? `${baseTitle} · ${appName}` : baseTitle;
   const description = (ogDescription || (descMatch ? stripTags(descMatch[1]) : '')).slice(0, 220);
   const mediaUrl = ogImage || (photoMatch ? resolveUrlSafe(photoMatch[1], targetUrl) : null);
 
   const hasContent = Boolean(ogTitle || titleMatch || description || mediaUrl);
   return {
-    sourceType: hasContent ? 'telegram_entity' : 'fallback_private',
+    sourceType: hasContent ? (appName ? 'telegram_app' : 'telegram_entity') : 'fallback_private',
     isPrivateFallback: !hasContent,
     title,
     description,
@@ -258,7 +289,7 @@ function parseTelegramEntityHtml(html, targetUrl, username) {
     mediaType: mediaUrl ? 'image' : 'none',
     siteName: 'Telegram',
     targetUrl,
-    meta: { username },
+    meta: { username, appName },
   };
 }
 
@@ -294,7 +325,7 @@ function parseOpenGraphHtml(html, targetUrl, hostname) {
   };
 }
 
-export function buildFallbackPreview(targetUrl, hostname = '') {
+export function buildFallbackPreview(targetUrl, hostname = '', meta = {}) {
   const cleanHost = hostname || (() => {
     try {
       return new URL(targetUrl).hostname;
@@ -303,17 +334,24 @@ export function buildFallbackPreview(targetUrl, hostname = '') {
     }
   })();
 
+  const title =
+    meta?.username
+      ? meta.appName
+        ? `@${meta.username} · ${meta.appName}`
+        : `@${meta.username}`
+      : cleanHost;
+
   return {
     sourceType: 'fallback_private',
     isPrivateFallback: true,
-    title: cleanHost,
+    title,
     description: '',
     mediaUrl: null,
     mediaType: 'none',
     siteName: cleanHost,
     targetUrl,
     fetchedAt: new Date().toISOString(),
-    meta: { hostname: cleanHost },
+    meta: { hostname: cleanHost, ...meta },
   };
 }
 
@@ -335,12 +373,38 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
   const tgTarget = parseTelegramTarget(parsedUrl);
   const fetchedAt = new Date().toISOString();
 
+  // Private invites, root t.me, or Mini App URLs (e.g. t.me/bot/app) never fail hard;
+  // try entity metadata when available and otherwise return a clean fallback_private card.
   if (tgTarget?.kind === 'telegram_private' || tgTarget?.kind === 'telegram_root') {
     return {
       ok: true,
       errorCode: null,
       preview: {
         ...buildFallbackPreview(normalized.url, 'Telegram'),
+        fetchedAt,
+      },
+    };
+  }
+
+  if (tgTarget?.kind === 'telegram_app' && tgTarget.username) {
+    const entityUrl = `https://t.me/s/${encodeURIComponent(tgTarget.username)}`;
+    const res = await fetchTextWithTimeout(entityUrl, Math.min(timeoutMs, 2400));
+    if (res.ok && res.html) {
+      const parsed = parseTelegramEntityHtml(res.html, normalized.url, tgTarget.username, tgTarget.appName);
+      return {
+        ok: true,
+        errorCode: null,
+        preview: { ...parsed, fetchedAt },
+      };
+    }
+    return {
+      ok: true,
+      errorCode: null,
+      preview: {
+        ...buildFallbackPreview(normalized.url, 'Telegram', {
+          username: tgTarget.username,
+          appName: tgTarget.appName,
+        }),
         fetchedAt,
       },
     };
@@ -357,6 +421,17 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
         preview: { ...parsed, fetchedAt },
       };
     }
+    return {
+      ok: true,
+      errorCode: null,
+      preview: {
+        ...buildFallbackPreview(normalized.url, 'Telegram', {
+          username: tgTarget.username,
+          messageId: tgTarget.messageId,
+        }),
+        fetchedAt,
+      },
+    };
   }
 
   if (tgTarget?.kind === 'telegram_entity' && tgTarget.username) {
@@ -370,6 +445,16 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
         preview: { ...parsed, fetchedAt },
       };
     }
+    return {
+      ok: true,
+      errorCode: null,
+      preview: {
+        ...buildFallbackPreview(normalized.url, 'Telegram', {
+          username: tgTarget.username,
+        }),
+        fetchedAt,
+      },
+    };
   }
 
   const res = await fetchTextWithTimeout(normalized.url, timeoutMs);
