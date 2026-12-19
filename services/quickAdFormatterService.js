@@ -12,10 +12,22 @@ export const QUICK_AD_CTA_OPTIONS = Object.freeze([
   { key: 'website', ar: 'الموقع', en: 'Website' },
   { key: 'channel', ar: 'القناة', en: 'Channel' },
   { key: 'bot', ar: 'البوت', en: 'Bot' },
+  { key: 'view_bot', ar: 'عرض البوت', en: 'View Bot' },
   { key: 'view_channel', ar: 'عرض القناة', en: 'View Channel' },
 ]);
 
 const CTA_MAP = new Map(QUICK_AD_CTA_OPTIONS.map((item) => [item.key, item]));
+
+export function sanitizeCustomCtaLabel(rawLabel = '', maxLength = 40) {
+  if (typeof rawLabel !== 'string' && typeof rawLabel !== 'number') return '';
+  const cleaned = String(rawLabel)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/<[^>]*>/g, '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  return cleaned.slice(0, maxLength);
+}
 
 export function getQuickAdBotDirectUrl() {
   const rawUsername = String(
@@ -112,9 +124,13 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
   }
 
   const cta = resolveQuickAdCta(sourcePayload.ctaKey, normalizedLang);
+  const customLabel = sanitizeCustomCtaLabel(
+    sourcePayload?.customCtaLabel ?? sourcePayload?.custom_cta_label ?? ''
+  );
   const ctaLabel =
+    customLabel ||
+    sanitizeCustomCtaLabel(sourcePayload?.ctaLabel) ||
     sourcePayload?.ctaLabels?.[normalizedLang] ||
-    sourcePayload?.ctaLabel ||
     cta.label;
 
   const normalizedUrl = normalizeTargetUrl(
@@ -149,6 +165,7 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
   const built = buildQuickAdPayload({
     targetUrl: sourcePayload.targetUrl || sourcePayload?.preview?.targetUrl || WEBAPP_URL || 'https://t.me',
     ctaKey: sourcePayload.ctaKey,
+    customCtaLabel: sourcePayload?.customCtaLabel ?? sourcePayload?.custom_cta_label ?? '',
     preview: sourcePayload.preview || sourcePayload,
     lang: normalizedLang,
   });
@@ -161,7 +178,14 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
   return buildQuickAdSponsoredLine(brandUrl, normalizedLang);
 }
 
-export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'ar' }) {
+export function buildQuickAdPayload({
+  targetUrl,
+  ctaKey,
+  customCtaLabel = '',
+  ctaLabel = '',
+  preview = {},
+  lang = 'ar',
+}) {
   const normalizedUrl = normalizeTargetUrl(targetUrl);
   if (!normalizedUrl.ok) {
     return {
@@ -173,6 +197,7 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
 
   const normalizedLang = lang === 'en' ? 'en' : 'ar';
   const cta = resolveQuickAdCta(ctaKey, normalizedLang);
+  const sanitizedCustomLabel = sanitizeCustomCtaLabel(customCtaLabel || ctaLabel);
   const botDirectUrl = getQuickAdBotDirectUrl();
   const normalizedPreview = normalizeQuickAdPreviewPayload(preview, normalizedUrl.url);
   const sponsoredText = buildQuickAdSponsoredLine(botDirectUrl, normalizedLang);
@@ -182,14 +207,16 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
       targetUrl: normalizedUrl.url,
       ctaKey: cta.key,
       ctaLabels: cta.labels,
+      customCtaLabel: sanitizedCustomLabel,
       brandUrl: botDirectUrl,
       preview: normalizedPreview,
     },
     normalizedLang
   );
 
+  const isMediaPresent = Boolean(normalizedPreview.mediaUrl);
   const linkPreviewOptions = {
-    is_disabled: Boolean(normalizedPreview.mediaUrl),
+    is_disabled: isMediaPresent,
     url: normalizedUrl.url,
     prefer_small_media: false,
     show_above_text: true,
@@ -203,6 +230,7 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
       targetUrl: normalizedUrl.url,
       ctaKey: cta.key,
       ctaLabels: cta.labels,
+      customCtaLabel: sanitizedCustomLabel || null,
       brandUrl: botDirectUrl,
       preview: normalizedPreview,
       telegram: {
@@ -220,6 +248,7 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
 
 export default {
   QUICK_AD_CTA_OPTIONS,
+  sanitizeCustomCtaLabel,
   getQuickAdBotDirectUrl,
   resolveQuickAdCta,
   escapeHtml,
