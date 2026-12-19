@@ -61,6 +61,17 @@ function normalizeHttpUrl(rawUrl = '') {
   }
 }
 
+export function buildQuickAdSponsoredLine(brandUrl = '', lang = 'ar') {
+  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const resolvedUrl = normalizeHttpUrl(brandUrl) || getQuickAdBotDirectUrl();
+  const safeHref = escapeHtml(resolvedUrl);
+
+  if (normalizedLang === 'en') {
+    return `Sponsored ad via <a href="${safeHref}">TG Ads</a>`;
+  }
+  return `اعلان ممول عبر منصة <a href="${safeHref}">TG Ads</a>`;
+}
+
 export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') {
   const fallback = buildFallbackPreview(targetUrl || WEBAPP_URL || 'https://t.me');
   const mediaUrl =
@@ -146,14 +157,8 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
     return built.payload.telegram.text;
   }
 
-  const fallbackTitle = String(sourcePayload?.title || '').trim();
-  const fallbackDesc = String(sourcePayload?.description || '').trim();
-  const fallbackUrl = normalizeHttpUrl(sourcePayload?.targetUrl || WEBAPP_URL || '');
-  const lines = [];
-  if (fallbackTitle) lines.push(`<b>${escapeHtml(fallbackTitle)}</b>`);
-  if (fallbackDesc) lines.push(escapeHtml(fallbackDesc));
-  if (fallbackUrl) lines.push(`<a href="${escapeHtml(fallbackUrl)}">${escapeHtml(fallbackUrl)}</a>`);
-  return lines.join('\n');
+  const brandUrl = sourcePayload?.brandUrl || getQuickAdBotDirectUrl();
+  return buildQuickAdSponsoredLine(brandUrl, normalizedLang);
 }
 
 export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'ar' }) {
@@ -170,20 +175,7 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
   const cta = resolveQuickAdCta(ctaKey, normalizedLang);
   const botDirectUrl = getQuickAdBotDirectUrl();
   const normalizedPreview = normalizeQuickAdPreviewPayload(preview, normalizedUrl.url);
-
-  const cardTextLines = [];
-
-  if (normalizedPreview.title) {
-    cardTextLines.push(`<b>${escapeHtml(normalizedPreview.title)}</b>`);
-  }
-
-  if (normalizedPreview.description) {
-    cardTextLines.push(escapeHtml(normalizedPreview.description));
-  }
-
-  cardTextLines.push(
-    `<a href="${escapeHtml(normalizedUrl.url)}">${escapeHtml(normalizedUrl.url)}</a>`
-  );
+  const sponsoredText = buildQuickAdSponsoredLine(botDirectUrl, normalizedLang);
 
   const inlineKeyboard = buildQuickAdInlineButtons(
     {
@@ -215,7 +207,7 @@ export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'a
       preview: normalizedPreview,
       telegram: {
         parseMode: 'HTML',
-        text: cardTextLines.join('\n\n'),
+        text: sponsoredText,
         photoUrl: normalizedPreview.mediaUrl,
         linkPreviewOptions,
         replyMarkup: {
@@ -231,6 +223,7 @@ export default {
   getQuickAdBotDirectUrl,
   resolveQuickAdCta,
   escapeHtml,
+  buildQuickAdSponsoredLine,
   normalizeQuickAdPreviewPayload,
   buildQuickAdInlineButtons,
   formatQuickAdCaption,
