@@ -53,18 +53,32 @@ function escapeHtml(raw) {
     .replace(/"/g, "&quot;");
 }
 
+function normalizePhotoUrl(rawUrl) {
+  const str = String(rawUrl ?? "").trim();
+  if (!str) return "";
+  try {
+    const parsed = new URL(str);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 }
 
-function shouldSkipDuplicateDelivery(targetStr, title, message) {
+function shouldSkipDuplicateDelivery(targetStr, dedupeKeyPart) {
   const now = Date.now();
   for (const [key, expiresAt] of recentDeliveries.entries()) {
     if (expiresAt <= now) {
       recentDeliveries.delete(key);
     }
   }
-  const key = `${targetStr}:${title}:${message.slice(0, 120)}`;
+  const key = `${targetStr}:${String(dedupeKeyPart ?? "").slice(0, 160)}`;
   const existing = recentDeliveries.get(key);
   if (existing && existing > now) {
     return true;
@@ -82,36 +96,66 @@ async function deliverTelegramMessage(
   title,
   message,
   replyMarkup = null,
-  linkPreviewOptions = null
+  linkPreviewOptions = null,
+  customDelivery = null
 ) {
   if (!BOT_TOKEN || !targetStr || targetStr === "ADMIN" || !/^\d+$/.test(targetStr)) {
     return;
   }
-  if (shouldSkipDuplicateDelivery(targetStr, title, message)) {
+
+  const hasCustomCaptionHtml =
+    customDelivery && typeof customDelivery.captionHtml === "string" && customDelivery.captionHtml.trim().length > 0;
+  const photoUrl = normalizePhotoUrl(customDelivery?.photoUrl);
+
+  const dedupeKeyPart = hasCustomCaptionHtml
+    ? `${photoUrl}|${customDelivery.captionHtml}`
+    : `${title}:${message}`;
+
+  if (shouldSkipDuplicateDelivery(targetStr, dedupeKeyPart)) {
     return;
   }
 
   const safeTitle = escapeHtml(title);
   const safeMessage = escapeHtml(message);
-  const formattedText = `🔔 <b>${safeTitle}</b>\n\n${safeMessage}`;
+  const fallbackText = `<b>${safeTitle}</b>\n\n${safeMessage}`;
+  const contentText = hasCustomCaptionHtml ? customDelivery.captionHtml.trim() : fallbackText;
 
   const previewOpts =
     linkPreviewOptions && typeof linkPreviewOptions === "object"
-      ? { is_disabled: false, ...linkPreviewOptions }
-      : { is_disabled: false };
+      ? { is_disabled: false, show_above_text: true, ...linkPreviewOptions }
+      : { is_disabled: false, show_above_text: true };
 
   try {
     // توحيد التسليم عبر telegramApi لضمان احترام 429 والـ Cooldown والتزامن دون تكرار منطق الانتظار
+    if (photoUrl) {
+      if (typeof telegramApi === "function") {
+        await telegramApi("sendPhoto", {
+          chat_id: targetStr,
+          photo: photoUrl,
+          caption: contentText,
+          parse_mode: "HTML",
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+        });
+      } else if (bot && typeof bot.sendPhoto === "function") {
+        await bot.sendPhoto(targetStr, photoUrl, {
+          caption: contentText,
+          parse_mode: "HTML",
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+        });
+      }
+      return;
+    }
+
     if (typeof telegramApi === "function") {
       await telegramApi("sendMessage", {
         chat_id: targetStr,
-        text: formattedText,
+        text: contentText,
         parse_mode: "HTML",
         link_preview_options: previewOpts,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     } else if (bot) {
-      await bot.sendMessage(targetStr, formattedText, {
+      await bot.sendMessage(targetStr, contentText, {
         parse_mode: "HTML",
         link_preview_options: previewOpts,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
@@ -197,8 +241,16 @@ export async function sendSystemNotification(
 
     const replyMarkup = options?.replyMarkup || null;
     const linkPreviewOptions = options?.linkPreviewOptions || null;
+    const customDelivery = options?.customDelivery || null;
     scheduleNonBlockingDelivery(() =>
-      deliverTelegramMessage(targetStr, title, message, replyMarkup, linkPreviewOptions)
+      deliverTelegramMessage(
+        targetStr,
+        title,
+        message,
+        replyMarkup,
+        linkPreviewOptions,
+        customDelivery
+      )
     );
   } catch (err) {
     console.error("[TG Ads sendSystemNotification Error]:", err?.message || err);
@@ -211,8 +263,13 @@ export function buildQuickAdNotificationPreview(details = {}) {
   const ctaKey = String(details.ctaKey || "open_app").trim();
   const preview = details.preview || {
     title: details.campaignTitle || details.title || "",
-    description: details.description || details.adText || ""
+    description: details.description || details.adText || "",
+    photoUrl: details.photoUrl || details.imageUrl || ""
   };
+
+  const photoUrl = normalizePhotoUrl(
+    details.photoUrl || details.imageUrl || preview?.photoUrl || preview?.imageUrl || ""
+  );
 
   const captionHtml = formatQuickAdCaption({
     targetUrl,
@@ -231,11 +288,12 @@ export function buildQuickAdNotificationPreview(details = {}) {
         is_disabled: false,
         url: targetUrl,
         prefer_small_media: false,
-        show_above_text: false
+        show_above_text: true
       }
-    : { is_disabled: false };
+    : { is_disabled: false, show_above_text: true };
 
   return {
+    photoUrl,
     captionHtml,
     replyMarkup: buttons.length > 0 ? { inline_keyboard: buttons } : null,
     linkPreviewOptions
@@ -266,10 +324,15 @@ export async function notifyQuickAdCreated(advertiserId, details = {}) {
         extraPayload: {
           adFormat: "quick_ad",
           campaignId: details.campaignId || null,
+          photoUrl: previewData.photoUrl || null,
           previewCaptionHtml: previewData.captionHtml
         },
         replyMarkup: previewData.replyMarkup,
-        linkPreviewOptions: previewData.linkPreviewOptions
+        linkPreviewOptions: previewData.linkPreviewOptions,
+        customDelivery: {
+          captionHtml: previewData.captionHtml,
+          photoUrl: previewData.photoUrl
+        }
       }
     );
   } catch (err) {
@@ -301,10 +364,15 @@ export async function notifyQuickAdPublished(ownerId, details = {}) {
           adFormat: "quick_ad",
           campaignId: details.campaignId || null,
           channelId: details.channelId || null,
+          photoUrl: previewData.photoUrl || null,
           previewCaptionHtml: previewData.captionHtml
         },
         replyMarkup: previewData.replyMarkup,
-        linkPreviewOptions: previewData.linkPreviewOptions
+        linkPreviewOptions: previewData.linkPreviewOptions,
+        customDelivery: {
+          captionHtml: previewData.captionHtml,
+          photoUrl: previewData.photoUrl
+        }
       }
     );
   } catch (err) {
