@@ -5,7 +5,8 @@ import { query, Tables } from "../config/neonConfig.js";
 import { bot, telegramApi } from "./telegramBot.js";
 import {
   formatQuickAdCaption,
-  buildQuickAdInlineButtons
+  buildQuickAdInlineButtons,
+  sanitizeCustomCtaLabel
 } from "../services/quickAdFormatterService.js";
 
 const NOTIFICATION_BATCH_SIZE = Math.max(
@@ -264,6 +265,9 @@ export function buildQuickAdNotificationPreview(details = {}) {
   const lang = details.lang === "en" ? "en" : "ar";
   const targetUrl = String(details.targetUrl || details.buttonUrl || WEBAPP_URL || "").trim();
   const ctaKey = String(details.ctaKey || "open_app").trim();
+  const customCtaLabel = sanitizeCustomCtaLabel(
+    details.customCtaLabel ?? details.custom_cta_label ?? details.ctaLabel ?? ""
+  );
   const preview = details.preview || {
     title: details.campaignTitle || details.title || "",
     description: details.description || details.adText || "",
@@ -277,23 +281,28 @@ export function buildQuickAdNotificationPreview(details = {}) {
   const captionHtml = formatQuickAdCaption({
     targetUrl,
     ctaKey,
+    customCtaLabel,
     preview,
     lang
   });
-  const buttons = buildQuickAdInlineButtons({
-    targetUrl,
-    ctaKey,
+  const buttons = buildQuickAdInlineButtons(
+    {
+      targetUrl,
+      ctaKey,
+      customCtaLabel,
+      ctaLabel: customCtaLabel
+    },
     lang
-  });
+  );
 
   const linkPreviewOptions = targetUrl
     ? {
-        is_disabled: false,
+        is_disabled: Boolean(photoUrl),
         url: targetUrl,
         prefer_small_media: false,
         show_above_text: true
       }
-    : { is_disabled: false, show_above_text: true };
+    : { is_disabled: Boolean(photoUrl), show_above_text: true };
 
   return {
     photoUrl,
