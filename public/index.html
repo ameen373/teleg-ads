@@ -283,7 +283,7 @@
             </div>
 
             <!-- حاوية وضع إعلان سريع (Quick Ad) - الرابط + الزر + المعاينة الحية الفورية -->
-            <div id="quick-ad-step1-container" class="quick-ad-container hidden">
+            <div id="quick-ad-step1-container" class="quick-ad-container hidden" style="position:relative; z-index:2; pointer-events:auto;">
               <div class="quick-ad-header mb-12">
                 <span class="quick-ad-badge" data-i18n="quick_ad_badge">Quick Ad</span>
                 <p class="hint-text" data-i18n="quick_ad_step1_hint">
@@ -291,19 +291,42 @@
                 </p>
               </div>
 
-              <div class="form-group">
+              <div class="form-group" style="position:relative; z-index:2;">
                 <label for="quick-ad-target-url" data-i18n="quick_ad_url_label">Target URL</label>
-                <input type="url" id="quick-ad-target-url" class="modern-input" data-i18n-placeholder="quick_ad_url_placeholder" placeholder="https://t.me/... or https://example.com" />
+                <input
+                  type="url"
+                  id="quick-ad-target-url"
+                  class="modern-input"
+                  inputmode="url"
+                  autocomplete="url"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  style="position:relative; z-index:3; pointer-events:auto; touch-action:manipulation;"
+                  data-i18n-placeholder="quick_ad_url_placeholder"
+                  placeholder="https://t.me/... or https://example.com"
+                />
                 <div id="quick-ad-preview-status" class="hint-text mt-8"></div>
               </div>
 
-              <div class="form-group">
+              <div class="form-group" style="position:relative; z-index:2;">
                 <label for="quick-ad-cta-select" data-i18n="quick_ad_cta_label">Action Button Label</label>
-                <select id="quick-ad-cta-select" class="modern-input"></select>
-                <input type="text" id="quick-ad-custom-cta-input" class="modern-input mt-8 hidden" maxlength="40" data-i18n-placeholder="quick_ad_custom_cta_placeholder" placeholder="Custom button label (optional)..." />
+                <select
+                  id="quick-ad-cta-select"
+                  class="modern-input"
+                  style="position:relative; z-index:3; pointer-events:auto; touch-action:manipulation;"
+                ></select>
+                <input
+                  type="text"
+                  id="quick-ad-custom-cta-input"
+                  class="modern-input mt-8 hidden"
+                  maxlength="40"
+                  style="position:relative; z-index:3; pointer-events:auto; touch-action:manipulation;"
+                  data-i18n-placeholder="quick_ad_custom_cta_placeholder"
+                  placeholder="Custom button label (optional)..."
+                />
               </div>
 
-              <div class="form-group">
+              <div class="form-group" style="position:relative; z-index:1;">
                 <label data-i18n="quick_ad_live_preview_label">Instant Ad Preview</label>
                 <div id="quick-ad-live-preview" class="quick-ad-preview-host"></div>
               </div>
