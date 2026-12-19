@@ -115,6 +115,34 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
   return rows;
 }
 
+export function formatQuickAdCaption(input = {}, lang = 'ar') {
+  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const sourcePayload = input?.telegram?.text
+    ? input
+    : input?.payload && typeof input.payload === 'object'
+      ? input.payload
+      : input || {};
+
+  if (typeof sourcePayload?.telegram?.text === 'string' && sourcePayload.telegram.text.trim()) {
+    return sourcePayload.telegram.text;
+  }
+
+  const built = buildQuickAdPayload({
+    targetUrl: sourcePayload.targetUrl || sourcePayload?.preview?.targetUrl || 'https://t.me',
+    ctaKey: sourcePayload.ctaKey,
+    preview: sourcePayload.preview || sourcePayload,
+    lang: normalizedLang,
+  });
+
+  if (built.ok && built.payload?.telegram?.text) {
+    return built.payload.telegram.text;
+  }
+
+  const botDirectUrl = getQuickAdBotDirectUrl();
+  const whatIsThisLabel = normalizedLang === 'en' ? 'What is this?' : 'ما هذا؟';
+  return `<a href="${escapeHtml(botDirectUrl)}"><b>TG Ads</b></a> · ${escapeHtml(whatIsThisLabel)}`;
+}
+
 export function buildQuickAdPayload({ targetUrl, ctaKey, preview = {}, lang = 'ar' }) {
   const normalizedUrl = normalizeTargetUrl(targetUrl);
   if (!normalizedUrl.ok) {
