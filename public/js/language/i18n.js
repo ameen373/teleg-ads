@@ -76,6 +76,14 @@ export function formatMessage(template, params = {}) {
   }, template);
 }
 
+export function hasTranslationKey(key) {
+  if (!key) return false;
+  const activeDict = DICTS[currentLang] || DICTS.ar;
+  const fallbackDict = DICTS.en;
+  return Object.prototype.hasOwnProperty.call(activeDict || {}, key) ||
+    Object.prototype.hasOwnProperty.call(fallbackDict || {}, key);
+}
+
 export function t(key, params = {}, fallback = "") {
   const activeDict = DICTS[currentLang] || DICTS.ar;
   const fallbackDict = DICTS.en;
@@ -181,6 +189,7 @@ export function initI18n(lang) {
 export default {
   t,
   tWithVars,
+  hasTranslationKey,
   formatMessage,
   getLang,
   getCurrentLanguage,
