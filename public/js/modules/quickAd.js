@@ -33,6 +33,7 @@ export const quickAdState = {
 
 let debounceTimer = null;
 let activeAbortController = null;
+let requestSeq = 0;
 let lastRequestedUrlNormalized = '';
 let onStandardModeSelected = null;
 let onQuickAdStep1Confirmed = null;
@@ -226,7 +227,6 @@ function syncCustomCtaInputVisibility() {
     customInput.closest('.quick-ad-custom-cta-wrap') ||
     null;
 
-  // إظهار الحقل تلقائياً عند اختيار custom، وإبقاؤه متاحاً/واضحاً كحقل اختياري دون تعطيل التفاعل
   customInput.classList.toggle('hidden', !isCustom);
   customInput.hidden = !isCustom;
   customInput.setAttribute('aria-hidden', String(!isCustom));
@@ -360,15 +360,45 @@ function resolvePreviewErrorMessage(responseStatus, errorCode, errorKey) {
     return translate('quick_ad_err_invalid_url', 'الرابط غير صالح أو غير مدعوم.', 'Invalid or unsupported URL.');
   }
   if (responseStatus === 429 || code === 'RATE_LIMITED') {
-    return translate('quick_ad_err_rate_limit', 'تم تجاوز حد الطلبات مؤقتاً، حاول مجدداً.', 'Rate limit reached; try again shortly.');
+    return translate('quick_ad_err_rate_limit', 'تم تجاوز حد الطلبات مؤقتاً، يمكنك المتابعة.', 'Rate limit reached; you can still continue.');
   }
   if (responseStatus >= 500 || code === 'PREVIEW_UPSTREAM_ERROR' || code === 'FETCH_FAILED') {
     return translate('quick_ad_err_server', 'تعذر جلب المعاينة بسبب خطأ في الخادم، يمكنك المتابعة.', 'Preview failed due to a server error; you can still continue.');
   }
   if (errorKey && errorKey !== 'quick_ad_err_invalid_url') {
-    return translate(errorKey, 'تعذر جلب المعاينة حالياً.', 'Unable to fetch preview right now.');
+    return translate(errorKey, 'تعذر جلب المعاينة حالياً، يمكنك المتابعة.', 'Unable to fetch preview right now; you can still continue.');
   }
   return translate('quick_ad_err_preview_generic', 'تعذر جلب المعاينة حالياً، يمكنك المتابعة.', 'Unable to fetch preview right now; you can still continue.');
+}
+
+function applyFallbackPreview(safeTargetUrl, customCtaLabel, statusCode, errorCode, errorKey, message) {
+  const fallbackPreview = normalizeClientPreview(
+    {
+      sourceType: 'fallback_client',
+      isPrivateFallback: true,
+      targetUrl: safeTargetUrl,
+    },
+    safeTargetUrl
+  );
+
+  quickAdState.preview = fallbackPreview;
+  quickAdState.errorCode = String(errorCode || '');
+  quickAdState.errorKey = String(errorKey || '');
+  quickAdState.status = statusCode;
+  quickAdState.cardPayload = {
+    ad_format: 'quick_ad',
+    targetUrl: safeTargetUrl,
+    brandUrl: quickAdState.botDirectUrl,
+    ctaKey: quickAdState.ctaKey,
+    customCtaLabel,
+    preview: fallbackPreview,
+    telegram: {
+      photoUrl: null,
+    },
+  };
+
+  setStatus(message, false);
+  updateLiveCardPreview();
 }
 
 export async function requestQuickAdPreview(rawUrl) {
@@ -401,6 +431,12 @@ export async function requestQuickAdPreview(rawUrl) {
   updateLiveCardPreview();
 
   if (!trimmed) {
+    requestSeq += 1;
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+    }
+    quickAdState.loading = false;
     quickAdState.preview = null;
     quickAdState.cardPayload = null;
     quickAdState.errorKey = '';
@@ -415,7 +451,10 @@ export async function requestQuickAdPreview(rawUrl) {
   if (activeAbortController) {
     activeAbortController.abort();
   }
-  activeAbortController = new AbortController();
+  const controller = new AbortController();
+  activeAbortController = controller;
+  const seq = ++requestSeq;
+  const isStale = () => seq !== requestSeq || controller.signal.aborted;
 
   quickAdState.loading = true;
   quickAdState.errorKey = '';
@@ -423,19 +462,21 @@ export async function requestQuickAdPreview(rawUrl) {
   quickAdState.status = 'loading';
   setStatus(translate('quick_ad_fetching_preview', 'جاري جلب المعاينة...', 'Fetching preview...'), false);
 
+  const lang = getLang();
+  const safeTarget = sanitizeHttpUrl(normalizedForRequest);
+  const effectiveTargetUrl = safeTarget !== '#' ? safeTarget : normalizedForRequest || trimmed;
+  const customCtaLabel = String(quickAdState.customCtaLabel || '').trim() || null;
+
   try {
-    const lang = getLang();
-    const safeTarget = sanitizeHttpUrl(normalizedForRequest);
     const sameUrlAsPreview =
       quickAdState.preview &&
       normalizeUrlForComparison(quickAdState.preview.targetUrl || quickAdState.targetUrl) === normalizedUrl;
     const existingMediaUrl = sameUrlAsPreview ? resolvePreviewMediaUrl(quickAdState.preview) : '';
-    const customCtaLabel = String(quickAdState.customCtaLabel || '').trim() || null;
 
     const response = await fetch('/api/quick-ads/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: activeAbortController.signal,
+      signal: controller.signal,
       body: JSON.stringify({
         targetUrl: normalizedForRequest || trimmed,
         ctaKey: quickAdState.ctaKey,
@@ -451,36 +492,48 @@ export async function requestQuickAdPreview(rawUrl) {
       }),
     });
 
+    if (isStale()) return null;
+
     const data = await response.json().catch(() => ({}));
-    quickAdState.status = response.status;
+    if (isStale()) return null;
 
     if (!response.ok || !data.ok) {
-      const errorCode =
+      const errorCode = String(
         data.errorCode ||
-        data.code ||
-        (response.status === 400 ? 'INVALID_URL' : `HTTP_${response.status}`);
+          data.code ||
+          (response.status === 400 ? 'INVALID_URL' : `HTTP_${response.status}`)
+      ).toUpperCase();
       const errorKey =
         data.errorKey ||
         (errorCode === 'INVALID_URL' ? 'quick_ad_err_invalid_url' : 'quick_ad_err_preview_generic');
 
-      quickAdState.preview = null;
-      quickAdState.cardPayload = null;
-      quickAdState.errorCode = String(errorCode);
-      quickAdState.errorKey = errorKey;
+      const isInvalidUrl = errorCode === 'INVALID_URL' || errorKey === 'quick_ad_err_invalid_url';
 
-      setStatus(resolvePreviewErrorMessage(response.status, quickAdState.errorCode, errorKey), true);
-      updateLiveCardPreview();
+      if (isInvalidUrl) {
+        quickAdState.preview = null;
+        quickAdState.cardPayload = null;
+        quickAdState.errorCode = 'INVALID_URL';
+        quickAdState.errorKey = 'quick_ad_err_invalid_url';
+        quickAdState.status = response.status;
+        setStatus(resolvePreviewErrorMessage(response.status, 'INVALID_URL', 'quick_ad_err_invalid_url'), true);
+        updateLiveCardPreview();
+        return null;
+      }
+
+      const fallbackMsg = resolvePreviewErrorMessage(response.status, errorCode, errorKey);
+      applyFallbackPreview(effectiveTargetUrl, customCtaLabel, response.status, errorCode, errorKey, fallbackMsg);
       return null;
     }
 
     const normalizedPreview = normalizeClientPreview(
       data.preview || data.card?.preview || null,
-      safeTarget !== '#' ? safeTarget : normalizedForRequest || trimmed
+      effectiveTargetUrl
     );
 
     quickAdState.preview = normalizedPreview;
     quickAdState.errorCode = '';
     quickAdState.errorKey = '';
+    quickAdState.status = response.status;
     quickAdState.cardPayload = data.card
       ? {
           ...data.card,
@@ -518,22 +571,32 @@ export async function requestQuickAdPreview(rawUrl) {
     updateLiveCardPreview();
     return data;
   } catch (err) {
-    if (err?.name === 'AbortError') return null;
-    quickAdState.status = 'network_error';
-    quickAdState.errorCode = err?.name === 'TimeoutError' ? 'PREVIEW_TIMEOUT' : 'NETWORK_ERROR';
-    quickAdState.errorKey = 'quick_ad_err_preview_timeout';
-    setStatus(
-      translate(
-        'quick_ad_err_preview_timeout',
-        'تعذر جلب المعاينة حالياً بسبب مشكلة في الشبكة، يمكنك المتابعة.',
-        'Preview timed out due to a network error; you can still continue.'
-      ),
-      true
-    );
-    updateLiveCardPreview();
+    if (err?.name === 'AbortError' || isStale()) return null;
+
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    const errorCode = isTimeout ? 'PREVIEW_TIMEOUT' : 'NETWORK_ERROR';
+    const errorKey = isTimeout ? 'quick_ad_err_preview_timeout' : 'quick_ad_err_preview_generic';
+    const fallbackMsg = isTimeout
+      ? translate(
+          'quick_ad_err_preview_timeout',
+          'تعذر جلب المعاينة ضمن المهلة المحددة، يمكنك المتابعة بالبطاقة الافتراضية.',
+          'Preview timed out; you can continue with the default card.'
+        )
+      : translate(
+          'quick_ad_err_preview_generic',
+          'تعذر جلب المعاينة حالياً بسبب مشكلة في الشبكة، يمكنك المتابعة بالبطاقة الافتراضية.',
+          'Unable to fetch preview due to a network error; you can continue with the default card.'
+        );
+
+    applyFallbackPreview(effectiveTargetUrl, customCtaLabel, 'network_error', errorCode, errorKey, fallbackMsg);
     return null;
   } finally {
-    quickAdState.loading = false;
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+    }
+    if (seq === requestSeq) {
+      quickAdState.loading = false;
+    }
   }
 }
 
@@ -593,6 +656,7 @@ export function hideQuickAdStep1() {
 export function resetQuickAdState() {
   clearTimeout(debounceTimer);
   debounceTimer = null;
+  requestSeq += 1;
   if (activeAbortController) {
     activeAbortController.abort();
     activeAbortController = null;
