@@ -33,6 +33,7 @@ import {
 } from "/js/modules/ui.js";
 import { initChannelsModule } from "/js/modules/channels.js";
 import { initCampaignsModule } from "/js/modules/campaigns.js";
+import * as quickAdModule from "/js/modules/quickAd.js";
 import {
   initWalletAndReferralModule,
   bindWalletEvents,
@@ -52,6 +53,47 @@ function tr(key, params = {}, fallback = "") {
     return t(key, params, fallback);
   }
   return fallback || key;
+}
+
+function createInitialQuickAdState() {
+  return {
+    mode: "standard",
+    targetUrl: "",
+    ctaKey: "open_app",
+    preview: null,
+    loadingPreview: false,
+    lastError: ""
+  };
+}
+
+function initQuickAdModuleSafe(modCtx, botUsername, lang) {
+  const quickAdState = createInitialQuickAdState();
+  if (typeof window !== "undefined") {
+    window.__TG_ADS_QUICK_AD_STATE__ = quickAdState;
+  }
+
+  const initFn =
+    typeof quickAdModule.initQuickAdModule === "function"
+      ? quickAdModule.initQuickAdModule
+      : typeof quickAdModule.initQuickAd === "function"
+        ? quickAdModule.initQuickAd
+        : null;
+
+  if (!initFn) {
+    return { state: quickAdState };
+  }
+
+  try {
+    const ctrl = initFn({
+      ...modCtx,
+      botUsername,
+      lang,
+      state: quickAdState
+    });
+    return ctrl && typeof ctrl === "object" ? ctrl : { state: quickAdState };
+  } catch {
+    return { state: quickAdState };
+  }
 }
 
 function generateFallbackAvatar(name) {
@@ -651,9 +693,11 @@ export async function bootstrapApp() {
     typeof initChannelsModule === "function" ? initChannelsModule(modCtx) : null;
   const campaignsCtrl =
     typeof initCampaignsModule === "function" ? initCampaignsModule(modCtx) : null;
+  const quickAdCtrl = initQuickAdModuleSafe(modCtx, botUsername, detectedLang);
 
   modCtx.channelsCtrl = channelsCtrl;
   modCtx.campaignsCtrl = campaignsCtrl;
+  modCtx.quickAdCtrl = quickAdCtrl;
 
   const refreshChannelsSection = async () => {
     if (typeof channelsCtrl?.loadChannels === "function") {
@@ -684,10 +728,12 @@ export async function bootstrapApp() {
   if (typeof window !== "undefined" && !window.__TGADS_APP_LANG_CHANGE_BOUND__) {
     window.__TGADS_APP_LANG_CHANGE_BOUND__ = true;
     window.addEventListener("languagechange", () => {
+      const nextLang = typeof getLang === "function" ? getLang() : detectedLang;
       if (typeof applyTranslations === "function") {
         applyTranslations();
       }
       populateSelectOptions();
+      quickAdCtrl?.setLanguage?.(nextLang);
       if (isSectionCurrentlyActive("section-channels")) {
         refreshChannelsSection().catch(() => {});
       }
@@ -783,6 +829,7 @@ export async function bootstrapApp() {
     if (typeof openLanguageModal === "function") {
       openLanguageModal(() => {
         populateSelectOptions();
+        quickAdCtrl?.setLanguage?.(typeof getLang === "function" ? getLang() : detectedLang);
         refreshChannelsSection().catch(() => {});
         campaignsCtrl?.loadCampaigns?.();
         renderReferralSection(currentUserId, botUsername).catch(() => {});
@@ -798,6 +845,7 @@ export async function bootstrapApp() {
   document.getElementById("lang-switcher")?.addEventListener("change", (e) => {
     setLanguage(e.target.value);
     populateSelectOptions();
+    quickAdCtrl?.setLanguage?.(e.target.value);
   });
 
   const langToggleBtn = document.getElementById("langToggleBtn");
@@ -809,6 +857,7 @@ export async function bootstrapApp() {
         applyTranslations();
       }
       populateSelectOptions();
+      quickAdCtrl?.setLanguage?.(nextLang);
       refreshWalletAndReferrals().catch((err) => {
         if (typeof showAlert === "function") showAlert(err.message, "error");
       });
@@ -837,6 +886,7 @@ export async function bootstrapApp() {
             referredBy: incomingRef
           });
         }
+        quickAdCtrl?.setContext?.({ ...modCtx, botUsername });
         await refreshChannelsSection();
         await refreshWalletAndReferrals();
         await refreshNotificationsSafe(currentUserId);
