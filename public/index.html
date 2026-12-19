@@ -6,6 +6,7 @@
   <title data-i18n="pageTitle">TG Ads - Telegram Ad Network</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="/css/quick-ad.css" />
 </head>
 <body>
   <div id="app-loader" class="loader-overlay">
@@ -212,11 +213,13 @@
         <!-- معالج إنشاء حملة إعلانية جديدة من 3 خطوات -->
         <div id="create-campaign-panel" class="collapsible-panel hidden glass-panel">
           <div class="panel-header">
-            <h3 class="card-title" data-i18n="createCampaignTitle">Create New Ad Campaign</h3>
+            <h3 id="campaign-wizard-title" class="card-title" data-i18n="createCampaignTitle">Create New Ad Campaign</h3>
             <button id="btn-close-campaign-wizard" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
           </div>
 
           <input type="hidden" id="campaign-editing-id" value="" />
+          <input type="hidden" id="campaign-ad-format" value="standard" />
+          <input type="hidden" id="campaign-quick-ad-payload" value="" />
 
           <!-- شريط التنقل بين الخطوات الثلاث -->
           <div class="wizard-steps row-gap mb-12">
@@ -231,38 +234,67 @@
             </button>
           </div>
 
-          <!-- الخطوة 1: محتوى الإعلان والزر التفاعلي -->
+          <!-- الخطوة 1: محتوى الإعلان والزر التفاعلي (الوضع القياسي + وضع Quick Ad) -->
           <div id="campaign-step-1" class="campaign-step-box">
-            <div class="form-group">
-              <label for="ad-title-input" data-i18n="campaignTitleLabel">Campaign Title</label>
-              <input type="text" id="ad-title-input" class="modern-input" maxlength="100" data-i18n-placeholder="placeholder_ad_title" placeholder="Example: New Store Launch Offer" />
-            </div>
-
-            <div class="form-group">
-              <label for="ad-content-input" data-i18n="campaignTextLabel">Ad Message Text</label>
-              <textarea id="ad-content-input" class="modern-input" rows="4" maxlength="1000" data-i18n-placeholder="placeholder_ad_text" placeholder="Write the ad message text that will appear in channels..."></textarea>
-            </div>
-
-            <div class="form-group">
-              <label for="campaign-media-file" data-i18n="campaignMediaLabel">Upload Image or Video (Optional)</label>
-              <input id="campaign-media-file" type="file" accept="image/*,video/*" class="modern-input hidden" style="display:none;" aria-hidden="true" tabindex="-1" />
-              <div class="row-gap mt-8" style="align-items:center; gap:10px;">
-                <label id="campaign-media-choose-btn" for="campaign-media-file" class="secondary-btn btn-sm" style="cursor:pointer; margin:0; white-space:nowrap;">Choose File</label>
-                <span id="campaign-media-file-name" class="hint-text" style="margin:0;">No file chosen</span>
+            <!-- حاوية الوضع القياسي -->
+            <div id="standard-ad-step1-container">
+              <div class="form-group">
+                <label for="ad-title-input" data-i18n="campaignTitleLabel">Campaign Title</label>
+                <input type="text" id="ad-title-input" class="modern-input" maxlength="100" data-i18n-placeholder="placeholder_ad_title" placeholder="Example: New Store Launch Offer" />
               </div>
-              <div id="campaign-media-status" class="hint-text mt-8"></div>
+
+              <div class="form-group">
+                <label for="ad-content-input" data-i18n="campaignTextLabel">Ad Message Text</label>
+                <textarea id="ad-content-input" class="modern-input" rows="4" maxlength="1000" data-i18n-placeholder="placeholder_ad_text" placeholder="Write the ad message text that will appear in channels..."></textarea>
+              </div>
+
+              <div class="form-group">
+                <label for="campaign-media-file" data-i18n="campaignMediaLabel">Upload Image or Video (Optional)</label>
+                <input id="campaign-media-file" type="file" accept="image/*,video/*" class="modern-input hidden" style="display:none;" aria-hidden="true" tabindex="-1" />
+                <div class="row-gap mt-8" style="align-items:center; gap:10px;">
+                  <label id="campaign-media-choose-btn" for="campaign-media-file" class="secondary-btn btn-sm" style="cursor:pointer; margin:0; white-space:nowrap;">Choose File</label>
+                  <span id="campaign-media-file-name" class="hint-text" style="margin:0;">No file chosen</span>
+                </div>
+                <div id="campaign-media-status" class="hint-text mt-8"></div>
+              </div>
+
+              <div class="form-group">
+                <label for="campaign-btn-preset" data-i18n="interactiveButtonLabel">Interactive Button</label>
+                <select id="campaign-btn-preset" class="modern-input">
+                  <option value="Open" data-i18n="buttonPresetOpen">Open</option>
+                  <option value="View Offer" data-i18n="buttonPresetViewOffer">View Offer</option>
+                  <option value="Join Channel" data-i18n="buttonPresetJoinChannel">Join Channel</option>
+                  <option value="custom" data-i18n="customButtonOption">Custom Button Text</option>
+                </select>
+                <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" data-i18n-placeholder="customButtonPlaceholder" placeholder="Custom button text..." />
+                <input id="campaign-btn-url" type="url" class="modern-input mt-8" data-i18n-placeholder="buttonUrlPlaceholder" placeholder="Button URL https://t.me/... or https://..." />
+              </div>
             </div>
 
-            <div class="form-group">
-              <label for="campaign-btn-preset" data-i18n="interactiveButtonLabel">Interactive Button</label>
-              <select id="campaign-btn-preset" class="modern-input">
-                <option value="Open" data-i18n="buttonPresetOpen">Open</option>
-                <option value="View Offer" data-i18n="buttonPresetViewOffer">View Offer</option>
-                <option value="Join Channel" data-i18n="buttonPresetJoinChannel">Join Channel</option>
-                <option value="custom" data-i18n="customButtonOption">Custom Button Text</option>
-              </select>
-              <input id="campaign-btn-custom" type="text" class="modern-input mt-8 hidden" data-i18n-placeholder="customButtonPlaceholder" placeholder="Custom button text..." />
-              <input id="campaign-btn-url" type="url" class="modern-input mt-8" data-i18n-placeholder="buttonUrlPlaceholder" placeholder="Button URL https://t.me/... or https://..." />
+            <!-- حاوية وضع إعلان سريع (Quick Ad) - الرابط + الزر + المعاينة الحية الفورية -->
+            <div id="quick-ad-step1-container" class="quick-ad-container hidden">
+              <div class="quick-ad-header mb-12">
+                <span class="quick-ad-badge" data-i18n="quick_ad_badge">Quick Ad</span>
+                <p class="hint-text" data-i18n="quick_ad_step1_hint">
+                  Enter your target link only. TG Ads will automatically build a Telegram Sponsored-style ad card.
+                </p>
+              </div>
+
+              <div class="form-group">
+                <label for="quick-ad-target-url" data-i18n="quick_ad_url_label">Target URL</label>
+                <input type="url" id="quick-ad-target-url" class="modern-input" data-i18n-placeholder="quick_ad_url_placeholder" placeholder="https://t.me/... or https://example.com" />
+                <div id="quick-ad-preview-status" class="hint-text mt-8"></div>
+              </div>
+
+              <div class="form-group">
+                <label for="quick-ad-cta-select" data-i18n="quick_ad_cta_label">Action Button Label</label>
+                <select id="quick-ad-cta-select" class="modern-input"></select>
+              </div>
+
+              <div class="form-group">
+                <label data-i18n="quick_ad_live_preview_label">Instant Ad Preview</label>
+                <div id="quick-ad-live-preview" class="quick-ad-preview-host"></div>
+              </div>
             </div>
 
             <button id="btn-camp-step1-next" class="primary-btn full-width" type="button" data-i18n="campStep1NextBtn">
@@ -900,13 +932,42 @@
           <div class="nav-icon-wrap">
             <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l-.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
             <span id="badge-admin" class="nav-badge hidden">0</span>
           </div>
           <span class="nav-text" data-i18n="nav_admin">Admin</span>
         </button>
       </nav>
+    </div>
+  </div>
+
+  <!-- نافذة اختيار نوع الإعلان (+ إعلان جديد) بخيارين فقط -->
+  <div id="ad-format-chooser-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ad-format-chooser-title">
+    <div class="modal-sheet glass-panel quick-ad-chooser-sheet">
+      <div class="modal-header">
+        <h3 id="ad-format-chooser-title" data-i18n="quick_ad_chooser_title">Choose Ad Format</h3>
+        <button id="btn-close-ad-format-chooser" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body quick-ad-chooser-options">
+        <button id="btn-choose-standard-ad" type="button" class="quick-ad-option-card glass-panel ripple" data-ad-format="standard">
+          <span class="quick-ad-option-icon">📝</span>
+          <div class="quick-ad-option-text">
+            <strong data-i18n="quick_ad_option_standard_title">Custom Post Ad</strong>
+            <small data-i18n="quick_ad_option_standard_desc">Full ad builder with custom text, media, and button.</small>
+          </div>
+          <span class="btn-arrow">›</span>
+        </button>
+
+        <button id="btn-choose-quick-ad" type="button" class="quick-ad-option-card quick-ad-option-featured glass-panel ripple" data-ad-format="quick_ad">
+          <span class="quick-ad-option-icon">⚡</span>
+          <div class="quick-ad-option-text">
+            <strong data-i18n="quick_ad_option_quick_title">Quick Ad (Telegram Sponsored Style)</strong>
+            <small data-i18n="quick_ad_option_quick_desc">Paste a link and pick a button — instant card preview.</small>
+          </div>
+          <span class="btn-arrow">›</span>
+        </button>
+      </div>
     </div>
   </div>
 
