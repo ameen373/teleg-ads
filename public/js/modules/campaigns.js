@@ -30,6 +30,7 @@ let quickAdState = {
   targetUrl: "",
   ctaKey: "open_app",
   ctaLabel: "Open App",
+  customCtaLabel: "",
   preview: null
 };
 
@@ -601,6 +602,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const quickAdStep1Box = document.getElementById("quick-ad-step1-container");
   const quickAdUrlInput = document.getElementById("quick-ad-target-url");
   const quickAdCtaSelect = document.getElementById("quick-ad-cta-select");
+  const quickAdCustomCtaInput = document.getElementById("quick-ad-custom-cta-input");
 
   const titleInput = document.getElementById("ad-title-input");
   const contentInput = document.getElementById("ad-content-input");
@@ -708,13 +710,23 @@ export function initCampaignsModule(apiServiceOrCtx) {
         "open_app"
     ).trim();
 
+    const customCtaLabel = String(
+      quickAdCustomCtaInput?.value ||
+        ctrlState?.customCtaLabel ||
+        parsedFromInput?.customCtaLabel ||
+        parsedFromInput?.custom_cta_label ||
+        quickAdState.customCtaLabel ||
+        ""
+    ).trim();
+
     const selectedOptionText =
       quickAdCtaSelect && quickAdCtaSelect.selectedIndex >= 0
         ? String(quickAdCtaSelect.options[quickAdCtaSelect.selectedIndex]?.text || "").trim()
         : "";
 
     const buttonText = String(
-      ctrlState?.buttonText ||
+      customCtaLabel ||
+        ctrlState?.buttonText ||
         selectedOptionText ||
         parsedFromInput?.buttonText ||
         quickAdState.ctaLabel ||
@@ -745,6 +757,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     return {
       targetUrl,
       ctaKey,
+      customCtaLabel,
       buttonText,
       title: derivedTitle,
       description: derivedDescription,
@@ -1267,6 +1280,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
             target_url: quickData.targetUrl,
             ctaKey: quickData.ctaKey,
             cta_key: quickData.ctaKey,
+            customCtaLabel: quickData.customCtaLabel,
+            custom_cta_label: quickData.customCtaLabel,
             previewPayload: quickData.previewPayload,
             preview_payload: quickData.previewPayload
           }
@@ -1313,10 +1328,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
       targetUrl: "",
       ctaKey: "open_app",
       ctaLabel: "Open App",
+      customCtaLabel: "",
       preview: null
     };
     if (quickAdPayloadInput) quickAdPayloadInput.value = "";
     if (quickAdUrlInput) quickAdUrlInput.value = "";
+    if (quickAdCustomCtaInput) quickAdCustomCtaInput.value = "";
     ctxObj?.quickAdCtrl?.reset?.();
     applyAdFormatMode("standard");
 
@@ -1370,20 +1387,27 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (isQuick) {
       const targetUrl = String(campaign.targetUrl || campaign.target_url || campaign.buttonUrl || "").trim();
       const ctaKey = String(campaign.ctaKey || campaign.cta_key || "open_app").trim();
+      const customCtaLabel = String(
+        campaign.customCtaLabel || campaign.custom_cta_label || ""
+      ).trim();
       const previewPayload = campaign.previewPayload || campaign.preview_payload || null;
       quickAdState = {
         active: true,
         targetUrl,
         ctaKey,
         ctaLabel: String(campaign.buttonText || "Open App").trim(),
+        customCtaLabel,
         preview: previewPayload
       };
       if (quickAdUrlInput) quickAdUrlInput.value = targetUrl;
       if (quickAdCtaSelect && ctaKey) quickAdCtaSelect.value = ctaKey;
+      if (quickAdCustomCtaInput) quickAdCustomCtaInput.value = customCtaLabel;
       if (quickAdPayloadInput && previewPayload) {
         quickAdPayloadInput.value = JSON.stringify({
           targetUrl,
           ctaKey,
+          customCtaLabel,
+          custom_cta_label: customCtaLabel,
           buttonText: campaign.buttonText || "Open App",
           previewPayload
         });
@@ -2358,7 +2382,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  [btnCustom, contentInput, titleInput, btnUrl, quickAdUrlInput].forEach((el) => {
+  [btnCustom, contentInput, titleInput, btnUrl, quickAdUrlInput, quickAdCustomCtaInput].forEach((el) => {
     if (!el || el.dataset.previewBound) return;
     el.dataset.previewBound = "true";
     el.addEventListener("input", () => {
