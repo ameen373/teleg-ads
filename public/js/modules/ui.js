@@ -16,7 +16,9 @@ function safeT(key, params = {}, fallback = "") {
   try {
     if (typeof t === "function") {
       const res = t(key, params, fallback);
-      return res;
+      if (typeof res === "string" && res.trim() !== "" && res !== key) {
+        return res;
+      }
     }
     return fallback || key;
   } catch {
@@ -82,7 +84,8 @@ export function formatDate(isoString) {
       month: "short",
       day: "numeric",
       hour: "2-digit",
-      minute: "2-digit"
+      minute: "2-digit",
+      numberingSystem: "latn"
     });
   } catch {
     return date.toISOString();
@@ -115,18 +118,18 @@ export function getTransactionTypeLabel(type) {
     budget_reward: "tx_budget_reward"
   };
   const fallbackMap = {
-    deposit: "إيداع USDT - BEP20",
-    withdrawal: "سحب USDT - TRC20",
-    earning: "ربح مكتسب",
-    referral_commission: "عمولة إحالة (10%)",
-    campaign_spend: "صرف حملة إعلانية",
-    campaign_refund: "استرداد ميزانية حملة",
-    withdrawal_fee: "رسوم سحب",
-    budget_reward: "مكافأة استهلاك الميزانية"
+    deposit: "USDT - BEP20 Deposit",
+    withdrawal: "USDT - TRC20 Withdrawal",
+    earning: "Earned Revenue",
+    referral_commission: "Referral Commission (10%)",
+    campaign_spend: "Campaign Spend",
+    campaign_refund: "Campaign Budget Refund",
+    withdrawal_fee: "Withdrawal Fee",
+    budget_reward: "Budget Consumption Reward"
   };
   const i18nKey = keyMap[type];
   if (i18nKey) {
-    const translated = safeT(i18nKey);
+    const translated = safeT(i18nKey, {}, fallbackMap[type] || String(type || ""));
     if (translated && translated !== i18nKey) return translated;
   }
   return fallbackMap[type] || String(type || "");
@@ -396,7 +399,7 @@ export async function copyToClipboard(text) {
       await navigator.clipboard.writeText(value);
       return true;
     } catch {
-      // الانتقال إلى النسخ البديل في حال رفض الصلاحية في WebView
+      // Fallback to execCommand in restricted WebView environments
     }
   }
 
@@ -687,7 +690,7 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
   desc.textContent = safeT(
     "modal_support_desc",
     {},
-    "Write your message to the support team and we will reply as soon as possible."
+    "Write your message to the TG Ads support team and we will reply as soon as possible."
   );
 
   const textarea = document.createElement("textarea");
@@ -751,7 +754,7 @@ export function openSupportModal(apiService, _tgWebApp, _botUsername) {
   });
 
   container.append(desc, textarea, sendBtn, historyHeading, ticketsBox);
-  openModal(safeT("modal_support_title", {}, "Support"), container);
+  openModal(safeT("modal_support_title", {}, "TG Ads Support"), container);
   void refreshTicketsHistory();
 }
 
@@ -820,7 +823,7 @@ export function initNavigation(onSectionChange) {
       try {
         window.Telegram?.WebApp?.HapticFeedback?.selectionChanged();
       } catch {
-        // تجاهل في حال الفتح خارج تيليجرام
+        // Ignore when running outside Telegram
       }
 
       navItems.forEach((n) => n.classList.remove("active"));
