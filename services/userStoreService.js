@@ -1,4 +1,4 @@
-// services/userStoreService.js
+// services/userStoreService.js - TG Ads user persistence & language normalization service
 import { query, withTransaction, Tables, sanitizeDbError } from "../config/neonConfig.js";
 import { TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
 import { createUserRecord, mapUserRow, USER_ROLES } from "../models.js";
@@ -22,6 +22,12 @@ const USER_SELECT_COLUMNS = `
 
 const userCache = new Map();
 const inFlightUserLookups = new Map();
+
+function normalizeUserLanguage(rawLang, fallback = "en") {
+  const clean = String(rawLang ?? "").trim().toLowerCase();
+  if (!clean) return fallback;
+  return clean.startsWith("ar") ? "ar" : "en";
+}
 
 function pruneUserCache(now = Date.now()) {
   for (const [key, entry] of userCache.entries()) {
@@ -59,7 +65,7 @@ function invalidateCachedUser(uid) {
   }
 }
 
-// جلب سجل المستخدم بواسطة telegram_user_id بشكل آمن من Neon PostgreSQL مع كاش قصير العمر ومنع تكرار متزامن
+// Fetch user record by telegram_user_id from Neon PostgreSQL with short-TTL cache & deduplication
 export async function getUserByTelegramId(telegramUserId, options = {}) {
   try {
     const uid = String(telegramUserId ?? "").trim();
@@ -102,7 +108,7 @@ export async function getUserByTelegramId(telegramUserId, options = {}) {
   }
 }
 
-// إنشاء أو تحديث مستخدم تيليجرام في Neon PostgreSQL بمعاملة آمنة
+// Create or update a Telegram user record in Neon PostgreSQL inside a transaction
 export async function upsertTelegramUser(tgUser, extraData = {}) {
   try {
     if (
@@ -125,6 +131,10 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
       );
 
       if (existingRes.rows.length === 0) {
+        const normalizedInitialLang = normalizeUserLanguage(
+          extraData?.languageCode ?? extraData?.language_code ?? tgUser.language_code,
+          "en"
+        );
         const baseRecord = createUserRecord(uid, {
           role: USER_ROLES.USER,
           ...extraData,
@@ -133,7 +143,7 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
           username: tgUser.username || "",
           firstName: tgUser.first_name || "",
           lastName: tgUser.last_name || "",
-          languageCode: tgUser.language_code || "en",
+          languageCode: normalizedInitialLang,
           createdAt: nowIso,
           updatedAt: nowIso
         });
@@ -158,7 +168,7 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
             baseRecord.firstName,
             baseRecord.lastName,
             baseRecord.name,
-            baseRecord.languageCode,
+            normalizeUserLanguage(baseRecord.languageCode, "en"),
             baseRecord.email,
             baseRecord.role,
             baseRecord.isAdmin,
@@ -192,7 +202,10 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
       const nextUsername = tgUser.username !== undefined ? tgUser.username || "" : prev.username;
       const nextFirstName = tgUser.first_name !== undefined ? tgUser.first_name || "" : prev.firstName;
       const nextLastName = tgUser.last_name !== undefined ? tgUser.last_name || "" : prev.lastName;
-      const nextLang = tgUser.language_code || prev.languageCode || "en";
+      const prevLang = normalizeUserLanguage(prev.languageCode, "en");
+      const nextLang = tgUser.language_code
+        ? normalizeUserLanguage(tgUser.language_code, prevLang)
+        : prevLang;
       const nextName = fullName || prev.name;
 
       const hasProfileChanges =
@@ -200,7 +213,7 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
         nextFirstName !== prev.firstName ||
         nextLastName !== prev.lastName ||
         nextName !== prev.name ||
-        nextLang !== prev.languageCode;
+        nextLang !== prevLang;
 
       if (!hasProfileChanges) {
         return prev;
@@ -233,7 +246,7 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
   }
 }
 
-// تسجيل الأحداث الأمنية والإدارية في Neon PostgreSQL
+// Record security and administrative audit events in Neon PostgreSQL
 export async function logSecurityEvent(eventType, details = {}) {
   try {
     const actorId = details?.userId ?? details?.adminId ?? details?.telegram_user_id ?? null;
