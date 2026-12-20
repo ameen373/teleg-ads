@@ -4,8 +4,7 @@ import {
   fetchLiveStats,
   fetchMyChannels,
   updateChannelSettings,
-  deleteChannel,
-  syncChannel
+  deleteChannel
 } from "/js/modules/api.js";
 
 const LIVE_STATS_INTERVAL_MS = 60 * 1000;
@@ -400,7 +399,6 @@ function renderChannelDetailPanel(channelId) {
   const languageLabel = escapeHtml(safeTranslate("languageLabel", "Language"));
   const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
   const saveBtnText = escapeHtml(safeTranslate("saveBtn", "Save"));
-  const syncNowBtnText = escapeHtml(safeTranslate("syncNowBtn", "تحديث الآن"));
   const archiveBtnText = escapeHtml(safeTranslate("archiveChannelBtn", "أرشفة القناة"));
   const publishHereBtnHtml = buildPublishHereButtonHtml(
     ch,
@@ -424,7 +422,6 @@ function renderChannelDetailPanel(channelId) {
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
         ${publishHereBtnHtml}
-        <button type="button" class="btn btn-ghost btn-sm btn-detail-sync" data-id="${safeId}">↻ ${syncNowBtnText}</button>
         <button type="button" class="btn btn-danger btn-sm btn-detail-archive" data-id="${safeId}">${archiveBtnText}</button>
       </div>
     </div>
@@ -630,7 +627,8 @@ function hasChannelStatsChanged(prevList = [], nextList = []) {
       String(oldCh?.lastSyncedAt || "") !== String(ch?.lastSyncedAt || "") ||
       String(oldCh?.status || "") !== String(ch?.status || "") ||
       String(oldCh?.cpmPrice ?? "") !== String(ch?.cpmPrice ?? "") ||
-      String(oldCh?.title || "") !== String(ch?.title || "")
+      String(oldCh?.title || "") !== String(ch?.title || "") ||
+      String(getValidChannelPhotoUrl(oldCh)) !== String(getValidChannelPhotoUrl(ch))
     );
   });
 }
@@ -721,7 +719,6 @@ function renderMyChannelsListElement(container, channels) {
   const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
   const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
   const editBtnText = escapeHtml(safeTranslate("editChannelBtn", "تعديل القناة"));
-  const syncNowBtnText = escapeHtml(safeTranslate("syncNowBtn", "تحديث الآن"));
   const archiveBtnText = escapeHtml(safeTranslate("archiveChannelBtn", "أرشفة القناة"));
 
   container.innerHTML = uniqueRegisteredChannels
@@ -773,7 +770,6 @@ function renderMyChannelsListElement(container, channels) {
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
               <span class="pill">${cpmBadgeText}</span>
               ${publishHereBtnHtml}
-              <button type="button" class="btn btn-ghost btn-sm btn-sync-channel" data-id="${safeId}" title="${syncNowBtnText}">↻ ${syncNowBtnText}</button>
               <button type="button" class="btn btn-ghost btn-sm btn-toggle-channel-details" data-id="${safeId}">
                 ${isExpanded ? "▲" : "▼"}
               </button>
@@ -1767,24 +1763,6 @@ export function initChannelsModule(apiServiceOrCtx) {
       return;
     }
 
-    const syncBtn = e.target.closest(".btn-sync-channel");
-    if (syncBtn) {
-      const id = syncBtn.dataset.id;
-      if (!id) return;
-      const uid = resolveUserId();
-      syncBtn.disabled = true;
-      try {
-        await syncChannel(id, uid);
-        await loadAndRenderMyChannels(uid);
-        showToast(safeTranslate("channelSyncedToast", "تمت مزامنة القناة في TG Ads"));
-      } catch (err) {
-        showToast(getErrorMessage(err));
-      } finally {
-        syncBtn.disabled = false;
-      }
-      return;
-    }
-
     const editBtn = e.target.closest(".btn-edit-channel");
     if (editBtn) {
       const id = editBtn.dataset.id;
@@ -1812,25 +1790,6 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (publishBtn) {
       const id = publishBtn.dataset.channelId;
       if (id) selectChannelForCampaign(id);
-      return;
-    }
-
-    const syncBtn = e.target.closest(".btn-detail-sync");
-    if (syncBtn) {
-      const id = syncBtn.dataset.id || activeDetailChannelId;
-      if (!id) return;
-      const uid = resolveUserId();
-      syncBtn.disabled = true;
-      try {
-        await syncChannel(id, uid);
-        await loadAndRenderMyChannels(uid);
-        renderChannelDetailPanel(id);
-        showToast(safeTranslate("channelSyncedToast", "تمت مزامنة القناة في TG Ads"));
-      } catch (err) {
-        showToast(getErrorMessage(err));
-      } finally {
-        syncBtn.disabled = false;
-      }
       return;
     }
 
