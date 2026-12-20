@@ -3,6 +3,8 @@
 // Keeps state isolated from standard campaigns.js while sharing Step 2 & 3 flow
 // ============================================================================
 
+import { t as i18nTranslate, getLang as getI18nLang } from '../language/i18n.js';
+
 const DEFAULT_CTA_OPTIONS = [
   { key: 'play', ar: 'تشغيل', en: 'Play' },
   { key: 'open_app', ar: 'افتح التطبيق', en: 'Open App' },
@@ -42,19 +44,28 @@ let isSyncingCustomInput = false;
 let isRenderingCtaOptions = false;
 
 function getLang() {
-  const docLang = document.documentElement.lang || localStorage.getItem('tg_ads_lang') || 'ar';
-  return docLang.toLowerCase().startsWith('en') ? 'en' : 'ar';
+  const activeLang =
+    typeof getI18nLang === 'function'
+      ? getI18nLang()
+      : document.documentElement.lang || localStorage.getItem('tg_ads_lang') || 'ar';
+  return String(activeLang || 'ar').toLowerCase().startsWith('en') ? 'en' : 'ar';
 }
 
-function translate(key, fallbackAr, fallbackEn) {
+function translate(key, fallbackAr, fallbackEn, params = {}) {
   const lang = getLang();
-  if (typeof window.t === 'function') {
-    const val = window.t(key);
+  const fallback = lang === 'en' ? fallbackEn : fallbackAr;
+
+  if (typeof i18nTranslate === 'function') {
+    const val = i18nTranslate(key, params, fallback);
     if (val && val !== key) return val;
   }
-  const dict = window.TG_ADS_I18N?.[lang];
+  if (typeof window !== 'undefined' && typeof window.t === 'function') {
+    const val = window.t(key, params, fallback);
+    if (val && val !== key) return val;
+  }
+  const dict = typeof window !== 'undefined' ? window.TG_ADS_I18N?.[lang] : null;
   if (dict && dict[key]) return dict[key];
-  return lang === 'en' ? fallbackEn : fallbackAr;
+  return fallback;
 }
 
 function syncChooserSurfaceTheme(backdrop) {
@@ -185,7 +196,7 @@ function normalizeClientPreview(rawPreview, safeTargetUrl) {
 function getEffectiveCtaLabel() {
   const custom = String(quickAdState.customCtaLabel || '').trim();
   if (quickAdState.ctaKey === 'custom') {
-    return custom ? custom.slice(0, 40) : translate('quick_ad_cta_custom', 'زر مخصص', 'Custom Button');
+    return custom ? custom.slice(0, 40) : translate('customButtonOption', 'زر مخصص', 'Custom Button');
   }
   const lang = getLang();
   const found =
@@ -271,7 +282,7 @@ function updateLiveCardPreview() {
   const ctaLabel = getEffectiveCtaLabel();
   const preview = quickAdState.preview;
   const mediaUrl = resolvePreviewMediaUrl(preview);
-  const brandText = translate('quick_ad_brand_badge', 'TG Ads', 'TG Ads');
+  const brandText = translate('quick_ad_badge_label', 'TG Ads', 'TG Ads');
 
   const card = document.createElement('div');
   card.className = 'quick-ad-sponsored-card';
@@ -319,7 +330,7 @@ function updateLiveCardPreview() {
     const descEl = document.createElement('div');
     descEl.className = 'quick-ad-card-desc';
     descEl.textContent = translate(
-      'quick_ad_preview_placeholder',
+      'quick_ad_preview_loading',
       'أدخل الرابط المستهدف لعرض المعاينة الحية تلقائياً.',
       'Enter a target URL to load the live card preview.'
     );
@@ -532,11 +543,11 @@ export async function requestQuickAdPreview(rawUrl, options = {}) {
       translate(
         statusKey,
         normalizedPreview.isPrivateFallback
-          ? 'تم تجهيز بطاقة افتراضية نظيفة للرابط.'
-          : 'تم تحديث المعاينة الحية بنجاح.',
+          ? 'بطاقة افتراضية'
+          : 'المعاينة جاهزة',
         normalizedPreview.isPrivateFallback
-          ? 'Clean fallback card ready for this link.'
-          : 'Live preview updated.'
+          ? 'Default card'
+          : 'Preview ready'
       ),
       false
     );
@@ -551,13 +562,13 @@ export async function requestQuickAdPreview(rawUrl, options = {}) {
     const fallbackMsg = isTimeout
       ? translate(
           'quick_ad_err_preview_timeout',
-          'تعذر جلب المعاينة ضمن المهلة المحددة، يمكنك المتابعة بالبطاقة الافتراضية.',
-          'Preview timed out; you can continue with the default card.'
+          'انتهت مهلة جلب المعاينة. يمكنك المتابعة بالبطاقة الافتراضية.',
+          'Preview request timed out. You can continue with the default card.'
         )
       : translate(
           'quick_ad_err_preview_generic',
-          'تعذر جلب المعاينة حالياً بسبب مشكلة في الشبكة، يمكنك المتابعة بالبطاقة الافتراضية.',
-          'Unable to fetch preview due to a network error; you can continue with the default card.'
+          'تعذر جلب معاينة الرابط حالياً. يمكنك المتابعة بالبطاقة الافتراضية.',
+          'Could not fetch link preview right now. You can continue with the default card.'
         );
 
     applyFallbackPreview(effectiveTargetUrl, customCtaLabel, 'network_error', errorCode, errorKey, fallbackMsg, true);
@@ -698,6 +709,14 @@ function handleCustomCtaChangeOrInput(event) {
   updateLiveCardPreview();
 }
 
+function refreshQuickAdLanguageUi() {
+  const currentSelect = document.getElementById('quick-ad-cta-select');
+  renderCtaOptions(currentSelect);
+  syncCustomCtaInputVisibility();
+  updateLiveCardPreview();
+  syncChooserSurfaceTheme(document.getElementById('ad-format-chooser-modal'));
+}
+
 export function initQuickAdModule(hooks = {}) {
   onStandardModeSelected = hooks.onStandardModeSelected || null;
   onQuickAdStep1Confirmed = hooks.onQuickAdStep1Confirmed || null;
@@ -766,7 +785,11 @@ export function initQuickAdModule(hooks = {}) {
       const safeUrl = sanitizeHttpUrl(normalizedUrl);
       if (!currentUrl || safeUrl === '#') {
         setStatus(
-          translate('quick_ad_err_url_required', 'يرجى إدخال رابط مستهدف صحيح أولاً.', 'Please enter a valid target URL first.'),
+          translate(
+            'quick_ad_validation_url_required',
+            'يرجى إدخال رابط مستهدف صالح (https:// أو t.me/)',
+            'Please enter a valid target URL (https:// or t.me/)'
+          ),
           true
         );
         urlInput?.focus();
@@ -785,14 +808,15 @@ export function initQuickAdModule(hooks = {}) {
       onQuickAdStep1Confirmed?.(submission);
     });
 
-    document.addEventListener('tg-ads:lang-changed', () => {
-      const currentSelect = document.getElementById('quick-ad-cta-select');
-      renderCtaOptions(currentSelect);
-      syncCustomCtaInputVisibility();
-      updateLiveCardPreview();
-      syncChooserSurfaceTheme(document.getElementById('ad-format-chooser-modal'));
-    });
+    document.addEventListener('tg-ads:lang-changed', refreshQuickAdLanguageUi);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('languagechange', refreshQuickAdLanguageUi);
+    }
   }
 
   updateLiveCardPreview();
+}
+
+export function setLanguage() {
+  refreshQuickAdLanguageUi();
 }
