@@ -166,6 +166,7 @@ function createTgAdsApp() {
   app.use("/api", channelRoutes);
   app.use("/api", campaignRoutes);
   app.use("/api/quick-ad", quickAdRoutes);
+  app.use("/api/quick-ads", quickAdRoutes);
   app.use("/api", referralRoutes);
   app.use("/api", supportRoutes);
   app.use("/api", adminRoutes);
