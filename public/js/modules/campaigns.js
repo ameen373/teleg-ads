@@ -24,7 +24,7 @@ let selectedChannelIdsForCampaign = new Set();
 let currentCampaignStep = 1;
 let advertiserBalanceUsd = 0;
 
-// حالة منفصلة لمسار Quick Ad لتجنب التداخل مع campaignState
+// Isolated state for Quick Ad flow to avoid interfering with standard campaign state
 let quickAdState = {
   active: false,
   targetUrl: "",
@@ -52,7 +52,7 @@ function safeTranslate(key, fallback = "", params = null) {
       }
     }
   } catch {
-    // تجاهل أخطاء الترجمة واستخدام القيمة الاحتياطية
+    // Ignore translation errors and fall back
   }
   if (typeof fallback === "string" && params && typeof params === "object") {
     return Object.entries(params).reduce(
@@ -291,7 +291,7 @@ function renderCampaignBudgetRewardBadgeHtml(c, totalBudget, spentBudget, remain
   const info = resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget);
   const completionLabel = info.budgetCompleted
     ? safeTranslate("budgetConsumptionCompleted", "Budget consumption completed (100%)")
-    : safeTranslate("budgetConsumptionProgress", `Budget consumption: ${info.completionPct}%`, {
+    : safeTranslate("budgetConsumptionProgress", "Budget consumption: {pct}%", {
         pct: info.completionPct
       });
   const expectedRewardLabel = safeTranslate(
@@ -482,10 +482,10 @@ function resolveAdvertiserId(apiService, ctxObj) {
   try {
     const uidInput = document.getElementById("activeUserIdInput")?.value?.trim();
     if (uidInput) return uidInput;
-    const saved = localStorage.getItem("telega_ads_uid")?.trim();
+    const saved = localStorage.getItem("tg_ads_uid")?.trim() || localStorage.getItem("telega_ads_uid")?.trim();
     if (saved) return saved;
   } catch {
-    // تجاهل أخطاء الوصول إلى DOM أو localStorage
+    // Ignore DOM/storage access errors
   }
   return null;
 }
@@ -576,7 +576,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
   let liveStatsEventBound = false;
   let selectChannelEventBound = false;
 
-  // أزرار التنقل الرئيسية في قسم الترويج
   const toggleCreateBtn =
     document.getElementById("btn-open-create-campaign") ||
     document.querySelector('[data-action="toggle-create-campaign"]');
@@ -585,13 +584,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const openVerifiedBtn = document.getElementById("btn-open-verified-channels");
   const openLogsBtn = document.getElementById("btn-open-publish-logs");
 
-  // نافذة اختيار نوع الإعلان (Standard vs Quick Ad)
   const chooserModal = document.getElementById("ad-format-chooser-modal");
   const closeChooserBtn = document.getElementById("btn-close-ad-format-chooser");
   const chooseStandardBtn = document.getElementById("btn-choose-standard-ad");
   const chooseQuickAdBtn = document.getElementById("btn-choose-quick-ad");
 
-  // عناصر معالج الـ 3 خطوات
   const panel = document.getElementById("create-campaign-panel");
   const wizardTitleEl = document.getElementById("campaign-wizard-title");
   const editingIdInput = document.getElementById("campaign-editing-id");
@@ -634,7 +631,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
   const submitBtn = document.getElementById("submit-campaign-btn");
   const saveDraftBtn = document.getElementById("btn-save-draft");
 
-  // قوائم العرض
   const myCampaignsListEl = document.getElementById("my-campaigns-list");
   const verifiedListEl = document.getElementById("verified-channels-list");
   const publishLogsListEl = document.getElementById("publish-logs-list");
@@ -767,10 +763,11 @@ export function initCampaignsModule(apiServiceOrCtx) {
     };
   }
 
-  function setMediaFileNameDisplay(fileNameText = "No file chosen") {
+  function setMediaFileNameDisplay(fileNameText = "") {
     if (!mediaFileNameEl) return;
     const clean = String(fileNameText || "").trim();
-    mediaFileNameEl.textContent = clean || "No file chosen";
+    mediaFileNameEl.textContent =
+      clean || safeTranslate("noFileChosen", "No file chosen");
   }
 
   function isUserEditingInsideCampaignsList() {
@@ -796,12 +793,12 @@ export function initCampaignsModule(apiServiceOrCtx) {
       try {
         URL.revokeObjectURL(uploadedMedia.localPreviewUrl);
       } catch {
-        // تجاهل أخطاء تحرير الرابط المؤقت
+        // Ignore blob cleanup errors
       }
     }
     uploadedMedia = { mediaUrl: "", mediaType: "none", localPreviewUrl: "" };
     if (mediaInput) mediaInput.value = "";
-    setMediaFileNameDisplay("No file chosen");
+    setMediaFileNameDisplay("");
     if (mediaStatusEl) mediaStatusEl.textContent = "";
   }
 
@@ -877,7 +874,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (selectedCountBadgeEl) {
       selectedCountBadgeEl.textContent =
         count > 0
-          ? safeTranslate("selectedChannelsCount", `${count} channels selected`, { count })
+          ? safeTranslate("selectedChannelsCount", "{count} channels selected", { count })
           : safeTranslate("allChannelsByFilter", "All by filter");
     }
     const statsEl = document.getElementById("wizard-channels-filter-stats");
@@ -886,7 +883,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         typeof visibleCount === "number" ? visibleCount : getFilteredWizardChannels().length;
       statsEl.textContent = safeTranslate(
         "wizardChannelsStats",
-        `Visible: ${totalVisible} • Selected: ${count}`,
+        "Visible: {visible} • Selected: {selected}",
         { visible: totalVisible, selected: count }
       );
     }
@@ -926,7 +923,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
 
     const statsText = safeTranslate(
       "wizardChannelsStats",
-      `Visible: ${filteredChannels.length} • Selected: ${selectedChannelIdsForCampaign.size}`,
+      "Visible: {visible} • Selected: {selected}",
       { visible: filteredChannels.length, selected: selectedChannelIdsForCampaign.size }
     );
     const selectAllLabel = safeTranslate("selectAllChannels", "Select All");
@@ -1001,7 +998,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const quickData = isQuick ? readQuickAdPayloadFromDom() : null;
 
     const title = isQuick
-      ? quickData.title || "Quick Ad"
+      ? quickData.title || safeTranslate("quick_ad_default_title", "Quick Ad")
       : titleInput?.value?.trim() || "—";
     const bodyText = isQuick
       ? quickData.description || quickData.targetUrl || "..."
@@ -1030,7 +1027,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       custom_date: scheduleAtInput?.value
         ? safeTranslate(
             "scheduleCustomDateAt",
-            `Scheduled for: ${scheduleAtInput.value.replace("T", " ")}`,
+            "Scheduled for: {date}",
             { date: scheduleAtInput.value.replace("T", " ") }
           )
         : safeTranslate("scheduleCustomDate", "Custom date & time")
@@ -1045,7 +1042,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         : selectedCount > 0
           ? safeTranslate(
               "targetingSpecificChannelsCount",
-              `🎯 ${selectedCount} channels selected manually`,
+              "🎯 {count} channels selected manually",
               { count: selectedCount }
             )
           : `CPM ($${minCpm} - $${maxCpm}) • ${escapeHtml(langText)} • ${escapeHtml(catText)}`;
@@ -1230,7 +1227,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         applyAdvertiserBalance(bal);
       }
     } catch {
-      // تجاهل أخطاء تحديث الرصيد الصامتة
+      // Ignore silent balance refresh errors
     }
   }
 
@@ -1493,7 +1490,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         mediaType: rawMediaType,
         localPreviewUrl: ""
       };
-      setMediaFileNameDisplay("No file chosen");
+      setMediaFileNameDisplay("");
       if (mediaStatusEl) {
         mediaStatusEl.textContent = safeTranslate(
           "mediaAlreadyAttached",
@@ -1530,7 +1527,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
       renderWizardSelectableChannels();
     }
     showToast(
-      safeTranslate("editingCampaignToast", `Editing campaign: ${campaign.title || ""}`, {
+      safeTranslate("editingCampaignToast", "Editing campaign: {title}", {
         title: campaign.title || ""
       })
     );
@@ -1557,7 +1554,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (isDraft) {
       return safeTranslate(
         "draftEligibleChannelsInfo",
-        `${baseMessage} (Available matching channels: ${eligibleCount})`,
+        "{message} (Available matching channels: {eligible})",
         { message: baseMessage, eligible: eligibleCount }
       );
     }
@@ -1565,14 +1562,14 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (publishedCount > 0) {
       return safeTranslate(
         "publishedChannelsSummary",
-        `${baseMessage} — Published to ${publishedCount} of ${eligibleCount} eligible channels`,
+        "{message} — Published to {published} of {eligible} eligible channels",
         { message: baseMessage, published: publishedCount, eligible: eligibleCount }
       );
     }
 
     return safeTranslate(
       "waitingMatchingChannelSummary",
-      `${baseMessage} — Waiting for a matching channel (Eligible: ${eligibleCount})`,
+      "{message} — Waiting for a matching channel (Eligible: {eligible})",
       { message: baseMessage, eligible: eligibleCount }
     );
   }
@@ -1818,8 +1815,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
             refunded > 0
               ? safeTranslate(
                   "campaignSettledRefundToast",
-                  `Campaign ended and $${refunded.toFixed(2)} refunded to your balance`,
-                  { amount: refunded.toFixed(2) }
+                  "Campaign ended and ${amount} refunded to your balance",
+                  { amount: `$${refunded.toFixed(2)}` }
                 )
               : safeTranslate("campaignSettledToast", "Campaign ended successfully")
           );
@@ -1855,7 +1852,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const confirmed =
           typeof window.confirm === "function"
             ? window.confirm(
-                safeTranslate("confirmDeleteCampaign", `Are you sure you want to delete ${label}?`, {
+                safeTranslate("confirmDeleteCampaign", "Are you sure you want to delete {label}?", {
                   label
                 })
               )
@@ -1873,8 +1870,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
             refunded > 0
               ? safeTranslate(
                   "campaignDeletedRefundToast",
-                  `Campaign deleted and $${refunded.toFixed(2)} refunded to your balance`,
-                  { amount: refunded.toFixed(2) }
+                  "Campaign deleted and {amount} refunded to your balance",
+                  { amount: `$${refunded.toFixed(2)}` }
                 )
               : safeTranslate("campaignDeletedToast", "Campaign deleted successfully")
           );
@@ -2014,6 +2011,15 @@ export function initCampaignsModule(apiServiceOrCtx) {
     if (selectChannelEventBound || typeof window === "undefined") return;
     selectChannelEventBound = true;
 
+    window.addEventListener("tg-ads:select-campaign-channel", (event) => {
+      const detail = event?.detail;
+      const channelId =
+        typeof detail === "string"
+          ? detail
+          : detail?.channelId ?? detail?.id ?? "";
+      handleSelectCampaignChannelFromExternalEvent(channelId).catch(() => {});
+    });
+
     window.addEventListener("telega:select-campaign-channel", (event) => {
       const detail = event?.detail;
       const channelId =
@@ -2105,9 +2111,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
         const safeTitle = escapeHtml(displayTitle);
         const safeUser = ch?.username ? `@${escapeHtml(ch.username.replace(/^@/, ""))}` : "";
         const isFav = favoriteChannelIds.has(rawId);
-        const catObj = (window.__TELEGA_META__?.categories || []).find(
-          (x) => x.id === ch?.category
-        );
+        const metaCategories = window.__TG_ADS_META__?.categories || window.__TELEGA_META__?.categories || [];
+        const catObj = metaCategories.find((x) => x.id === ch?.category);
         const catText = escapeHtml(
           catObj ? (lang === "ar" ? catObj.ar : catObj.en) : ch?.category || ""
         );
@@ -2227,7 +2232,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
   }
 
-  // ==================== ربط أحداث نافذة الاختيار والـ 3 خطوات ====================
+  // ==================== Chooser & 3-Step Wizard Event Bindings ====================
 
   if (closeChooserBtn && !closeChooserBtn.dataset.bound) {
     closeChooserBtn.dataset.bound = "true";
@@ -2495,7 +2500,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         if (mediaStatusEl) {
           mediaStatusEl.textContent = safeTranslate(
             "uploadingMediaProgress",
-            `⏳ Uploading ${mediaKindLabel}...`,
+            "⏳ Uploading {type}...",
             { type: mediaKindLabel }
           );
         }
@@ -2525,7 +2530,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
         if (mediaStatusEl) {
           mediaStatusEl.textContent = safeTranslate(
             "mediaUploadSuccess",
-            `✅ ${resolvedKindLabel} uploaded successfully`,
+            "✅ {type} uploaded successfully",
             { type: resolvedKindLabel }
           );
         }
@@ -2698,7 +2703,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     });
   }
 
-  setMediaFileNameDisplay("No file chosen");
+  setMediaFileNameDisplay("");
   syncBudgetAndBalanceState();
 
   return {
