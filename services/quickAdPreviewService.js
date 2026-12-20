@@ -21,6 +21,15 @@ const PRIVATE_HOST_PATTERNS = [
   /\.internal$/i,
 ];
 
+function toWesternDigits(text = '') {
+  return String(text).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+}
+
+function normalizeLang(lang = 'en') {
+  const clean = String(lang || '').trim().toLowerCase();
+  return clean.startsWith('ar') ? 'ar' : 'en';
+}
+
 function isPrivateOrUnsafeHost(hostname = '') {
   const clean = String(hostname).trim().toLowerCase();
   if (!clean) return true;
@@ -28,7 +37,7 @@ function isPrivateOrUnsafeHost(hostname = '') {
 }
 
 function decodeHtmlEntities(text = '') {
-  return String(text)
+  return toWesternDigits(String(text))
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
@@ -102,7 +111,6 @@ export function normalizeTargetUrl(rawUrl = '') {
     return { ok: false, errorCode: 'BLOCKED_HOST' };
   }
 
-  // Upgrade http:// to https:// when safe and not an explicit local host
   const isLocalHost =
     hostname === 'localhost' ||
     hostname === '127.0.0.1' ||
@@ -137,12 +145,10 @@ function parseTelegramTarget(parsedUrl) {
     return { kind: 'telegram_root', username: null, messageId: null, appName: null };
   }
 
-  // Private invite links: t.me/+hash or t.me/joinchat/hash
   if (segments[0].startsWith('+') || segments[0].toLowerCase() === 'joinchat') {
     return { kind: 'telegram_private', username: null, messageId: null, appName: null };
   }
 
-  // Mini App / Direct Link App URLs: t.me/<username>/<appname> or t.me/<username>/app
   if (segments.length >= 2 && !/^\d+$/.test(segments[1]) && segments[0] !== 's') {
     const username = segments[0].replace(/^@/, '');
     const appName = segments[1];
@@ -154,7 +160,6 @@ function parseTelegramTarget(parsedUrl) {
     };
   }
 
-  // Public post embed: t.me/s/<username>/<id>
   if (segments[0] === 's' && segments.length >= 2) {
     const username = segments[1].replace(/^@/, '');
     const messageId = segments[2] && /^\d+$/.test(segments[2]) ? segments[2] : null;
@@ -191,9 +196,10 @@ function isTelegramPreviewUrl(url = '') {
   }
 }
 
-async function fetchSingleAttempt(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
+async function fetchSingleAttempt(url, timeoutMs = DEFAULT_TIMEOUT_MS, lang = 'en') {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const acceptLang = normalizeLang(lang) === 'ar' ? 'ar,en;q=0.8' : 'en,ar;q=0.8';
 
   try {
     const response = await fetch(url, {
@@ -203,7 +209,7 @@ async function fetchSingleAttempt(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
       headers: {
         'User-Agent': 'TelegramBot (like TwitterBot)',
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'ar,en;q=0.8',
+        'Accept-Language': acceptLang,
       },
     });
 
@@ -248,8 +254,8 @@ async function fetchSingleAttempt(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
   }
 }
 
-async function fetchTextWithTimeout(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  const firstAttempt = await fetchSingleAttempt(url, timeoutMs);
+async function fetchTextWithTimeout(url, timeoutMs = DEFAULT_TIMEOUT_MS, lang = 'en') {
+  const firstAttempt = await fetchSingleAttempt(url, timeoutMs, lang);
   if (firstAttempt.ok && firstAttempt.html) {
     return firstAttempt;
   }
@@ -257,7 +263,7 @@ async function fetchTextWithTimeout(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const isTransient = firstAttempt.status === 0 || firstAttempt.status === 429 || firstAttempt.status >= 500;
   if (isTelegramPreviewUrl(url) && isTransient) {
     const retryTimeout = Math.max(900, Math.min(2200, Math.floor(timeoutMs * 0.55)));
-    const secondAttempt = await fetchSingleAttempt(url, retryTimeout);
+    const secondAttempt = await fetchSingleAttempt(url, retryTimeout, lang);
     if (secondAttempt.ok && secondAttempt.html) {
       return secondAttempt;
     }
@@ -280,11 +286,15 @@ function finalizePreviewFallbackFlag(preview) {
   );
   return {
     ...preview,
+    title: toWesternDigits(preview.title || ''),
+    description: toWesternDigits(preview.description || ''),
+    siteName: toWesternDigits(preview.siteName || ''),
     isPrivateFallback: hasRealContent ? false : Boolean(preview.isPrivateFallback),
   };
 }
 
-function parseTelegramEmbedHtml(html, targetUrl, username, messageId) {
+function parseTelegramEmbedHtml(html, targetUrl, username, messageId, lang = 'en') {
+  const isAr = normalizeLang(lang) === 'ar';
   const authorMatch = html.match(/class="tgme_widget_message_owner_name[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
   const textMatch = html.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
   const photoMatch =
@@ -300,7 +310,7 @@ function parseTelegramEmbedHtml(html, targetUrl, username, messageId) {
     sourceType: hasContent ? 'telegram_embed' : 'fallback_private',
     isPrivateFallback: !hasContent,
     title: author || `@${username}`,
-    description: text || '',
+    description: text || (isAr ? 'معاينة منشور تيليجرام عبر TG Ads' : 'Telegram post preview via TG Ads'),
     mediaUrl,
     mediaType: mediaUrl ? 'image' : 'none',
     siteName: 'Telegram',
@@ -308,11 +318,13 @@ function parseTelegramEmbedHtml(html, targetUrl, username, messageId) {
     meta: {
       username,
       messageId,
+      lang: normalizeLang(lang),
     },
   });
 }
 
-function parseTelegramEntityHtml(html, targetUrl, username, appName = null) {
+function parseTelegramEntityHtml(html, targetUrl, username, appName = null, lang = 'en') {
+  const isAr = normalizeLang(lang) === 'ar';
   const ogTitle = extractMetaContent(html, ['og:title', 'twitter:title']);
   const ogDescription = extractMetaContent(html, ['og:description', 'twitter:description', 'description']);
   const ogImage = resolveUrlSafe(
@@ -339,14 +351,15 @@ function parseTelegramEntityHtml(html, targetUrl, username, appName = null) {
   const description = (
     ogDescription ||
     (descMatch ? stripTags(descMatch[1]) : '') ||
-    (embedTextMatch ? stripTags(embedTextMatch[1]) : '')
+    (embedTextMatch ? stripTags(embedTextMatch[1]) : '') ||
+    (isAr ? 'معاينة قناة أو تطبيق عبر TG Ads' : 'Telegram channel or app preview via TG Ads')
   ).slice(0, 220);
   const mediaUrl =
     ogImage ||
     (photoMatch ? resolveUrlSafe(photoMatch[1], targetUrl) : null) ||
     (embedPhotoMatch ? resolveUrlSafe(embedPhotoMatch[1], targetUrl) : null);
 
-  const hasContent = Boolean(ogTitle || titleMatch || embedAuthorMatch || description || mediaUrl);
+  const hasContent = Boolean(ogTitle || titleMatch || embedAuthorMatch || ogDescription || descMatch || embedTextMatch || mediaUrl);
   return finalizePreviewFallbackFlag({
     sourceType: hasContent ? (appName ? 'telegram_app' : 'telegram_entity') : 'fallback_private',
     isPrivateFallback: !hasContent,
@@ -356,20 +369,20 @@ function parseTelegramEntityHtml(html, targetUrl, username, appName = null) {
     mediaType: mediaUrl ? 'image' : 'none',
     siteName: 'Telegram',
     targetUrl,
-    meta: { username, appName },
+    meta: { username, appName, lang: normalizeLang(lang) },
   });
 }
 
-function parseOpenGraphHtml(html, targetUrl, hostname) {
+function parseOpenGraphHtml(html, targetUrl, hostname, lang = 'en') {
+  const isAr = normalizeLang(lang) === 'ar';
   const ogTitle = extractMetaContent(html, ['og:title', 'twitter:title']);
   const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = (ogTitle || (titleTagMatch ? stripTags(titleTagMatch[1]) : '') || hostname).slice(0, 120);
 
-  const description = extractMetaContent(html, [
-    'og:description',
-    'twitter:description',
-    'description',
-  ]).slice(0, 220);
+  const description = (
+    extractMetaContent(html, ['og:description', 'twitter:description', 'description']) ||
+    (isAr ? 'معاينة رابط عبر TG Ads' : 'Link preview via TG Ads')
+  ).slice(0, 220);
 
   const mediaUrl = resolveUrlSafe(
     extractMetaContent(html, ['og:image', 'twitter:image']),
@@ -388,25 +401,28 @@ function parseOpenGraphHtml(html, targetUrl, hostname) {
     mediaType: mediaUrl ? 'image' : 'none',
     siteName,
     targetUrl,
-    meta: { hostname },
+    meta: { hostname, lang: normalizeLang(lang) },
   });
 }
 
 export function buildFallbackPreview(targetUrl, hostname = '', meta = {}) {
-  const cleanHost = hostname || (() => {
-    try {
-      return new URL(targetUrl).hostname;
-    } catch {
-      return 'TG Ads';
-    }
-  })();
+  const cleanHost = toWesternDigits(
+    hostname || (() => {
+      try {
+        return new URL(targetUrl).hostname;
+      } catch {
+        return 'TG Ads';
+      }
+    })()
+  );
 
-  const title =
+  const title = toWesternDigits(
     meta?.username
       ? meta.appName
         ? `@${meta.username} · ${meta.appName}`
         : `@${meta.username}`
-      : cleanHost;
+      : cleanHost
+  );
 
   return {
     sourceType: 'fallback_private',
@@ -417,7 +433,7 @@ export function buildFallbackPreview(targetUrl, hostname = '', meta = {}) {
     mediaType: 'none',
     siteName: cleanHost,
     targetUrl,
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: toWesternDigits(new Date().toISOString()),
     meta: { hostname: cleanHost, ...meta },
   };
 }
@@ -432,22 +448,21 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
     };
   }
 
+  const lang = normalizeLang(options.lang || options.language || 'en');
   const timeoutMs = Number.isFinite(options.timeoutMs)
     ? Math.max(800, Math.min(options.timeoutMs, 5500))
     : DEFAULT_TIMEOUT_MS;
 
   const parsedUrl = new URL(normalized.url);
   const tgTarget = parseTelegramTarget(parsedUrl);
-  const fetchedAt = new Date().toISOString();
+  const fetchedAt = toWesternDigits(new Date().toISOString());
 
-  // Private invites, root t.me, or Mini App URLs (e.g. t.me/bot/app) never fail hard;
-  // try entity metadata when available and otherwise return a clean fallback_private card.
   if (tgTarget?.kind === 'telegram_private' || tgTarget?.kind === 'telegram_root') {
     return {
       ok: true,
       errorCode: null,
       preview: {
-        ...buildFallbackPreview(normalized.url, 'Telegram'),
+        ...buildFallbackPreview(normalized.url, 'Telegram', { lang }),
         fetchedAt,
       },
     };
@@ -455,9 +470,9 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
 
   if (tgTarget?.kind === 'telegram_app' && tgTarget.username) {
     const entityUrl = `https://t.me/s/${encodeURIComponent(tgTarget.username)}`;
-    const res = await fetchTextWithTimeout(entityUrl, Math.min(timeoutMs, 2400));
+    const res = await fetchTextWithTimeout(entityUrl, Math.min(timeoutMs, 2400), lang);
     if (res.ok && res.html) {
-      const parsed = parseTelegramEntityHtml(res.html, normalized.url, tgTarget.username, tgTarget.appName);
+      const parsed = parseTelegramEntityHtml(res.html, normalized.url, tgTarget.username, tgTarget.appName, lang);
       return {
         ok: true,
         errorCode: null,
@@ -471,6 +486,7 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
         ...buildFallbackPreview(normalized.url, 'Telegram', {
           username: tgTarget.username,
           appName: tgTarget.appName,
+          lang,
         }),
         fetchedAt,
       },
@@ -479,9 +495,9 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
 
   if (tgTarget?.kind === 'telegram_post' && tgTarget.username && tgTarget.messageId) {
     const embedUrl = `https://t.me/${encodeURIComponent(tgTarget.username)}/${encodeURIComponent(tgTarget.messageId)}?embed=1`;
-    const res = await fetchTextWithTimeout(embedUrl, timeoutMs);
+    const res = await fetchTextWithTimeout(embedUrl, timeoutMs, lang);
     if (res.ok && res.html) {
-      const parsed = parseTelegramEmbedHtml(res.html, normalized.url, tgTarget.username, tgTarget.messageId);
+      const parsed = parseTelegramEmbedHtml(res.html, normalized.url, tgTarget.username, tgTarget.messageId, lang);
       return {
         ok: true,
         errorCode: null,
@@ -495,6 +511,7 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
         ...buildFallbackPreview(normalized.url, 'Telegram', {
           username: tgTarget.username,
           messageId: tgTarget.messageId,
+          lang,
         }),
         fetchedAt,
       },
@@ -503,19 +520,19 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
 
   if (tgTarget?.kind === 'telegram_entity' && tgTarget.username) {
     const entityUrl = `https://t.me/s/${encodeURIComponent(tgTarget.username)}`;
-    const res = await fetchTextWithTimeout(entityUrl, timeoutMs);
+    const res = await fetchTextWithTimeout(entityUrl, timeoutMs, lang);
     let parsed = null;
 
     if (res.ok && res.html) {
-      parsed = parseTelegramEntityHtml(res.html, normalized.url, tgTarget.username);
+      parsed = parseTelegramEntityHtml(res.html, normalized.url, tgTarget.username, null, lang);
     }
 
     const needsEmbedFallback = !parsed || (!parsed.mediaUrl && !parsed.description);
     if (needsEmbedFallback) {
       const embedUrl = `https://t.me/${encodeURIComponent(tgTarget.username)}?embed=1`;
-      const embedRes = await fetchTextWithTimeout(embedUrl, Math.min(timeoutMs, 2600));
+      const embedRes = await fetchTextWithTimeout(embedUrl, Math.min(timeoutMs, 2600), lang);
       if (embedRes.ok && embedRes.html) {
-        const embedParsed = parseTelegramEntityHtml(embedRes.html, normalized.url, tgTarget.username);
+        const embedParsed = parseTelegramEntityHtml(embedRes.html, normalized.url, tgTarget.username, null, lang);
         parsed = parsed
           ? finalizePreviewFallbackFlag({
               ...parsed,
@@ -549,15 +566,16 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
       preview: {
         ...buildFallbackPreview(normalized.url, 'Telegram', {
           username: tgTarget.username,
+          lang,
         }),
         fetchedAt,
       },
     };
   }
 
-  const res = await fetchTextWithTimeout(normalized.url, timeoutMs);
+  const res = await fetchTextWithTimeout(normalized.url, timeoutMs, lang);
   if (res.ok && res.html) {
-    const parsed = parseOpenGraphHtml(res.html, normalized.url, normalized.hostname);
+    const parsed = parseOpenGraphHtml(res.html, normalized.url, normalized.hostname, lang);
     return {
       ok: true,
       errorCode: null,
@@ -569,7 +587,7 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
     ok: true,
     errorCode: null,
     preview: {
-      ...buildFallbackPreview(normalized.url, normalized.hostname),
+      ...buildFallbackPreview(normalized.url, normalized.hostname, { lang }),
       fetchedAt,
     },
   };
