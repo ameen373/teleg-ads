@@ -1086,35 +1086,41 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
 
     if (previewBox) {
-      const previewSrc = isQuick
-        ? quickData.mediaUrl
-        : uploadedMedia.mediaUrl || uploadedMedia.localPreviewUrl;
-      const previewMediaType = isQuick ? quickData.mediaType : uploadedMedia.mediaType;
-      const mediaHtml =
-        previewMediaType !== "none" && previewSrc
-          ? renderCampaignMediaHtml(previewMediaType, previewSrc, title)
-          : "";
+      const previewGroupEl = previewBox.closest(".form-group");
+      if (isQuick) {
+        previewBox.innerHTML = "";
+        previewGroupEl?.classList.add("hidden");
+      } else {
+        previewGroupEl?.classList.remove("hidden");
 
-      const botUsername = String(ctxObj?.botUsername || "adTelega_bot").replace(/^@/, "");
-      const directBotUrl = `https://t.me/${encodeURIComponent(botUsername)}`;
-      const whatIsThisLabel = escapeHtml(
-        safeTranslate("quick_ad_what_is_this", "What is this?")
-      );
+        const previewSrc = uploadedMedia.mediaUrl || uploadedMedia.localPreviewUrl;
+        const previewMediaType = uploadedMedia.mediaType;
+        const mediaHtml =
+          previewMediaType !== "none" && previewSrc
+            ? renderCampaignMediaHtml(previewMediaType, previewSrc, title)
+            : "";
 
-      previewBox.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;opacity:0.85;margin-bottom:6px;">
-          <a href="${escapeHtml(directBotUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;font-weight:600;">TG Ads</a>
-          <span>${whatIsThisLabel}</span>
-        </div>
-        <div style="font-weight:700;margin-bottom:6px;">${escapeHtml(title)}</div>
-        ${mediaHtml}
-        <div style="white-space:pre-wrap;margin-bottom:10px;">${escapeHtml(bodyText)}</div>
-        <div style="margin-top:10px;">
-          <span class="primary-btn btn-sm" style="display:inline-block;width:100%;text-align:center;pointer-events:none;">
-            🔗 ${escapeHtml(btnLabel)}
-          </span>
-        </div>
-      `;
+        const botUsername = String(ctxObj?.botUsername || "adTelega_bot").replace(/^@/, "");
+        const directBotUrl = `https://t.me/${encodeURIComponent(botUsername)}`;
+        const whatIsThisLabel = escapeHtml(
+          safeTranslate("quick_ad_what_is_this", "What is this?")
+        );
+
+        previewBox.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;opacity:0.85;margin-bottom:6px;">
+            <a href="${escapeHtml(directBotUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;font-weight:600;">TG Ads</a>
+            <span>${whatIsThisLabel}</span>
+          </div>
+          <div style="font-weight:700;margin-bottom:6px;">${escapeHtml(title)}</div>
+          ${mediaHtml}
+          <div style="white-space:pre-wrap;margin-bottom:10px;">${escapeHtml(bodyText)}</div>
+          <div style="margin-top:10px;">
+            <span class="primary-btn btn-sm" style="display:inline-block;width:100%;text-align:center;pointer-events:none;">
+              🔗 ${escapeHtml(btnLabel)}
+            </span>
+          </div>
+        `;
+      }
     }
   }
 
