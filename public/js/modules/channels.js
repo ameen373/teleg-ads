@@ -15,8 +15,8 @@ const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 
 let activeUserId = null;
 let activeBotUsername = "adTelega_bot";
+let activeDetailChannelId = null;
 const expandedChannelIds = new Set();
-const editingChannelIds = new Set();
 
 let latestChannelsState = {
   channels: [],
@@ -337,6 +337,178 @@ function getAuthHeaders(userId = "") {
   return headers;
 }
 
+function renderChannelDetailPanel(channelId) {
+  const panel = document.getElementById("channel-detail-panel");
+  const content = document.getElementById("channel-detail-content");
+  const listPanel = document.getElementById("my-channels-panel");
+  const addPanel = document.getElementById("add-channel-panel");
+
+  if (!panel || !content) return;
+
+  const ch = latestChannelsState.channels.find((item) => getChannelId(item) === String(channelId));
+  if (!ch) {
+    activeDetailChannelId = null;
+    panel.classList.add("hidden");
+    content.innerHTML = "";
+    if (listPanel) listPanel.classList.remove("hidden");
+    return;
+  }
+
+  activeDetailChannelId = getChannelId(ch);
+  if (addPanel) addPanel.classList.add("hidden");
+  if (listPanel) listPanel.classList.add("hidden");
+  panel.classList.remove("hidden");
+
+  const chId = getChannelId(ch);
+  const safeId = escapeHtml(chId);
+  const badge = getStatusBadge(ch?.status);
+  const displayTitle = getChannelDisplayTitle(ch, true);
+  const title = escapeHtml(displayTitle);
+  const usernameText = escapeHtml(getChannelUsernameText(ch));
+  const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
+  const subscribers = getChannelSubscribersCount(ch);
+  const delta24h = getChannelSubscriberDelta24h(ch);
+  const deltaText = escapeHtml(formatDelta24hText(delta24h));
+  const deltaClass = delta24h < 0 ? "text-danger" : delta24h > 0 ? "text-success" : "";
+  const lastSyncedText = escapeHtml(formatLastSyncedAt(ch?.lastSyncedAt));
+  const views = getChannelViewsDelivered(ch);
+  const earned = getChannelEarnedUsd(ch).toFixed(2);
+  const botAdminOk = isBotAdminInChannel(ch);
+
+  const hasCpm =
+    ch?.cpmPrice !== undefined &&
+    ch?.cpmPrice !== null &&
+    ch?.cpmPrice !== "" &&
+    Number.isFinite(Number(ch?.cpmPrice));
+  const cpmValue = hasCpm ? Number(ch.cpmPrice) : 1;
+  const currentLang = String(ch?.language || "ar");
+  const currentCategory = String(ch?.category || "other");
+
+  const langOptions = getLanguagesList();
+  const catOptions = getCategoriesList();
+
+  const backBtnText = escapeHtml(safeTranslate("backToChannelsBtn", "← رجوع للقائمة"));
+  const subscribersLabel = escapeHtml(safeTranslate("channelSubscribersLabel", "Subscribers"));
+  const delta24hLabel = escapeHtml(safeTranslate("delta24hLabel", "24h change"));
+  const deliveredViewsLabel = escapeHtml(safeTranslate("channelDeliveredViewsLabel", "Views delivered"));
+  const earningsLabel = escapeHtml(safeTranslate("channelEarningsLabel", "Earnings"));
+  const lastSyncedLabel = escapeHtml(safeTranslate("lastSyncedLabel", "Last synced"));
+  const botAdminPermLabel = escapeHtml(safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission"));
+  const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
+  const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
+  const priceRangeLabel = escapeHtml(safeTranslate("channelPriceRangeLabel", "Price ($1 - $3)"));
+  const languageLabel = escapeHtml(safeTranslate("languageLabel", "Language"));
+  const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
+  const saveBtnText = escapeHtml(safeTranslate("saveBtn", "Save"));
+  const syncNowBtnText = escapeHtml(safeTranslate("syncNowBtn", "تحديث الآن"));
+  const archiveBtnText = escapeHtml(safeTranslate("archiveChannelBtn", "أرشفة القناة"));
+  const publishHereBtnHtml = buildPublishHereButtonHtml(
+    ch,
+    safeId,
+    "btn btn-primary btn-sm btn-detail-publish-here"
+  );
+
+  content.innerHTML = `
+    <div class="panel-header" style="margin-bottom:12px;">
+      <button type="button" class="secondary-btn btn-sm btn-back-to-channels">${backBtnText}</button>
+      <span class="status-pill ${badge.cls}">${escapeHtml(badge.label)}</span>
+    </div>
+
+    <div class="item-top" style="margin-bottom:12px;">
+      <div class="item-header" style="margin-bottom:0;min-width:0;flex:1;">
+        ${avatarHtml}
+        <div style="min-width:0;">
+          <h3 class="card-title" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</h3>
+          ${usernameText ? `<div class="hint-text">${usernameText}</div>` : ""}
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+        ${publishHereBtnHtml}
+        <button type="button" class="btn btn-ghost btn-sm btn-detail-sync" data-id="${safeId}">↻ ${syncNowBtnText}</button>
+        <button type="button" class="btn btn-danger btn-sm btn-detail-archive" data-id="${safeId}">${archiveBtnText}</button>
+      </div>
+    </div>
+
+    <div class="stats-grid compact-grid" style="margin-bottom:14px;">
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${subscribersLabel}</span>
+        <strong class="stat-value" dir="ltr">${subscribers}</strong>
+        <small class="${deltaClass}" dir="ltr">${delta24hLabel}: ${deltaText}</small>
+      </div>
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${deliveredViewsLabel}</span>
+        <strong class="stat-value" dir="ltr">${views}</strong>
+      </div>
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${earningsLabel}</span>
+        <strong class="stat-value highlight-success" dir="ltr">$${earned}</strong>
+      </div>
+      <div class="stat-card glass-panel">
+        <span class="stat-label">${botAdminPermLabel}</span>
+        <strong class="stat-value">${botAdminOk ? yesLabel : noLabel}</strong>
+        <small class="hint-text">${lastSyncedLabel}: ${lastSyncedText}</small>
+      </div>
+    </div>
+
+    <form id="channel-detail-edit-form" class="form-stack" data-id="${safeId}">
+      <div class="inline-two">
+        <label class="field">
+          <span>${priceRangeLabel}</span>
+          <input
+            type="number"
+            id="detail-cpm-input"
+            class="modern-input"
+            dir="ltr"
+            step="0.5"
+            min="1"
+            max="3"
+            value="${escapeHtml(String(cpmValue))}"
+          />
+        </label>
+        <label class="field">
+          <span>${languageLabel}</span>
+          <select id="detail-language-select" class="modern-input">
+            ${langOptions
+              .map((l) => {
+                const val = typeof l === "string" ? l : l?.code || l?.name || "";
+                const lbl = typeof l === "string" ? l : l?.label || l?.name || val;
+                return `<option value="${escapeHtml(val)}" ${currentLang === val ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
+              })
+              .join("")}
+          </select>
+        </label>
+      </div>
+
+      <label class="field" style="margin-top:8px;">
+        <span>${categoryLabel}</span>
+        <select id="detail-category-select" class="modern-input">
+          ${catOptions
+            .map((c) => {
+              const val = typeof c === "string" ? c : c?.id || c?.name || "";
+              const lbl = typeof c === "string" ? c : c?.label || c?.ar || c?.en || c?.name || val;
+              return `<option value="${escapeHtml(val)}" ${currentCategory === val ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
+            })
+            .join("")}
+        </select>
+      </label>
+
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+        <button type="submit" class="primary-btn btn-sm btn-detail-save" data-id="${safeId}">${saveBtnText}</button>
+      </div>
+    </form>
+  `;
+}
+
+function closeChannelDetailPanel() {
+  activeDetailChannelId = null;
+  const detailPanel = document.getElementById("channel-detail-panel");
+  const detailContent = document.getElementById("channel-detail-content");
+  const listPanel = document.getElementById("my-channels-panel");
+  if (detailPanel) detailPanel.classList.add("hidden");
+  if (detailContent) detailContent.innerHTML = "";
+  if (listPanel) listPanel.classList.remove("hidden");
+}
+
 export function getActiveChannelsState() {
   return {
     channels: [...latestChannelsState.channels],
@@ -516,14 +688,6 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
 function renderMyChannelsListElement(container, channels) {
   if (!container) return;
 
-  const openPriceSelections = new Map();
-  container.querySelectorAll(".ch-edit-price").forEach((sel) => {
-    const id = sel.getAttribute("data-id");
-    if (id && sel.value) {
-      openPriceSelections.set(id, sel.value);
-    }
-  });
-
   container.innerHTML = "";
 
   const uniqueRegisteredChannels = [];
@@ -556,22 +720,14 @@ function renderMyChannelsListElement(container, channels) {
   const botAdminPermLabel = escapeHtml(safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission"));
   const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
   const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
-  const priceRangeLabel = escapeHtml(safeTranslate("channelPriceRangeLabel", "Price ($1 - $3)"));
-  const selectPricePlaceholder = escapeHtml(safeTranslate("selectPricePlaceholder", "Select price"));
-  const saveBtnText = escapeHtml(safeTranslate("saveBtn", "Save"));
   const editBtnText = escapeHtml(safeTranslate("editChannelBtn", "تعديل القناة"));
   const syncNowBtnText = escapeHtml(safeTranslate("syncNowBtn", "تحديث الآن"));
   const archiveBtnText = escapeHtml(safeTranslate("archiveChannelBtn", "أرشفة القناة"));
-  const cancelBtnText = escapeHtml(safeTranslate("cancelBtn", "إلغاء"));
-
-  const langOptions = getLanguagesList();
-  const catOptions = getCategoriesList();
 
   container.innerHTML = uniqueRegisteredChannels
     .map((ch) => {
       const chId = getChannelId(ch);
       const isExpanded = expandedChannelIds.has(chId);
-      const isEditing = editingChannelIds.has(chId);
       const badge = getStatusBadge(ch?.status);
       const displayTitle = getChannelDisplayTitle(ch, true);
       const title = escapeHtml(displayTitle);
@@ -603,50 +759,6 @@ function renderMyChannelsListElement(container, channels) {
         safeId,
         "btn btn-primary btn-sm btn-publish-here"
       );
-      const selectedEditPrice = openPriceSelections.has(chId)
-        ? Number(openPriceSelections.get(chId))
-        : cpmPrice;
-
-      const editFormHtml = isEditing
-        ? `
-          <div class="channel-edit-form" id="ch-edit-form-${safeId}" style="margin-top:10px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.04);">
-            <div class="inline-two">
-              <label class="field">
-                <span>${priceRangeLabel}</span>
-                <input type="number" step="0.5" min="1" max="3" class="ch-form-cpm" data-id="${safeId}" value="${cpmPrice ?? 1}" />
-              </label>
-              <label class="field">
-                <span>${languageLabel}</span>
-                <select class="ch-form-language" data-id="${safeId}">
-                  ${langOptions
-                    .map((l) => {
-                      const val = typeof l === "string" ? l : l?.code || l?.name || "";
-                      const lbl = typeof l === "string" ? l : l?.label || l?.name || val;
-                      return `<option value="${escapeHtml(val)}" ${currentLang === val ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
-                    })
-                    .join("")}
-                </select>
-              </label>
-            </div>
-            <label class="field" style="margin-top:8px;">
-              <span>${categoryLabel}</span>
-              <select class="ch-form-category" data-id="${safeId}">
-                ${catOptions
-                  .map((c) => {
-                    const val = typeof c === "string" ? c : c?.id || c?.name || "";
-                    const lbl = typeof c === "string" ? c : c?.label || c?.ar || c?.en || c?.name || val;
-                    return `<option value="${escapeHtml(val)}" ${currentCategory === val ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
-                  })
-                  .join("")}
-              </select>
-            </label>
-            <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary btn-sm btn-confirm-channel-edit" data-id="${safeId}">${saveBtnText}</button>
-              <button type="button" class="btn btn-ghost btn-sm btn-cancel-channel-edit" data-id="${safeId}">${cancelBtnText}</button>
-            </div>
-          </div>
-        `
-        : "";
 
       return `
         <div class="item-card" data-channel-id="${safeId}">
@@ -674,30 +786,10 @@ function renderMyChannelsListElement(container, channels) {
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
             <div>${botAdminPermLabel}: <strong>${botAdminOk ? yesLabel : noLabel}</strong></div>
-            <div class="inline-two" style="margin-top:10px;">
-              <label class="field">
-                <span>${priceRangeLabel}</span>
-                <select class="ch-edit-price" data-id="${safeId}">
-                  <option value="" ${selectedEditPrice === null ? "selected" : ""} disabled>${selectPricePlaceholder}</option>
-                  ${[1, 1.5, 2, 2.5, 3]
-                    .map(
-                      (p) =>
-                        `<option value="${p}" ${selectedEditPrice === p ? "selected" : ""}>$${p}</option>`
-                    )
-                    .join("")}
-                </select>
-              </label>
-              <button type="button" class="btn btn-primary btn-sm btn-save-channel-price" data-id="${safeId}" style="align-self:end;">
-                ${saveBtnText}
-              </button>
-            </div>
-
             <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
               <button type="button" class="btn btn-secondary btn-sm btn-edit-channel" data-id="${safeId}">${editBtnText}</button>
               <button type="button" class="btn btn-danger btn-sm btn-archive-channel" data-id="${safeId}">${archiveBtnText}</button>
             </div>
-
-            ${editFormHtml}
           </div>
         </div>
       `;
@@ -731,6 +823,9 @@ export async function syncLiveChannelStats(userId = "") {
         document.getElementById("my-channels-list"),
         latestChannelsState.channels
       );
+      if (activeDetailChannelId) {
+        renderChannelDetailPanel(activeDetailChannelId);
+      }
     }
 
     return liveData || (freshChannels ? { channels: nextChannels } : null);
@@ -749,6 +844,9 @@ export async function loadAndRenderMyChannels(userId) {
       document.getElementById("my-channels-list"),
       latestChannelsState.channels
     );
+    if (activeDetailChannelId) {
+      renderChannelDetailPanel(activeDetailChannelId);
+    }
   } catch (err) {
     showToast(getErrorMessage(err));
   }
@@ -778,6 +876,7 @@ export function initChannelsModule(apiServiceOrCtx) {
   const input = document.getElementById("channel-input");
   const panel = document.getElementById("add-channel-panel");
   const myChannelsListEl = document.getElementById("my-channels-list");
+  const channelDetailPanelEl = document.getElementById("channel-detail-panel");
 
   const step1El = document.getElementById("channel-step-1");
   const step2El = document.getElementById("channel-step-2");
@@ -943,6 +1042,9 @@ export function initChannelsModule(apiServiceOrCtx) {
         apiServiceOrCtx.myChannels = nextChannels;
       }
       renderMyChannelsList();
+      if (activeDetailChannelId) {
+        renderChannelDetailPanel(activeDetailChannelId);
+      }
     }
   }
 
@@ -1115,6 +1217,12 @@ export function initChannelsModule(apiServiceOrCtx) {
   function setPanelState(panelId, forceState) {
     const target = document.getElementById(panelId);
     if (!target) return;
+
+    if (panelId !== "channel-detail-panel" && channelDetailPanelEl) {
+      activeDetailChannelId = null;
+      channelDetailPanelEl.classList.add("hidden");
+    }
+
     if (typeof forceState === "boolean") {
       target.classList.toggle("hidden", !forceState);
     } else if (document.querySelector("#section-channels .collapsible-panel")) {
@@ -1522,6 +1630,43 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
+  async function archiveChannelById(id, triggerBtn = null) {
+    if (!id) return false;
+    const ch = moduleState.channels.find((item) => getChannelId(item) === id);
+    const chTitle = getChannelDisplayTitle(ch, true) || id;
+
+    const confirmMsg = safeTranslate(
+      "confirmArchiveChannelMsg",
+      `هل أنت متأكد من أرشفة القناة "${chTitle}" في TG Ads؟ لن تظهر في السوق بعد الأرشفة، وسيتم رفض الأرشفة تلقائياً إذا كانت مرتبطة بحملات نشطة أو أرباح معلّقة.`,
+      { title: chTitle }
+    );
+    if (!window.confirm(confirmMsg)) {
+      return false;
+    }
+
+    const uid = resolveUserId();
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await deleteChannel(id, uid);
+      if (res?.ok === false) {
+        showToast(res?.error || safeTranslate("channelArchiveBlockedToast", "تعذر أرشفة القناة"));
+        return false;
+      }
+      expandedChannelIds.delete(id);
+      if (activeDetailChannelId === id) {
+        closeChannelDetailPanel();
+      }
+      await loadAndRenderMyChannels(uid);
+      showToast(safeTranslate("channelArchivedToast", "تمت أرشفة القناة في TG Ads"));
+      return true;
+    } catch (err) {
+      showToast(getErrorMessage(err));
+      return false;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
   // ==================== تفويض زر "نشر هنا" ====================
   function handlePublishHereClick(e) {
     const btn = e.target.closest(".btn-publish-here");
@@ -1644,107 +1789,92 @@ export function initChannelsModule(apiServiceOrCtx) {
     if (editBtn) {
       const id = editBtn.dataset.id;
       if (!id) return;
-      expandedChannelIds.add(id);
-      editingChannelIds.add(id);
-      renderMyChannelsList();
-      return;
-    }
-
-    const cancelEditBtn = e.target.closest(".btn-cancel-channel-edit");
-    if (cancelEditBtn) {
-      const id = cancelEditBtn.dataset.id;
-      editingChannelIds.delete(id);
-      renderMyChannelsList();
-      return;
-    }
-
-    const confirmEditBtn = e.target.closest(".btn-confirm-channel-edit");
-    if (confirmEditBtn) {
-      const id = confirmEditBtn.dataset.id;
-      if (!id) return;
-      const card = myChannelsListEl.querySelector(`.item-card[data-channel-id="${id}"]`);
-      const cpmVal = Number(card?.querySelector(".ch-form-cpm")?.value);
-      const language = String(card?.querySelector(".ch-form-language")?.value || "").trim();
-      const category = String(card?.querySelector(".ch-form-category")?.value || "").trim();
-
-      if (!Number.isFinite(cpmVal) || cpmVal < 1 || cpmVal > 3) {
-        showToast(safeTranslate("cpmRangeValidation", "Price must be between $1 and $3"));
-        return;
-      }
-
-      const uid = resolveUserId();
-      confirmEditBtn.disabled = true;
-      try {
-        await updateChannelSettings(id, {
-          cpmPrice: cpmVal,
-          language,
-          category,
-          ownerTelegramId: uid
-        });
-        editingChannelIds.delete(id);
-        await loadAndRenderMyChannels(uid);
-        showToast(safeTranslate("channelUpdatedToast", "تم تحديث إعدادات القناة في TG Ads"));
-      } catch (err) {
-        showToast(getErrorMessage(err));
-      } finally {
-        confirmEditBtn.disabled = false;
-      }
+      stopPolling();
+      renderChannelDetailPanel(id);
       return;
     }
 
     const archiveBtn = e.target.closest(".btn-archive-channel");
     if (archiveBtn) {
       const id = archiveBtn.dataset.id;
+      await archiveChannelById(id, archiveBtn);
+    }
+  });
+
+  // ==================== واجهة القناة المستقلة (#channel-detail-panel) ====================
+  bindOnceListener(channelDetailPanelEl, "detailClickBound", "click", async (e) => {
+    if (e.target.closest(".btn-back-to-channels")) {
+      closeChannelDetailPanel();
+      return;
+    }
+
+    const publishBtn = e.target.closest(".btn-detail-publish-here");
+    if (publishBtn) {
+      const id = publishBtn.dataset.channelId;
+      if (id) selectChannelForCampaign(id);
+      return;
+    }
+
+    const syncBtn = e.target.closest(".btn-detail-sync");
+    if (syncBtn) {
+      const id = syncBtn.dataset.id || activeDetailChannelId;
       if (!id) return;
-      const ch = moduleState.channels.find((item) => getChannelId(item) === id);
-      const chTitle = getChannelDisplayTitle(ch, true) || id;
-
-      const confirmMsg = safeTranslate(
-        "confirmArchiveChannelMsg",
-        `هل أنت متأكد من أرشفة القناة "${chTitle}" في TG Ads؟ لن تظهر في السوق بعد الأرشفة، وسيتم رفض الأرشفة تلقائياً إذا كانت مرتبطة بحملات نشطة أو أرباح معلّقة.`,
-        { title: chTitle }
-      );
-      if (!window.confirm(confirmMsg)) {
-        return;
-      }
-
       const uid = resolveUserId();
-      archiveBtn.disabled = true;
+      syncBtn.disabled = true;
       try {
-        const res = await deleteChannel(id, uid);
-        if (res?.ok === false) {
-          showToast(res?.error || safeTranslate("channelArchiveBlockedToast", "تعذر أرشفة القناة"));
-          return;
-        }
-        expandedChannelIds.delete(id);
-        editingChannelIds.delete(id);
+        await syncChannel(id, uid);
         await loadAndRenderMyChannels(uid);
-        showToast(safeTranslate("channelArchivedToast", "تمت أرشفة القناة في TG Ads"));
+        renderChannelDetailPanel(id);
+        showToast(safeTranslate("channelSyncedToast", "تمت مزامنة القناة في TG Ads"));
       } catch (err) {
         showToast(getErrorMessage(err));
       } finally {
-        archiveBtn.disabled = false;
+        syncBtn.disabled = false;
       }
       return;
     }
 
-    const saveBtn = e.target.closest(".btn-save-channel-price");
-    if (saveBtn) {
-      const id = saveBtn.dataset.id;
-      const selectEl = myChannelsListEl.querySelector(`.ch-edit-price[data-id="${id}"]`);
-      const cpmPrice = selectEl ? Number(selectEl.value) : NaN;
-      if (!Number.isFinite(cpmPrice) || cpmPrice < 1 || cpmPrice > 3) {
-        showToast(safeTranslate("cpmRangeValidation", "Price must be between $1 and $3"));
-        return;
-      }
-      const uid = resolveUserId();
-      try {
-        await updateChannelSettings(id, { cpmPrice, ownerTelegramId: uid });
-        await loadAndRenderMyChannels(uid);
-        showToast(safeTranslate("channelPriceUpdatedToast", "Channel price updated in TG Ads"));
-      } catch (err) {
-        showToast(getErrorMessage(err));
-      }
+    const archiveBtn = e.target.closest(".btn-detail-archive");
+    if (archiveBtn) {
+      const id = archiveBtn.dataset.id || activeDetailChannelId;
+      await archiveChannelById(id, archiveBtn);
+    }
+  });
+
+  bindOnceListener(channelDetailPanelEl, "detailSubmitBound", "submit", async (e) => {
+    const form = e.target.closest("#channel-detail-edit-form");
+    if (!form) return;
+    e.preventDefault();
+
+    const id = form.dataset.id || activeDetailChannelId;
+    if (!id) return;
+
+    const cpmVal = Number(document.getElementById("detail-cpm-input")?.value);
+    const language = String(document.getElementById("detail-language-select")?.value || "").trim();
+    const category = String(document.getElementById("detail-category-select")?.value || "").trim();
+
+    if (!Number.isFinite(cpmVal) || cpmVal < 1 || cpmVal > 3) {
+      showToast(safeTranslate("cpmRangeValidation", "Price must be between $1 and $3"));
+      return;
+    }
+
+    const saveBtn = form.querySelector(".btn-detail-save");
+    const uid = resolveUserId();
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      await updateChannelSettings(id, {
+        cpmPrice: cpmVal,
+        language,
+        category,
+        ownerTelegramId: uid
+      });
+      await loadAndRenderMyChannels(uid);
+      renderChannelDetailPanel(id);
+      showToast(safeTranslate("channelUpdatedToast", "تم تحديث إعدادات القناة في TG Ads"));
+    } catch (err) {
+      showToast(getErrorMessage(err));
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
     }
   });
 
