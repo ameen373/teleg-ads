@@ -226,13 +226,55 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   pointer-events: auto;
   touch-action: manipulation;
   width: 100%;
+  min-height: 44px;
   padding: 11px 13px;
   border-radius: 12px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
-  background: var(--surface-input, #0c121b);
-  color: var(--text-primary, #f4f7fb);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.2));
+  background: var(--surface-input, #0f1723);
+  color: #f8fafc;
+  -webkit-text-fill-color: #f8fafc;
+  opacity: 1;
   font-size: 0.94rem;
+  font-weight: 500;
+  line-height: 1.4;
   outline: none;
+  appearance: auto;
+  -webkit-appearance: none;
+  color-scheme: dark;
+}
+
+.qa-cta-select,
+#quick-ad-cta-select {
+  padding-inline-end: 36px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, #cbd5e1 50%),
+    linear-gradient(135deg, #cbd5e1 50%, transparent 50%);
+  background-position:
+    calc(100% - 18px) calc(50% - 2px),
+    calc(100% - 13px) calc(50% - 2px);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+html[dir="ltr"] .qa-cta-select,
+html[dir="ltr"] #quick-ad-cta-select {
+  background-position:
+    calc(100% - 18px) calc(50% - 2px),
+    calc(100% - 13px) calc(50% - 2px);
+}
+
+.qa-url-input::placeholder,
+#quick-ad-custom-cta-input::placeholder {
+  color: #94a3b8;
+  -webkit-text-fill-color: #94a3b8;
+  opacity: 1;
+}
+
+.qa-cta-select option,
+#quick-ad-cta-select option {
+  background: #0f1723;
+  color: #f8fafc;
+  opacity: 1;
 }
 
 .qa-url-input:focus,
@@ -240,6 +282,86 @@ html[dir="ltr"] .qa-mode-card:hover::after {
 #quick-ad-cta-select:focus,
 #quick-ad-custom-cta-input:focus {
   border-color: var(--accent, #2aabee);
+  box-shadow: 0 0 0 3px rgba(42, 171, 238, 0.22);
+}
+
+/* عزل الوضع الفاتح ومنع تعارض styles.css و Telegram WebView */
+[data-theme="light"] .qa-url-input,
+[data-theme="light"] .qa-cta-select,
+[data-theme="light"] #quick-ad-cta-select,
+[data-theme="light"] #quick-ad-custom-cta-input,
+html.light .qa-url-input,
+html.light .qa-cta-select,
+html.light #quick-ad-cta-select,
+html.light #quick-ad-custom-cta-input,
+body.light-theme .qa-url-input,
+body.light-theme .qa-cta-select,
+body.light-theme #quick-ad-cta-select,
+body.light-theme #quick-ad-custom-cta-input,
+.qa-chooser-modal[data-qa-surface="light"] .qa-url-input,
+.qa-chooser-modal[data-qa-surface="light"] .qa-cta-select,
+.qa-chooser-modal[data-qa-surface="light"] #quick-ad-cta-select,
+.qa-chooser-modal[data-qa-surface="light"] #quick-ad-custom-cta-input {
+  background-color: #ffffff;
+  color: #0f172a;
+  -webkit-text-fill-color: #0f172a;
+  border-color: #94a3b8;
+  opacity: 1;
+  color-scheme: light;
+}
+
+[data-theme="light"] .qa-url-input::placeholder,
+[data-theme="light"] #quick-ad-custom-cta-input::placeholder,
+html.light .qa-url-input::placeholder,
+html.light #quick-ad-custom-cta-input::placeholder,
+body.light-theme .qa-url-input::placeholder,
+body.light-theme #quick-ad-custom-cta-input::placeholder,
+.qa-chooser-modal[data-qa-surface="light"] .qa-url-input::placeholder,
+.qa-chooser-modal[data-qa-surface="light"] #quick-ad-custom-cta-input::placeholder {
+  color: #475569;
+  -webkit-text-fill-color: #475569;
+  opacity: 1;
+}
+
+[data-theme="light"] .qa-cta-select option,
+[data-theme="light"] #quick-ad-cta-select option,
+html.light .qa-cta-select option,
+html.light #quick-ad-cta-select option,
+body.light-theme .qa-cta-select option,
+body.light-theme #quick-ad-cta-select option,
+.qa-chooser-modal[data-qa-surface="light"] .qa-cta-select option,
+.qa-chooser-modal[data-qa-surface="light"] #quick-ad-cta-select option {
+  background-color: #ffffff;
+  color: #0f172a;
+  opacity: 1;
+}
+
+@media (prefers-color-scheme: light) {
+  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-url-input,
+  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-cta-select,
+  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-cta-select,
+  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-custom-cta-input {
+    background-color: #ffffff;
+    color: #0f172a;
+    -webkit-text-fill-color: #0f172a;
+    border-color: #94a3b8;
+    opacity: 1;
+    color-scheme: light;
+  }
+
+  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-url-input::placeholder,
+  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-custom-cta-input::placeholder {
+    color: #475569;
+    -webkit-text-fill-color: #475569;
+    opacity: 1;
+  }
+
+  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-cta-select option,
+  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-cta-select option {
+    background-color: #ffffff;
+    color: #0f172a;
+    opacity: 1;
+  }
 }
 
 #quick-ad-custom-cta-input.hidden,
@@ -485,4 +607,17 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   color: #9ab3c9;
   font-size: 0.78rem;
   text-decoration: none;
+}
+
+.qa-chooser-modal[data-qa-surface="light"] .qa-mode-card {
+  background: #f8fafc !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+.qa-chooser-modal .qa-mode-card {
+  display: grid !important;
+  grid-template-columns: 44px minmax(0, 1fr) 30px !important;
+  align-items: center !important;
+  text-align: start !important;
 }
