@@ -363,6 +363,22 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
+/* Numeric & Price Bidi Isolation (RTL/LTR safe) */
+input[type="number"],
+#detail-cpm-input,
+#channel-cpm-price,
+#ad-budget-input,
+#target-min-price,
+#target-max-price,
+#depositAmountInput,
+#withdrawAmountInput,
+.stat-value[dir="ltr"],
+small[dir="ltr"],
+.price-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 /* =========================================================
    3. VISIBILITY, SECTION ROUTING & ADMIN ISOLATION
    ========================================================= */
@@ -817,6 +833,47 @@ pre {
   padding: 16px;
   margin-bottom: 16px;
   animation: fadeSlideIn 0.16s var(--transition-smooth) both;
+}
+
+/* Standalone Channel Detail Panel (#channel-detail-panel) */
+#channel-detail-panel {
+  border-color: var(--accent-primary);
+  padding: 18px;
+  margin-bottom: 24px;
+  padding-bottom: calc(28px + env(safe-area-inset-bottom));
+}
+
+#channel-detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+#channel-detail-content .panel-header {
+  background: var(--surface-2);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 4px;
+}
+
+#channel-detail-content .stats-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+#channel-detail-edit-form {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+
+#channel-detail-edit-form input[type="number"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
 }
 
 .panel-header {
@@ -2671,7 +2728,8 @@ select:focus {
 @media (max-width: 480px) {
   .inline-two,
   .wallet-primary-actions,
-  .wallet-history-actions {
+  .wallet-history-actions,
+  #channel-detail-content .stats-grid {
     grid-template-columns: 1fr;
   }
 
