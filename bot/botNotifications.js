@@ -1,4 +1,4 @@
-// bot/botNotifications.js
+// bot/botNotifications.js - TG Ads bilingual notification dispatcher & delivery service
 import crypto from "crypto";
 import { BOT_TOKEN, ADMIN_IDS, TG_RATE_LIMIT_CONFIG, WEBAPP_URL } from "../config/envConfig.js";
 import { query, Tables } from "../config/neonConfig.js";
@@ -36,6 +36,12 @@ function generateNotifId() {
   return `ntf_${crypto.randomBytes(6).toString("hex")}`;
 }
 
+function normalizeLanguage(rawLang, fallback = "en") {
+  const clean = String(rawLang ?? "").trim().toLowerCase();
+  if (!clean) return fallback;
+  return clean.startsWith("ar") ? "ar" : "en";
+}
+
 function formatUsd(val) {
   const num = Number(val);
   return Number.isFinite(num) ? num.toFixed(2) : "0.00";
@@ -43,7 +49,13 @@ function formatUsd(val) {
 
 function formatPct(val) {
   const num = Number(val);
-  return Number.isFinite(num) ? num : 0;
+  return Number.isFinite(num) ? String(num) : "0";
+}
+
+function formatSignedDelta(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return "0";
+  return num > 0 ? `+${num}` : String(num);
 }
 
 function escapeHtml(raw) {
@@ -92,6 +104,25 @@ function shouldSkipDuplicateDelivery(targetStr, dedupeKeyPart) {
   return false;
 }
 
+async function resolveUserLanguage(userId, explicitLang = null) {
+  if (explicitLang) {
+    return normalizeLanguage(explicitLang, "en");
+  }
+  const uid = String(userId ?? "").trim();
+  if (!uid || uid === "ADMIN" || !/^\d+$/.test(uid)) {
+    return "en";
+  }
+  try {
+    const res = await query(
+      `SELECT language_code FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+      [uid]
+    );
+    return normalizeLanguage(res.rows?.[0]?.language_code, "en");
+  } catch {
+    return "en";
+  }
+}
+
 async function deliverTelegramMessage(
   targetStr,
   title,
@@ -130,7 +161,6 @@ async function deliverTelegramMessage(
       : { is_disabled: false, show_above_text: true };
 
   try {
-    // توحيد التسليم عبر telegramApi لضمان احترام 429 والـ Cooldown والتزامن دون تكرار منطق الانتظار
     if (photoUrl) {
       if (typeof telegramApi === "function") {
         await telegramApi("sendPhoto", {
@@ -166,7 +196,7 @@ async function deliverTelegramMessage(
       });
     }
   } catch {
-    // تجاهل عند فشل التسليم المباشر أو حظر البوت أو عدم بدء المحادثة
+    // Ignore direct delivery errors (blocked bot, unstarted chat, or transient API limits)
   }
 }
 
@@ -262,7 +292,7 @@ export async function sendSystemNotification(
 }
 
 export function buildQuickAdNotificationPreview(details = {}) {
-  const lang = details.lang === "en" ? "en" : "ar";
+  const lang = normalizeLanguage(details.lang, "en");
   const targetUrl = String(details.targetUrl || details.buttonUrl || WEBAPP_URL || "").trim();
   const ctaKey = String(details.ctaKey || "open_app").trim();
   const customCtaLabel = sanitizeCustomCtaLabel(
@@ -315,17 +345,25 @@ export function buildQuickAdNotificationPreview(details = {}) {
 export async function notifyQuickAdCreated(advertiserId, details = {}) {
   if (!advertiserId) return;
   try {
+    const lang = await resolveUserLanguage(advertiserId, details.lang);
+    const isAr = lang === "ar";
     const campaignTitle = String(
-      details.campaignTitle || details.title || details.campaignId || "إعلان سريع"
+      details.campaignTitle || details.title || details.campaignId || (isAr ? "إعلان سريع" : "Quick Ad")
     ).trim();
     const budgetFormatted = formatUsd(details.budgetUsd ?? details.budget ?? 0);
-    const previewData = buildQuickAdNotificationPreview(details);
+    const targetUrl = String(details.targetUrl || details.buttonUrl || "").trim();
+    const previewData = buildQuickAdNotificationPreview({ ...details, lang });
 
-    const title = "تم إنشاء حملة Quick Ad بنجاح";
-    const message =
-      `تم تجهيز إعلانك السريع "${campaignTitle}" بميزانية $${budgetFormatted} في TG Ads.\n` +
-      `• رابط الوجهة: ${details.targetUrl || details.buttonUrl || "غير محدد"}\n` +
-      `• جاهز للنشر المباشر في القنوات المتوافقة.`;
+    const title = isAr
+      ? "تم إنشاء حملة Quick Ad بنجاح"
+      : "Quick Ad Campaign Created";
+    const message = isAr
+      ? `تم تجهيز إعلانك السريع "${campaignTitle}" بميزانية $${budgetFormatted} في TG Ads.\n` +
+        `• رابط الوجهة: ${targetUrl || "غير محدد"}\n` +
+        `• جاهز للنشر المباشر في القنوات المتوافقة.`
+      : `Your Quick Ad "${campaignTitle}" is ready with a $${budgetFormatted} budget in TG Ads.\n` +
+        `• Destination URL: ${targetUrl || "Not specified"}\n` +
+        `• Ready for delivery in eligible channels.`;
 
     await sendSystemNotification(
       advertiserId,
@@ -355,16 +393,24 @@ export async function notifyQuickAdCreated(advertiserId, details = {}) {
 export async function notifyQuickAdPublished(ownerId, details = {}) {
   if (!ownerId) return;
   try {
+    const lang = await resolveUserLanguage(ownerId, details.lang);
+    const isAr = lang === "ar";
     const campaignTitle = String(
-      details.campaignTitle || details.title || details.campaignId || "إعلان سريع"
+      details.campaignTitle || details.title || details.campaignId || (isAr ? "إعلان سريع" : "Quick Ad")
     ).trim();
-    const channelTitle = String(details.channelTitle || "القناة").trim();
-    const previewData = buildQuickAdNotificationPreview(details);
+    const channelTitle = String(
+      details.channelTitle || (isAr ? "القناة" : "Channel")
+    ).trim();
+    const previewData = buildQuickAdNotificationPreview({ ...details, lang });
 
-    const title = "تم نشر إعلان Quick Ad في قناتك";
-    const message =
-      `تم نشر الإعلان السريع "${campaignTitle}" في قناة ${channelTitle} عبر TG Ads.\n` +
-      `• تتبع المشاهدات مفعّل تلقائياً.`;
+    const title = isAr
+      ? "تم نشر إعلان Quick Ad في قناتك"
+      : "Quick Ad Published to Your Channel";
+    const message = isAr
+      ? `تم نشر الإعلان السريع "${campaignTitle}" في قناة ${channelTitle} عبر TG Ads.\n` +
+        `• تتبع المشاهدات مفعّل تلقائياً.`
+      : `The Quick Ad "${campaignTitle}" has been published to ${channelTitle} via TG Ads.\n` +
+        `• View tracking is enabled automatically.`;
 
     await sendSystemNotification(
       ownerId,
@@ -395,19 +441,27 @@ export async function notifyQuickAdPublished(ownerId, details = {}) {
 export async function notifyBudgetRewardClaimable(advertiserId, details = {}) {
   if (!advertiserId) return;
   try {
+    const lang = await resolveUserLanguage(advertiserId, details.lang);
+    const isAr = lang === "ar";
     const campaignTitle = String(
-      details.campaignTitle || details.title || details.campaignId || "الحملة الإعلانية"
+      details.campaignTitle || details.title || details.campaignId || (isAr ? "الحملة الإعلانية" : "Campaign")
     ).trim();
     const budgetFormatted = formatUsd(details.budgetUsd ?? details.budget ?? 0);
     const pctFormatted = formatPct(details.rewardPercentage ?? 0);
     const rewardFormatted = formatUsd(details.rewardAmountUsd ?? details.amountUsd ?? 0);
 
-    const title = "مكافأة استهلاك الميزانية جاهزة للمطالبة";
-    const message =
-      `تم استهلاك ميزانية حملتك "${campaignTitle}" ($${budgetFormatted}) في TG Ads بالكامل.\n` +
-      `• نسبة المكافأة: ${pctFormatted}%\n` +
-      `• قيمة المكافأة المتاحة: $${rewardFormatted}\n` +
-      `يمكنك التوجه إلى المحفظة والضغط على "إضافة المكافأة إلى الرصيد" لإضافتها إلى رصيدك الإعلاني.`;
+    const title = isAr
+      ? "مكافأة استهلاك الميزانية جاهزة للمطالبة"
+      : "Budget Spend Reward Ready to Claim";
+    const message = isAr
+      ? `تم استهلاك ميزانية حملتك "${campaignTitle}" ($${budgetFormatted}) في TG Ads بالكامل.\n` +
+        `• نسبة المكافأة: ${pctFormatted}%\n` +
+        `• قيمة المكافأة المتاحة: $${rewardFormatted}\n` +
+        `يمكنك التوجه إلى المحفظة والضغط على "إضافة المكافأة إلى الرصيد" لإضافتها إلى رصيدك الإعلاني.`
+      : `Your campaign "${campaignTitle}" ($${budgetFormatted}) has fully spent its budget in TG Ads.\n` +
+        `• Reward rate: ${pctFormatted}%\n` +
+        `• Claimable reward: $${rewardFormatted}\n` +
+        `Open Wallet and tap "Claim Reward to Balance" to credit your ad balance.`;
 
     await sendSystemNotification(
       advertiserId,
@@ -423,17 +477,23 @@ export async function notifyBudgetRewardClaimable(advertiserId, details = {}) {
 export async function notifyBudgetRewardClaimed(advertiserId, details = {}) {
   if (!advertiserId) return;
   try {
+    const lang = await resolveUserLanguage(advertiserId, details.lang);
+    const isAr = lang === "ar";
     const campaignTitle = String(
-      details.campaignTitle || details.title || details.campaignId || "الحملة الإعلانية"
+      details.campaignTitle || details.title || details.campaignId || (isAr ? "الحملة الإعلانية" : "Campaign")
     ).trim();
     const pctFormatted = formatPct(details.rewardPercentage ?? 0);
     const rewardFormatted = formatUsd(details.rewardAmountUsd ?? details.amountUsd ?? 0);
     const balanceFormatted = formatUsd(details.newBalanceUsd ?? details.balanceUsd ?? 0);
 
-    const title = "تمت إضافة مكافأة الميزانية إلى الرصيد";
-    const message =
-      `تم صرف مكافأة استهلاك الميزانية (${pctFormatted}%) للحملة "${campaignTitle}" في TG Ads بقيمة $${rewardFormatted} وإضافتها إلى رصيدك الإعلاني.\n` +
-      `• رصيدك الإعلاني الحالي: $${balanceFormatted}`;
+    const title = isAr
+      ? "تمت إضافة مكافأة الميزانية إلى الرصيد"
+      : "Budget Reward Credited to Balance";
+    const message = isAr
+      ? `تم صرف مكافأة استهلاك الميزانية (${pctFormatted}%) للحملة "${campaignTitle}" في TG Ads بقيمة $${rewardFormatted} وإضافتها إلى رصيدك الإعلاني.\n` +
+        `• رصيدك الإعلاني الحالي: $${balanceFormatted}`
+      : `A ${pctFormatted}% budget spend reward ($${rewardFormatted}) for "${campaignTitle}" has been credited to your TG Ads balance.\n` +
+        `• Current ad balance: $${balanceFormatted}`;
 
     await sendSystemNotification(
       advertiserId,
@@ -449,16 +509,23 @@ export async function notifyBudgetRewardClaimed(advertiserId, details = {}) {
 export async function notifyChannelTitleChanged(ownerId, details = {}) {
   if (!ownerId) return;
   try {
-    const oldTitle = String(details.oldTitle || details.previousTitle || "القناة").trim();
+    const lang = await resolveUserLanguage(ownerId, details.lang);
+    const isAr = lang === "ar";
+    const oldTitle = String(
+      details.oldTitle || details.previousTitle || (isAr ? "القناة" : "Channel")
+    ).trim();
     const newTitle = String(details.newTitle || details.title || oldTitle).trim();
     const username = String(details.username || "").replace(/^@/, "").trim();
     const handleText = username ? ` (@${username})` : "";
 
-    const title = "تحديث اسم القناة في TG Ads";
-    const message =
-      `تم رصد تغيير اسم قناتك${handleText} خلال المزامنة الدورية.\n` +
-      `• الاسم السابق: ${oldTitle}\n` +
-      `• الاسم الجديد: ${newTitle}`;
+    const title = isAr ? "تحديث اسم القناة في TG Ads" : "Channel Title Updated in TG Ads";
+    const message = isAr
+      ? `تم رصد تغيير اسم قناتك${handleText} خلال المزامنة الدورية.\n` +
+        `• الاسم السابق: ${oldTitle}\n` +
+        `• الاسم الجديد: ${newTitle}`
+      : `A channel title change was detected${handleText} during periodic sync.\n` +
+        `• Previous title: ${oldTitle}\n` +
+        `• New title: ${newTitle}`;
 
     await sendSystemNotification(
       ownerId,
@@ -469,8 +536,8 @@ export async function notifyChannelTitleChanged(ownerId, details = {}) {
 
     if (details.notifyAdmin !== false) {
       await notifyAdmins(
-        "تغيير اسم قناة مسجلة في TG Ads",
-        `القناة${handleText} غيّرت اسمها من "${oldTitle}" إلى "${newTitle}" (المالك: ${ownerId}).`
+        "TG Ads Channel Title Changed",
+        `Channel${handleText} changed title from "${oldTitle}" to "${newTitle}" (Owner: ${ownerId}).`
       );
     }
   } catch (err) {
@@ -481,19 +548,29 @@ export async function notifyChannelTitleChanged(ownerId, details = {}) {
 export async function notifyChannelSubscriberDrop(ownerId, details = {}) {
   if (!ownerId) return;
   try {
-    const channelTitle = String(details.title || details.channelTitle || "القناة").trim();
+    const lang = await resolveUserLanguage(ownerId, details.lang);
+    const isAr = lang === "ar";
+    const channelTitle = String(
+      details.title || details.channelTitle || (isAr ? "القناة" : "Channel")
+    ).trim();
     const username = String(details.username || "").replace(/^@/, "").trim();
     const handleText = username ? ` (@${username})` : "";
     const previousSubscribers = Number(details.previousSubscribers ?? 0);
     const currentSubscribers = Number(details.currentSubscribers ?? 0);
-    const delta = Number(details.delta ?? currentSubscribers - previousSubscribers);
+    const delta = formatSignedDelta(details.delta ?? currentSubscribers - previousSubscribers);
 
-    const title = "تنبيه هبوط حاد في مشتركين القناة";
-    const message =
-      `رصدت TG Ads هبوطاً ملحوظاً في عدد مشتركين القناة "${channelTitle}"${handleText}.\n` +
-      `• العدد السابق: ${previousSubscribers}\n` +
-      `• العدد الحالي: ${currentSubscribers}\n` +
-      `• التغير: ${delta}`;
+    const title = isAr
+      ? "تنبيه هبوط حاد في مشتركين القناة"
+      : "Sharp Subscriber Drop Alert";
+    const message = isAr
+      ? `رصدت TG Ads هبوطاً ملحوظاً في عدد مشتركين القناة "${channelTitle}"${handleText}.\n` +
+        `• العدد السابق: ${previousSubscribers}\n` +
+        `• العدد الحالي: ${currentSubscribers}\n` +
+        `• التغير: ${delta}`
+      : `TG Ads detected a sharp subscriber drop for "${channelTitle}"${handleText}.\n` +
+        `• Previous count: ${previousSubscribers}\n` +
+        `• Current count: ${currentSubscribers}\n` +
+        `• Change: ${delta}`;
 
     await sendSystemNotification(
       ownerId,
@@ -504,8 +581,8 @@ export async function notifyChannelSubscriberDrop(ownerId, details = {}) {
 
     if (details.notifyAdmin !== false) {
       await notifyAdmins(
-        "هبوط حاد في مشتركين قناة في TG Ads",
-        `القناة "${channelTitle}"${handleText} انخفض عدد مشتركيها من ${previousSubscribers} إلى ${currentSubscribers} (${delta}).`
+        "TG Ads Channel Subscriber Drop",
+        `Channel "${channelTitle}"${handleText} subscribers dropped from ${previousSubscribers} to ${currentSubscribers} (${delta}).`
       );
     }
   } catch (err) {
@@ -516,19 +593,31 @@ export async function notifyChannelSubscriberDrop(ownerId, details = {}) {
 export async function notifyChannelAdminAccessLost(ownerId, details = {}) {
   if (!ownerId) return;
   try {
-    const channelTitle = String(details.title || details.channelTitle || "القناة").trim();
+    const lang = await resolveUserLanguage(ownerId, details.lang);
+    const isAr = lang === "ar";
+    const channelTitle = String(
+      details.title || details.channelTitle || (isAr ? "القناة" : "Channel")
+    ).trim();
     const username = String(details.username || "").replace(/^@/, "").trim();
     const handleText = username ? ` (@${username})` : "";
     const pausedCampaigns = Number(details.pausedCampaigns ?? 0);
 
-    const title = "فقدان صلاحية الأدمن في TG Ads";
-    const message =
-      `فقد البوت صلاحية الإشراف أو النشر في القناة "${channelTitle}"${handleText}.\n` +
-      `• تم إيقاف استقبال الحملات مؤقتاً على هذه القناة لحماية المعلنين.\n` +
-      (pausedCampaigns > 0
-        ? `• الحملات النشطة الموقوفة مؤقتاً: ${pausedCampaigns}\n`
-        : "") +
-      `أعد منح صلاحيات الأدمن للبوت لاستئناف التشغيل.`;
+    const title = isAr
+      ? "فقدان صلاحية الأدمن في TG Ads"
+      : "Channel Admin Access Lost in TG Ads";
+    const message = isAr
+      ? `فقد البوت صلاحية الإشراف أو النشر في القناة "${channelTitle}"${handleText}.\n` +
+        `• تم إيقاف استقبال الحملات مؤقتاً على هذه القناة لحماية المعلنين.\n` +
+        (pausedCampaigns > 0
+          ? `• الحملات النشطة الموقوفة مؤقتاً: ${pausedCampaigns}\n`
+          : "") +
+        `أعد منح صلاحيات الأدمن للبوت لاستئناف التشغيل.`
+      : `The bot lost admin or posting permissions in "${channelTitle}"${handleText}.\n` +
+        `• New campaign delivery has been paused on this channel.\n` +
+        (pausedCampaigns > 0
+          ? `• Temporarily paused campaigns: ${pausedCampaigns}\n`
+          : "") +
+        `Restore bot admin permissions to resume.`;
 
     await sendSystemNotification(
       ownerId,
@@ -539,8 +628,8 @@ export async function notifyChannelAdminAccessLost(ownerId, details = {}) {
 
     if (details.notifyAdmin !== false) {
       await notifyAdmins(
-        "فقدان صلاحية الأدمن في قناة TG Ads",
-        `فقد البوت صلاحية الأدمن في القناة "${channelTitle}"${handleText} (المالك: ${ownerId}).`
+        "TG Ads Channel Admin Access Lost",
+        `Bot lost admin permissions in "${channelTitle}"${handleText} (Owner: ${ownerId}).`
       );
     }
   } catch (err) {
@@ -551,20 +640,34 @@ export async function notifyChannelAdminAccessLost(ownerId, details = {}) {
 export async function notifyChannelArchiveBlocked(ownerId, details = {}) {
   if (!ownerId) return;
   try {
-    const channelTitle = String(details.title || details.channelTitle || "القناة").trim();
+    const lang = await resolveUserLanguage(ownerId, details.lang);
+    const isAr = lang === "ar";
+    const channelTitle = String(
+      details.title || details.channelTitle || (isAr ? "القناة" : "Channel")
+    ).trim();
     const activeCampaignsCount = Number(details.activeCampaignsCount ?? 0);
     const pendingEarningsCount = Number(details.pendingEarningsCount ?? 0);
 
-    const title = "تعذر أرشفة القناة لارتباطها بحملات أو أرباح";
-    const message =
-      `لا يمكن أرشفة القناة "${channelTitle}" في TG Ads حالياً.\n` +
-      (activeCampaignsCount > 0
-        ? `• الحملات النشطة أو المجدولة المرتبطة: ${activeCampaignsCount}\n`
-        : "") +
-      (pendingEarningsCount > 0
-        ? `• الأرباح المعلّقة قيد التسوية: ${pendingEarningsCount}\n`
-        : "") +
-      `أكمل أو أوقف الحملات المرتبطة أولاً ثم أعد المحاولة.`;
+    const title = isAr
+      ? "تعذر أرشفة القناة لارتباطها بحملات أو أرباح"
+      : "Channel Archive Blocked";
+    const message = isAr
+      ? `لا يمكن أرشفة القناة "${channelTitle}" في TG Ads حالياً.\n` +
+        (activeCampaignsCount > 0
+          ? `• الحملات النشطة أو المجدولة المرتبطة: ${activeCampaignsCount}\n`
+          : "") +
+        (pendingEarningsCount > 0
+          ? `• الأرباح المعلّقة قيد التسوية: ${pendingEarningsCount}\n`
+          : "") +
+        `أكمل أو أوقف الحملات المرتبطة أولاً ثم أعد المحاولة.`
+      : `"${channelTitle}" cannot be archived in TG Ads right now.\n` +
+        (activeCampaignsCount > 0
+          ? `• Active or scheduled campaigns: ${activeCampaignsCount}\n`
+          : "") +
+        (pendingEarningsCount > 0
+          ? `• Pending earnings under settlement: ${pendingEarningsCount}\n`
+          : "") +
+        `Complete or pause linked campaigns first, then retry.`;
 
     await sendSystemNotification(
       ownerId,
