@@ -346,12 +346,18 @@ export const ar = {
   mediaUploadSuccess: "✅ تم رفع {type} بنجاح",
   errUploadMedia: "تعذر رفع ملف الوسائط",
 
-  // إعلان سريع (Quick Ad) - TG Ads
+  // نافذة اختيار الإعلان والإعلان السريع (Custom Post Ad & Quick Ad) - TG Ads
+  ad_chooser_title: "اختر نوع الإعلان",
+  ad_chooser_subtitle: "حدد أسلوب الإنشاء المناسب لحملتك في TG Ads.",
+  custom_post_ad_title: "Custom Post Ad",
+  custom_post_ad_desc: "تحكم كامل بالعنوان والنص والوسائط والزر التفاعلي.",
+  quick_ad_title: "Quick Ad",
+  quick_ad_desc: "بطاقة فورية بالرابط والزر فقط مع معاينة تلقائية بدون كتابة نص.",
   quick_ad_chooser_title: "اختر نوع الإعلان",
   quick_ad_chooser_subtitle: "حدد أسلوب الإنشاء المناسب لحملتك في TG Ads.",
-  quick_ad_mode_standard_title: "منشور مخصص (إعلان كامل)",
+  quick_ad_mode_standard_title: "Custom Post Ad",
   quick_ad_mode_standard_desc: "تحكم كامل بالعنوان والنص والوسائط والزر التفاعلي.",
-  quick_ad_mode_quick_title: "إعلان سريع (Telegram Ads)",
+  quick_ad_mode_quick_title: "Quick Ad",
   quick_ad_mode_quick_desc: "بطاقة فورية بالرابط والزر فقط مع معاينة تلقائية بدون كتابة نص.",
   quick_ad_step1_title: "1. الرابط والزر والمعاينة",
   quick_ad_target_url_label: "الرابط المستهدف",
@@ -382,7 +388,7 @@ export const ar = {
   quick_ad_validation_url_blocked: "الرابط المدخل غير مسموح به لأسباب أمنية",
   quick_ad_validation_cta_required: "يرجى اختيار اسم الزر التفاعلي",
   quick_ad_next_step: "التالي: الميزانية والاستهداف ←",
-  quick_ad_format_badge: "إعلان سريع",
+  quick_ad_format_badge: "Quick Ad",
 
   // قسم الإحالة
   referralTitle: "الإحالة",
