@@ -91,9 +91,9 @@ export function buildQuickAdSponsoredLine(brandUrl = '', lang = 'ar') {
   const safeHref = escapeHtml(resolvedUrl);
 
   if (normalizedLang === 'en') {
-    return `Sponsored ad via <a href="${safeHref}">TG Ads</a>`;
+    return `<b><a href="${safeHref}">TG Ads Platform</a></b>`;
   }
-  return `اعلان ممول عبر منصة <a href="${safeHref}">TG Ads</a>`;
+  return `<b><a href="${safeHref}">منصة TG Ads</a></b>`;
 }
 
 export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') {
