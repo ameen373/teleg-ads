@@ -3,7 +3,7 @@
 // Lightweight, SSRF-safe preview fetcher tailored for Vercel Serverless Hobby
 // ============================================================================
 
-const DEFAULT_TIMEOUT_MS = 3800;
+const DEFAULT_TIMEOUT_MS = 4500;
 const MAX_HTML_BYTES = 262144; // 256 KB cap to keep parsing fast and memory-safe
 
 const PRIVATE_HOST_PATTERNS = [
@@ -177,7 +177,21 @@ function parseTelegramTarget(parsedUrl) {
   };
 }
 
-async function fetchTextWithTimeout(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
+function isTelegramPreviewUrl(url = '') {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return (
+      host === 't.me' ||
+      host === 'www.t.me' ||
+      host === 'telegram.me' ||
+      host === 'telegram.dog'
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function fetchSingleAttempt(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -187,7 +201,7 @@ async function fetchTextWithTimeout(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
       signal: controller.signal,
       redirect: 'follow',
       headers: {
-        'User-Agent': 'TGAdsPreviewBot/1.0 (+https://t.me)',
+        'User-Agent': 'TelegramBot (like TwitterBot)',
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'ar,en;q=0.8',
       },
@@ -234,6 +248,42 @@ async function fetchTextWithTimeout(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
   }
 }
 
+async function fetchTextWithTimeout(url, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const firstAttempt = await fetchSingleAttempt(url, timeoutMs);
+  if (firstAttempt.ok && firstAttempt.html) {
+    return firstAttempt;
+  }
+
+  const isTransient = firstAttempt.status === 0 || firstAttempt.status === 429 || firstAttempt.status >= 500;
+  if (isTelegramPreviewUrl(url) && isTransient) {
+    const retryTimeout = Math.max(900, Math.min(2200, Math.floor(timeoutMs * 0.55)));
+    const secondAttempt = await fetchSingleAttempt(url, retryTimeout);
+    if (secondAttempt.ok && secondAttempt.html) {
+      return secondAttempt;
+    }
+    return secondAttempt;
+  }
+
+  return firstAttempt;
+}
+
+function finalizePreviewFallbackFlag(preview) {
+  const hasRealTitle = Boolean(
+    preview.title &&
+      preview.title !== preview.siteName &&
+      !/^@[^/\s]+$/.test(preview.title)
+  );
+  const hasRealContent = Boolean(
+    preview.mediaUrl ||
+      (preview.description && preview.description.trim().length > 0) ||
+      hasRealTitle
+  );
+  return {
+    ...preview,
+    isPrivateFallback: hasRealContent ? false : Boolean(preview.isPrivateFallback),
+  };
+}
+
 function parseTelegramEmbedHtml(html, targetUrl, username, messageId) {
   const authorMatch = html.match(/class="tgme_widget_message_owner_name[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
   const textMatch = html.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
@@ -246,7 +296,7 @@ function parseTelegramEmbedHtml(html, targetUrl, username, messageId) {
   const mediaUrl = photoMatch ? resolveUrlSafe(photoMatch[1], targetUrl) : null;
 
   const hasContent = Boolean(text || mediaUrl);
-  return {
+  return finalizePreviewFallbackFlag({
     sourceType: hasContent ? 'telegram_embed' : 'fallback_private',
     isPrivateFallback: !hasContent,
     title: author || `@${username}`,
@@ -259,7 +309,7 @@ function parseTelegramEmbedHtml(html, targetUrl, username, messageId) {
       username,
       messageId,
     },
-  };
+  });
 }
 
 function parseTelegramEntityHtml(html, targetUrl, username, appName = null) {
@@ -274,13 +324,30 @@ function parseTelegramEntityHtml(html, targetUrl, username, appName = null) {
   const descMatch = html.match(/<div[^>]+class="[^"]*tgme_page_description[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
   const photoMatch = html.match(/<img[^>]+class="[^"]*tgme_page_photo_image[^"]*"[^>]+src="([^"]+)"/i);
 
-  const baseTitle = ogTitle || (titleMatch ? stripTags(titleMatch[1]) : '') || `@${username}`;
-  const title = appName ? `${baseTitle} · ${appName}` : baseTitle;
-  const description = (ogDescription || (descMatch ? stripTags(descMatch[1]) : '')).slice(0, 220);
-  const mediaUrl = ogImage || (photoMatch ? resolveUrlSafe(photoMatch[1], targetUrl) : null);
+  const embedAuthorMatch = html.match(/class="tgme_widget_message_owner_name[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
+  const embedTextMatch = html.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+  const embedPhotoMatch =
+    html.match(/class="tgme_widget_message_photo_wrap[^"]*"[^>]*style="[^"]*background-image:\s*url\(['"]?([^'")]+)['"]?\)/i) ||
+    html.match(/<img[^>]+class="[^"]*tgme_widget_message_photo[^"]*"[^>]+src="([^"]+)"/i);
 
-  const hasContent = Boolean(ogTitle || titleMatch || description || mediaUrl);
-  return {
+  const baseTitle =
+    ogTitle ||
+    (titleMatch ? stripTags(titleMatch[1]) : '') ||
+    (embedAuthorMatch ? stripTags(embedAuthorMatch[1]) : '') ||
+    `@${username}`;
+  const title = appName ? `${baseTitle} · ${appName}` : baseTitle;
+  const description = (
+    ogDescription ||
+    (descMatch ? stripTags(descMatch[1]) : '') ||
+    (embedTextMatch ? stripTags(embedTextMatch[1]) : '')
+  ).slice(0, 220);
+  const mediaUrl =
+    ogImage ||
+    (photoMatch ? resolveUrlSafe(photoMatch[1], targetUrl) : null) ||
+    (embedPhotoMatch ? resolveUrlSafe(embedPhotoMatch[1], targetUrl) : null);
+
+  const hasContent = Boolean(ogTitle || titleMatch || embedAuthorMatch || description || mediaUrl);
+  return finalizePreviewFallbackFlag({
     sourceType: hasContent ? (appName ? 'telegram_app' : 'telegram_entity') : 'fallback_private',
     isPrivateFallback: !hasContent,
     title,
@@ -290,7 +357,7 @@ function parseTelegramEntityHtml(html, targetUrl, username, appName = null) {
     siteName: 'Telegram',
     targetUrl,
     meta: { username, appName },
-  };
+  });
 }
 
 function parseOpenGraphHtml(html, targetUrl, hostname) {
@@ -312,7 +379,7 @@ function parseOpenGraphHtml(html, targetUrl, hostname) {
   const siteName = extractMetaContent(html, ['og:site_name']) || hostname;
   const hasContent = Boolean(ogTitle || titleTagMatch || description || mediaUrl);
 
-  return {
+  return finalizePreviewFallbackFlag({
     sourceType: hasContent ? 'open_graph' : 'fallback_private',
     isPrivateFallback: !hasContent,
     title: hasContent ? title : hostname,
@@ -322,7 +389,7 @@ function parseOpenGraphHtml(html, targetUrl, hostname) {
     siteName,
     targetUrl,
     meta: { hostname },
-  };
+  });
 }
 
 export function buildFallbackPreview(targetUrl, hostname = '', meta = {}) {
@@ -437,14 +504,45 @@ export async function fetchQuickAdPreview(rawUrl, options = {}) {
   if (tgTarget?.kind === 'telegram_entity' && tgTarget.username) {
     const entityUrl = `https://t.me/s/${encodeURIComponent(tgTarget.username)}`;
     const res = await fetchTextWithTimeout(entityUrl, timeoutMs);
+    let parsed = null;
+
     if (res.ok && res.html) {
-      const parsed = parseTelegramEntityHtml(res.html, normalized.url, tgTarget.username);
+      parsed = parseTelegramEntityHtml(res.html, normalized.url, tgTarget.username);
+    }
+
+    const needsEmbedFallback = !parsed || (!parsed.mediaUrl && !parsed.description);
+    if (needsEmbedFallback) {
+      const embedUrl = `https://t.me/${encodeURIComponent(tgTarget.username)}?embed=1`;
+      const embedRes = await fetchTextWithTimeout(embedUrl, Math.min(timeoutMs, 2600));
+      if (embedRes.ok && embedRes.html) {
+        const embedParsed = parseTelegramEntityHtml(embedRes.html, normalized.url, tgTarget.username);
+        parsed = parsed
+          ? finalizePreviewFallbackFlag({
+              ...parsed,
+              sourceType:
+                embedParsed.mediaUrl || embedParsed.description
+                  ? 'telegram_embed'
+                  : parsed.sourceType,
+              title:
+                parsed.title && parsed.title !== `@${tgTarget.username}`
+                  ? parsed.title
+                  : embedParsed.title,
+              description: parsed.description || embedParsed.description,
+              mediaUrl: parsed.mediaUrl || embedParsed.mediaUrl,
+              mediaType: (parsed.mediaUrl || embedParsed.mediaUrl) ? 'image' : 'none',
+            })
+          : embedParsed;
+      }
+    }
+
+    if (parsed) {
       return {
         ok: true,
         errorCode: null,
         preview: { ...parsed, fetchedAt },
       };
     }
+
     return {
       ok: true,
       errorCode: null,
