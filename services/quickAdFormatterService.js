@@ -14,7 +14,6 @@ export const QUICK_AD_CTA_OPTIONS = Object.freeze([
   { key: 'bot', ar: 'البوت', en: 'Bot' },
   { key: 'view_bot', ar: 'عرض البوت', en: 'View Bot' },
   { key: 'view_channel', ar: 'عرض القناة', en: 'View Channel' },
-  { key: 'custom', ar: 'زر مخصص', en: 'Custom Button' },
 ]);
 
 const CTA_MAP = new Map(QUICK_AD_CTA_OPTIONS.map((item) => [item.key, item]));
@@ -42,24 +41,13 @@ export function getQuickAdBotDirectUrl() {
   return `https://t.me/${safeUsername}`;
 }
 
-export function resolveQuickAdCta(ctaKey = 'open_app', lang = 'ar', customLabel = '') {
+export function resolveQuickAdCta(ctaKey = 'open_app', lang = 'ar') {
   const normalizedLang = lang === 'en' ? 'en' : 'ar';
-  const normalizedKey = String(ctaKey || '').trim();
-  const entry = CTA_MAP.get(normalizedKey) || CTA_MAP.get('open_app');
-  const sanitizedCustom = sanitizeCustomCtaLabel(customLabel);
-
-  const label =
-    entry.key === 'custom'
-      ? sanitizedCustom || entry[normalizedLang]
-      : entry[normalizedLang];
-
+  const entry = CTA_MAP.get(String(ctaKey || '').trim()) || CTA_MAP.get('open_app');
   return {
     key: entry.key,
-    label,
-    labels: {
-      ar: entry.key === 'custom' ? sanitizedCustom || entry.ar : entry.ar,
-      en: entry.key === 'custom' ? sanitizedCustom || entry.en : entry.en,
-    },
+    label: entry[normalizedLang],
+    labels: { ar: entry.ar, en: entry.en },
   };
 }
 
@@ -108,20 +96,15 @@ export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') 
     normalizeTargetUrl(targetUrl || rawPayload?.targetUrl || fallback.targetUrl).url ||
     String(targetUrl || rawPayload?.targetUrl || fallback.targetUrl);
 
-  const title = String(rawPayload?.title || fallback.title).slice(0, 140);
-  const description = String(rawPayload?.description || '').slice(0, 260);
-  const siteName = String(rawPayload?.siteName || fallback.siteName).slice(0, 100);
-  const hasRealContent = Boolean(mediaUrl || description || (title && title !== siteName));
-
   return {
     sourceType: String(rawPayload?.sourceType || fallback.sourceType),
-    isPrivateFallback: hasRealContent ? false : Boolean(rawPayload?.isPrivateFallback ?? true),
-    title,
-    description,
+    isPrivateFallback: Boolean(rawPayload?.isPrivateFallback ?? !mediaUrl),
+    title: String(rawPayload?.title || fallback.title).slice(0, 140),
+    description: String(rawPayload?.description || '').slice(0, 260),
     mediaUrl,
     photoUrl: mediaUrl,
     mediaType: mediaUrl ? 'image' : 'none',
-    siteName,
+    siteName: String(rawPayload?.siteName || fallback.siteName).slice(0, 100),
     targetUrl: resolvedTargetUrl,
     fetchedAt: rawPayload?.fetchedAt || new Date().toISOString(),
   };
@@ -140,10 +123,10 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
     return existingKeyboard.slice(0, 1);
   }
 
+  const cta = resolveQuickAdCta(sourcePayload.ctaKey, normalizedLang);
   const customLabel = sanitizeCustomCtaLabel(
     sourcePayload?.customCtaLabel ?? sourcePayload?.custom_cta_label ?? ''
   );
-  const cta = resolveQuickAdCta(sourcePayload.ctaKey, normalizedLang, customLabel);
   const ctaLabel =
     customLabel ||
     sanitizeCustomCtaLabel(sourcePayload?.ctaLabel) ||
@@ -213,8 +196,8 @@ export function buildQuickAdPayload({
   }
 
   const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const cta = resolveQuickAdCta(ctaKey, normalizedLang);
   const sanitizedCustomLabel = sanitizeCustomCtaLabel(customCtaLabel || ctaLabel);
-  const cta = resolveQuickAdCta(ctaKey, normalizedLang, sanitizedCustomLabel);
   const botDirectUrl = getQuickAdBotDirectUrl();
   const normalizedPreview = normalizeQuickAdPreviewPayload(preview, normalizedUrl.url);
   const sponsoredText = buildQuickAdSponsoredLine(botDirectUrl, normalizedLang);
