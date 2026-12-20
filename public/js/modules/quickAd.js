@@ -57,6 +57,22 @@ function translate(key, fallbackAr, fallbackEn) {
   return lang === 'en' ? fallbackEn : fallbackAr;
 }
 
+function syncChooserSurfaceTheme(backdrop) {
+  if (!backdrop) return;
+  const modal = backdrop.querySelector('.qa-chooser-modal');
+  if (!modal) return;
+
+  const computedBg = getComputedStyle(modal).backgroundColor;
+  const rgbMatch = computedBg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1]);
+    const g = Number(rgbMatch[2]);
+    const b = Number(rgbMatch[3]);
+    const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    modal.dataset.qaSurface = luminance > 0.65 ? 'light' : 'dark';
+  }
+}
+
 function sanitizeDirectBotUrl(url) {
   try {
     const parsed = new URL(String(url || DEFAULT_BOT_URL));
@@ -85,12 +101,6 @@ function sanitizeHttpUrl(url) {
   }
 }
 
-/**
- * تطبيع الرابط قبل الإرسال إلى /api/quick-ads/preview:
- * - يضيف https:// إذا لم يوجد بروتوكول.
- * - يحول http:// إلى https:// عند الإمكان (باستثناء النطاقات المحلية الصريحة إن لزم، مع إبقاء التحقق آمناً).
- * - يزيل الفراغات والـ hash غير الضروري للمقارنة الموحدة.
- */
 function normalizeTargetUrlForPreview(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return '';
@@ -570,6 +580,7 @@ export function openNewCampaignChooser() {
   }
   backdrop.classList.remove('hidden');
   backdrop.hidden = false;
+  syncChooserSurfaceTheme(backdrop);
 }
 
 export function closeNewCampaignChooser() {
@@ -702,6 +713,7 @@ export function initQuickAdModule(hooks = {}) {
 
   renderCtaOptions(ctaSelect);
   syncCustomCtaInputVisibility();
+  syncChooserSurfaceTheme(chooserBackdrop);
 
   if (!listenersBound) {
     listenersBound = true;
@@ -778,6 +790,7 @@ export function initQuickAdModule(hooks = {}) {
       renderCtaOptions(currentSelect);
       syncCustomCtaInputVisibility();
       updateLiveCardPreview();
+      syncChooserSurfaceTheme(document.getElementById('ad-format-chooser-modal'));
     });
   }
 
