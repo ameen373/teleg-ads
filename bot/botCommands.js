@@ -1,4 +1,4 @@
-// bot/botCommands.js
+// bot/botCommands.js - TG Ads Telegram bot webhook, commands, and channel lifecycle handlers
 import { CONFIG, createChannelSchema, mapChannelRow } from "../models.js";
 import {
   BOT_TOKEN,
@@ -36,7 +36,7 @@ const VERIFIED_OR_REGISTERED_STATUSES = new Set([
   "pending_review"
 ]);
 
-const SUBSCRIBER_DROP_ALERT_RATIO = 0.65; // تنبيه عند هبوط يتجاوز 35%
+const SUBSCRIBER_DROP_ALERT_RATIO = 0.65; // Alert when subscribers drop by more than 35%
 
 const CHAT_META_CACHE_TTL_MS = Math.max(
   15000,
@@ -45,6 +45,13 @@ const CHAT_META_CACHE_TTL_MS = Math.max(
 const CHAT_META_CACHE_MAX = 1500;
 const chatMetaCache = new Map();
 const inFlightChatMemberUpdates = new Map();
+
+function resolveCommandLanguage(userId, fallbackLang = "en") {
+  const clean = String(fallbackLang || "").trim().toLowerCase();
+  if (clean.startsWith("ar")) return "ar";
+  if (clean.startsWith("en")) return "en";
+  return userId ? "en" : "en";
+}
 
 function getCachedChatMeta(channelId) {
   const now = Date.now();
@@ -72,7 +79,17 @@ function setCachedChatMeta(channelId, value) {
   }
 }
 
-async function sendChannelsSummaryCommand(chatId, userId) {
+async function sendChannelsSummaryCommand(chatId, userId, lang = "en") {
+  const userRes = await query(
+    `SELECT language_code FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+    [String(userId)]
+  );
+  const resolvedLang = resolveCommandLanguage(
+    userId,
+    userRes.rows?.[0]?.language_code || lang
+  );
+  const isAr = resolvedLang === "ar";
+
   const res = await query(
     `SELECT id, title, username, subscribers, subscribers_delta_24h, status, is_bot_admin, bot_has_admin
      FROM ${Tables.CHANNELS}
@@ -85,7 +102,9 @@ async function sendChannelsSummaryCommand(chatId, userId) {
   if (!res.rows || res.rows.length === 0) {
     await telegramApi("sendMessage", {
       chat_id: chatId,
-      text: "لا توجد قنوات نشطة مسجلة لحسابك في TG Ads حالياً.",
+      text: isAr
+        ? "لا توجد قنوات نشطة مسجلة لحسابك في TG Ads حالياً."
+        : "No active channels are registered under your TG Ads account yet.",
       parse_mode: "HTML"
     });
     return;
@@ -95,13 +114,18 @@ async function sendChannelsSummaryCommand(chatId, userId) {
     const isAdmin = Boolean(r.is_bot_admin ?? r.bot_has_admin);
     const delta = Number(r.subscribers_delta_24h || 0);
     const deltaText = delta > 0 ? `+${delta}` : String(delta);
-    const adminBadge = isAdmin ? "أدمن ✅" : "بدون صلاحية ⚠️";
-    return `${idx + 1}. <b>${r.title || r.username || r.id}</b> — ${Number(r.subscribers || 0)} مشترك (${deltaText}/24h) | ${adminBadge}`;
+    const adminBadge = isAr
+      ? (isAdmin ? "أدمن ✅" : "بدون صلاحية ⚠️")
+      : (isAdmin ? "Admin ✅" : "No Admin ⚠️");
+    const unitLabel = isAr ? "مشترك" : "subscribers";
+    return `${idx + 1}. <b>${r.title || r.username || r.id}</b> — ${Number(r.subscribers || 0)} ${unitLabel} (${deltaText}/24h) | ${adminBadge}`;
   });
 
   await telegramApi("sendMessage", {
     chat_id: chatId,
-    text: `📺 <b>قنواتك في TG Ads</b>\n\n${lines.join("\n")}`,
+    text: isAr
+      ? `📺 <b>قنواتك في TG Ads</b>\n\n${lines.join("\n")}`
+      : `📺 <b>Your TG Ads Channels</b>\n\n${lines.join("\n")}`,
     parse_mode: "HTML"
   });
 }
@@ -139,10 +163,13 @@ async function processBotMyChatMemberUpdate(update) {
     if (!chat.username) {
       if (isSystemChannel) return;
       if (isAdminNow && actor?.id) {
+        const isAr = resolveCommandLanguage(actor.id, actor.language_code) === "ar";
         await sendSystemNotification(
           String(actor.id),
-          "تم رفض القناة الخاصة في TG Ads",
-          `يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`,
+          isAr ? "تم رفض القناة الخاصة في TG Ads" : "Private Channel Rejected in TG Ads",
+          isAr
+            ? `يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`
+            : `Only public channels with a public @username are accepted in TG Ads (@${BOT_USERNAME}). Please make the channel public and try again.`,
           NOTIFICATION_TYPES.WARNING
         );
         await telegramApi("leaveChat", { chat_id: chat.id }).catch(() => {});
@@ -160,10 +187,15 @@ async function processBotMyChatMemberUpdate(update) {
       if (isAlreadyVerified && prevStillHasAdmin && hasAdmin) {
         const notifyTargetId = actorOwnerId || existingOwnerId;
         if (notifyTargetId) {
+          const isAr = resolveCommandLanguage(notifyTargetId, actor?.language_code) === "ar";
           await sendSystemNotification(
             notifyTargetId,
-            "القناة مسجلة ومُتحقق منها مسبقاً في TG Ads",
-            `القناة "${prev.title || chat.title}" مسجلة ومُتحقق منها مسبقاً والبوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
+            isAr
+              ? "القناة مسجلة ومُتحقق منها مسبقاً في TG Ads"
+              : "Channel Already Verified in TG Ads",
+            isAr
+              ? `القناة "${prev.title || chat.title}" مسجلة ومُتحقق منها مسبقاً والبوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`
+              : `Channel "${prev.title || chat.title}" is already registered and verified in TG Ads, and the bot is still an admin. Re-registration requires removing the bot first.`,
             NOTIFICATION_TYPES.WARNING
           );
         }
@@ -227,7 +259,7 @@ async function processBotMyChatMemberUpdate(update) {
         ownerId,
         ownerTelegramId: ownerId,
         cpmPrice: CONFIG.MIN_CPM_PRICE,
-        language: "ar",
+        language: "en",
         category: "other",
         botHasAdmin: hasAdmin,
         status: "awaiting_setup"
@@ -284,10 +316,13 @@ async function processBotMyChatMemberUpdate(update) {
       );
 
       if (ownerId) {
+        const isAr = resolveCommandLanguage(ownerId, actor?.language_code) === "ar";
         await sendSystemNotification(
           ownerId,
-          "تم التعرف على إضافتك لبوت TG Ads",
-          `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" في TG Ads لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
+          isAr ? "تم التعرف على إضافتك لبوت TG Ads" : "TG Ads Bot Addition Detected",
+          isAr
+            ? `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" في TG Ads لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`
+            : `Detected @${BOT_USERNAME} as an admin in "${newChannel.title}". Open "My Channels" in TG Ads to set the CPM ($1-$3), language, and category.`,
           "channel_detected"
         );
       }
@@ -479,7 +514,7 @@ export async function telegramWebhookHandler(req, res, next) {
       const refCode = rawQuery.startsWith("ref_")
         ? normalizeReferralCode(rawQuery)
         : String(iq.from.id);
-      const userLang = iq.from.language_code || "ar";
+      const userLang = iq.from.language_code || "en";
       const isEnQuery = String(userLang).toLowerCase().startsWith("en");
 
       await telegramApi("answerInlineQuery", {
@@ -511,7 +546,7 @@ export async function telegramWebhookHandler(req, res, next) {
       const userId = String(msg.from.id);
 
       if (text.startsWith("/channels")) {
-        await sendChannelsSummaryCommand(msg.chat.id, userId);
+        await sendChannelsSummaryCommand(msg.chat.id, userId, msg.from.language_code);
       } else if (text.startsWith("/start") || text.startsWith("/help")) {
         const parts = text.split(/\s+/);
         let referrerId = null;
@@ -523,7 +558,7 @@ export async function telegramWebhookHandler(req, res, next) {
         }
 
         const existingUserRes = await query(
-          `SELECT telegram_user_id FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+          `SELECT telegram_user_id, language_code FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
           [userId]
         );
         const isNewUser = existingUserRes.rows.length === 0;
@@ -539,15 +574,19 @@ export async function telegramWebhookHandler(req, res, next) {
         });
 
         if (isNewUser && referrerId) {
-          const refExistsRes = await query(
-            `SELECT 1 FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+          const refRes = await query(
+            `SELECT language_code FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
             [referrerId]
           );
-          if (refExistsRes.rows.length > 0) {
+          if (refRes.rows.length > 0) {
+            const refLang = resolveCommandLanguage(referrerId, refRes.rows[0]?.language_code);
+            const isAr = refLang === "ar";
             await sendSystemNotification(
               referrerId,
-              "إحالة جديدة عبر رابطك في TG Ads",
-              "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
+              isAr ? "إحالة جديدة عبر رابطك في TG Ads" : "New Referral via Your TG Ads Link",
+              isAr
+                ? "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات."
+                : "A new user joined TG Ads through your referral link. You will earn a 10% publisher commission as views are delivered.",
               NOTIFICATION_TYPES.REFERRAL
             );
           }
