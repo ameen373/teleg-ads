@@ -282,14 +282,26 @@ html {
 html[dir="rtl"] body,
 html[dir="rtl"] .viewport,
 html[dir="rtl"] .modal-sheet,
-html[dir="rtl"] .modal-card {
+html[dir="rtl"] .modal-card,
+html[dir="rtl"] .collapsible-panel,
+html[dir="rtl"] .card,
+html[dir="rtl"] .item-card,
+html[dir="rtl"] .data-card,
+html[dir="rtl"] .section-header,
+html[dir="rtl"] .panel-header {
   text-align: right;
 }
 
 html[dir="ltr"] body,
 html[dir="ltr"] .viewport,
 html[dir="ltr"] .modal-sheet,
-html[dir="ltr"] .modal-card {
+html[dir="ltr"] .modal-card,
+html[dir="ltr"] .collapsible-panel,
+html[dir="ltr"] .card,
+html[dir="ltr"] .item-card,
+html[dir="ltr"] .data-card,
+html[dir="ltr"] .section-header,
+html[dir="ltr"] .panel-header {
   text-align: left;
 }
 
@@ -360,10 +372,11 @@ pre {
 .tx-right,
 .badge,
 .pill {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
 }
 
-/* Numeric & Price Bidi Isolation (RTL/LTR safe) */
+/* Numeric & Price Bidi Isolation (RTL/LTR safe, Western digits 0-9) */
 input[type="number"],
 #detail-cpm-input,
 #channel-cpm-price,
@@ -377,6 +390,8 @@ small[dir="ltr"],
 .price-ltr {
   direction: ltr;
   unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
 }
 
 /* =========================================================
@@ -417,7 +432,7 @@ small[dir="ltr"],
   animation: fadeSlideIn 0.16s var(--transition-smooth) both;
 }
 
-/* Admin Section: Strict isolation — must have BOTH owner-unlocked AND active-view */
+/* Admin Section: Strict isolation - must have BOTH owner-unlocked AND active-view */
 .hidden-admin:not(.owner-unlocked),
 #section-admin:not(.owner-unlocked),
 #section-admin:not(.active-view),
@@ -726,6 +741,7 @@ small[dir="ltr"],
   padding: 4px 11px;
   border-radius: 999px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 .lang-select {
@@ -1205,6 +1221,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 .balance-value {
@@ -1541,6 +1558,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 .stepper-step.active .stepper-indicator {
@@ -1660,6 +1678,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   font-size: 0.88rem;
   font-weight: 700;
   color: var(--text-secondary);
+  text-align: start;
 }
 
 .custom-file-picker {
@@ -1716,6 +1735,7 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-align: start;
 }
 
 #campaign-media-file-name.has-file {
@@ -1747,6 +1767,7 @@ select {
   border-radius: 12px;
   padding: 11px 14px;
   font-size: 0.94rem;
+  text-align: start;
   outline: none;
   transition: border-color 0.14s var(--transition-smooth), box-shadow 0.14s var(--transition-smooth), background 0.14s;
 }
@@ -2040,6 +2061,8 @@ select:focus {
   color: var(--text-main);
   white-space: pre-line;
   font-size: 0.9rem;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .preview-label {
@@ -2053,6 +2076,8 @@ select:focus {
   white-space: pre-line;
   font-size: 0.94rem;
   color: var(--text-main);
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .preview-footer {
@@ -2091,6 +2116,7 @@ select:focus {
   border: 1px solid var(--border);
   font-size: 0.9rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 .tracker-list,
@@ -2184,12 +2210,14 @@ select:focus {
 .tx-title {
   font-weight: 700;
   color: var(--text-main);
+  text-align: start;
 }
 
 .tx-sub {
   font-size: 0.82rem;
   color: var(--text-muted);
   word-break: break-all;
+  text-align: start;
 }
 
 .tx-right {
@@ -2539,6 +2567,7 @@ select:focus {
   border: 2px solid var(--surface);
   box-shadow: 0 3px 8px rgba(2, 132, 199, 0.45);
   line-height: 1;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 /* =========================================================
