@@ -108,15 +108,20 @@ export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') 
     normalizeTargetUrl(targetUrl || rawPayload?.targetUrl || fallback.targetUrl).url ||
     String(targetUrl || rawPayload?.targetUrl || fallback.targetUrl);
 
+  const title = String(rawPayload?.title || fallback.title).slice(0, 140);
+  const description = String(rawPayload?.description || '').slice(0, 260);
+  const siteName = String(rawPayload?.siteName || fallback.siteName).slice(0, 100);
+  const hasRealContent = Boolean(mediaUrl || description || (title && title !== siteName));
+
   return {
     sourceType: String(rawPayload?.sourceType || fallback.sourceType),
-    isPrivateFallback: Boolean(rawPayload?.isPrivateFallback ?? !mediaUrl),
-    title: String(rawPayload?.title || fallback.title).slice(0, 140),
-    description: String(rawPayload?.description || '').slice(0, 260),
+    isPrivateFallback: hasRealContent ? false : Boolean(rawPayload?.isPrivateFallback ?? true),
+    title,
+    description,
     mediaUrl,
     photoUrl: mediaUrl,
     mediaType: mediaUrl ? 'image' : 'none',
-    siteName: String(rawPayload?.siteName || fallback.siteName).slice(0, 100),
+    siteName,
     targetUrl: resolvedTargetUrl,
     fetchedAt: rawPayload?.fetchedAt || new Date().toISOString(),
   };
