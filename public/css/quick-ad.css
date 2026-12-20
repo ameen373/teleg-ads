@@ -217,6 +217,7 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   margin-bottom: 6px;
 }
 
+/* القيم الافتراضية للوضع الفاتح والداكن مع ضمان تباين النص والخلفية */
 .qa-url-input,
 .qa-cta-select,
 #quick-ad-cta-select,
@@ -229,29 +230,29 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   min-height: 44px;
   padding: 11px 13px;
   border-radius: 12px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.2));
-  background: var(--surface-input, #0f1723);
-  color: #f8fafc;
-  -webkit-text-fill-color: #f8fafc;
+  border: 1px solid #94a3b8;
+  background-color: #ffffff;
+  color: #0f172a;
+  -webkit-text-fill-color: #0f172a;
   opacity: 1;
   font-size: 0.94rem;
   font-weight: 500;
   line-height: 1.4;
   outline: none;
-  appearance: auto;
+  appearance: none;
   -webkit-appearance: none;
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 .qa-cta-select,
 #quick-ad-cta-select {
   padding-inline-end: 36px;
   background-image:
-    linear-gradient(45deg, transparent 50%, #cbd5e1 50%),
-    linear-gradient(135deg, #cbd5e1 50%, transparent 50%);
+    linear-gradient(45deg, transparent 50%, #334155 50%),
+    linear-gradient(135deg, #334155 50%, transparent 50%);
   background-position:
-    calc(100% - 18px) calc(50% - 2px),
-    calc(100% - 13px) calc(50% - 2px);
+    18px calc(50% - 2px),
+    13px calc(50% - 2px);
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
 }
@@ -265,15 +266,15 @@ html[dir="ltr"] #quick-ad-cta-select {
 
 .qa-url-input::placeholder,
 #quick-ad-custom-cta-input::placeholder {
-  color: #94a3b8;
-  -webkit-text-fill-color: #94a3b8;
+  color: #475569;
+  -webkit-text-fill-color: #475569;
   opacity: 1;
 }
 
 .qa-cta-select option,
 #quick-ad-cta-select option {
-  background: #0f1723;
-  color: #f8fafc;
+  background-color: #ffffff;
+  color: #0f172a;
   opacity: 1;
 }
 
@@ -285,7 +286,68 @@ html[dir="ltr"] #quick-ad-cta-select {
   box-shadow: 0 0 0 3px rgba(42, 171, 238, 0.22);
 }
 
-/* عزل الوضع الفاتح ومنع تعارض styles.css و Telegram WebView */
+/* الوضع الداكن الصريح فقط */
+[data-theme="dark"] .qa-url-input,
+[data-theme="dark"] .qa-cta-select,
+[data-theme="dark"] #quick-ad-cta-select,
+[data-theme="dark"] #quick-ad-custom-cta-input,
+html.dark .qa-url-input,
+html.dark .qa-cta-select,
+html.dark #quick-ad-cta-select,
+html.dark #quick-ad-custom-cta-input,
+body.dark-theme .qa-url-input,
+body.dark-theme .qa-cta-select,
+body.dark-theme #quick-ad-cta-select,
+body.dark-theme #quick-ad-custom-cta-input,
+.qa-chooser-modal[data-qa-surface="dark"] .qa-url-input,
+.qa-chooser-modal[data-qa-surface="dark"] .qa-cta-select,
+.qa-chooser-modal[data-qa-surface="dark"] #quick-ad-cta-select,
+.qa-chooser-modal[data-qa-surface="dark"] #quick-ad-custom-cta-input {
+  background-color: var(--surface-input, #0f1723) !important;
+  color: #f8fafc !important;
+  -webkit-text-fill-color: #f8fafc !important;
+  border-color: var(--border-subtle, rgba(255, 255, 255, 0.2)) !important;
+  color-scheme: dark !important;
+}
+
+[data-theme="dark"] .qa-cta-select,
+[data-theme="dark"] #quick-ad-cta-select,
+html.dark .qa-cta-select,
+html.dark #quick-ad-cta-select,
+body.dark-theme .qa-cta-select,
+body.dark-theme #quick-ad-cta-select,
+.qa-chooser-modal[data-qa-surface="dark"] .qa-cta-select,
+.qa-chooser-modal[data-qa-surface="dark"] #quick-ad-cta-select {
+  background-image:
+    linear-gradient(45deg, transparent 50%, #cbd5e1 50%),
+    linear-gradient(135deg, #cbd5e1 50%, transparent 50%) !important;
+}
+
+[data-theme="dark"] .qa-url-input::placeholder,
+[data-theme="dark"] #quick-ad-custom-cta-input::placeholder,
+html.dark .qa-url-input::placeholder,
+html.dark #quick-ad-custom-cta-input::placeholder,
+body.dark-theme .qa-url-input::placeholder,
+body.dark-theme #quick-ad-custom-cta-input::placeholder,
+.qa-chooser-modal[data-qa-surface="dark"] .qa-url-input::placeholder,
+.qa-chooser-modal[data-qa-surface="dark"] #quick-ad-custom-cta-input::placeholder {
+  color: #94a3b8 !important;
+  -webkit-text-fill-color: #94a3b8 !important;
+}
+
+[data-theme="dark"] .qa-cta-select option,
+[data-theme="dark"] #quick-ad-cta-select option,
+html.dark .qa-cta-select option,
+html.dark #quick-ad-cta-select option,
+body.dark-theme .qa-cta-select option,
+body.dark-theme #quick-ad-cta-select option,
+.qa-chooser-modal[data-qa-surface="dark"] .qa-cta-select option,
+.qa-chooser-modal[data-qa-surface="dark"] #quick-ad-cta-select option {
+  background-color: #0f1723 !important;
+  color: #f8fafc !important;
+}
+
+/* عزل الوضع الفاتح القسري ومنع تعارض styles.css و Telegram WebView */
 [data-theme="light"] .qa-url-input,
 [data-theme="light"] .qa-cta-select,
 [data-theme="light"] #quick-ad-cta-select,
@@ -302,12 +364,25 @@ body.light-theme #quick-ad-custom-cta-input,
 .qa-chooser-modal[data-qa-surface="light"] .qa-cta-select,
 .qa-chooser-modal[data-qa-surface="light"] #quick-ad-cta-select,
 .qa-chooser-modal[data-qa-surface="light"] #quick-ad-custom-cta-input {
-  background-color: #ffffff;
-  color: #0f172a;
-  -webkit-text-fill-color: #0f172a;
-  border-color: #94a3b8;
-  opacity: 1;
-  color-scheme: light;
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  -webkit-text-fill-color: #0f172a !important;
+  border-color: #94a3b8 !important;
+  opacity: 1 !important;
+  color-scheme: light !important;
+}
+
+[data-theme="light"] .qa-cta-select,
+[data-theme="light"] #quick-ad-cta-select,
+html.light .qa-cta-select,
+html.light #quick-ad-cta-select,
+body.light-theme .qa-cta-select,
+body.light-theme #quick-ad-cta-select,
+.qa-chooser-modal[data-qa-surface="light"] .qa-cta-select,
+.qa-chooser-modal[data-qa-surface="light"] #quick-ad-cta-select {
+  background-image:
+    linear-gradient(45deg, transparent 50%, #334155 50%),
+    linear-gradient(135deg, #334155 50%, transparent 50%) !important;
 }
 
 [data-theme="light"] .qa-url-input::placeholder,
@@ -318,9 +393,9 @@ body.light-theme .qa-url-input::placeholder,
 body.light-theme #quick-ad-custom-cta-input::placeholder,
 .qa-chooser-modal[data-qa-surface="light"] .qa-url-input::placeholder,
 .qa-chooser-modal[data-qa-surface="light"] #quick-ad-custom-cta-input::placeholder {
-  color: #475569;
-  -webkit-text-fill-color: #475569;
-  opacity: 1;
+  color: #475569 !important;
+  -webkit-text-fill-color: #475569 !important;
+  opacity: 1 !important;
 }
 
 [data-theme="light"] .qa-cta-select option,
@@ -331,37 +406,9 @@ body.light-theme .qa-cta-select option,
 body.light-theme #quick-ad-cta-select option,
 .qa-chooser-modal[data-qa-surface="light"] .qa-cta-select option,
 .qa-chooser-modal[data-qa-surface="light"] #quick-ad-cta-select option {
-  background-color: #ffffff;
-  color: #0f172a;
-  opacity: 1;
-}
-
-@media (prefers-color-scheme: light) {
-  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-url-input,
-  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-cta-select,
-  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-cta-select,
-  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-custom-cta-input {
-    background-color: #ffffff;
-    color: #0f172a;
-    -webkit-text-fill-color: #0f172a;
-    border-color: #94a3b8;
-    opacity: 1;
-    color-scheme: light;
-  }
-
-  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-url-input::placeholder,
-  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-custom-cta-input::placeholder {
-    color: #475569;
-    -webkit-text-fill-color: #475569;
-    opacity: 1;
-  }
-
-  .qa-chooser-modal:not([data-qa-surface="dark"]) .qa-cta-select option,
-  .qa-chooser-modal:not([data-qa-surface="dark"]) #quick-ad-cta-select option {
-    background-color: #ffffff;
-    color: #0f172a;
-    opacity: 1;
-  }
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  opacity: 1 !important;
 }
 
 #quick-ad-custom-cta-input.hidden,
