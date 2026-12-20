@@ -19,9 +19,13 @@ export const QUICK_AD_CTA_OPTIONS = Object.freeze([
 
 const CTA_MAP = new Map(QUICK_AD_CTA_OPTIONS.map((item) => [item.key, item]));
 
+function toWesternDigits(text = '') {
+  return String(text).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+}
+
 export function sanitizeCustomCtaLabel(rawLabel = '', maxLength = 40) {
   if (typeof rawLabel !== 'string' && typeof rawLabel !== 'number') return '';
-  const cleaned = String(rawLabel)
+  const cleaned = toWesternDigits(String(rawLabel))
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/<[^>]*>/g, '')
     .trim()
@@ -64,7 +68,7 @@ export function resolveQuickAdCta(ctaKey = 'open_app', lang = 'ar', customLabel 
 }
 
 export function escapeHtml(text = '') {
-  return String(text)
+  return toWesternDigits(String(text))
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -86,11 +90,12 @@ function normalizeHttpUrl(rawUrl = '') {
 }
 
 export function buildQuickAdSponsoredLine(brandUrl = '', lang = 'en') {
-  void lang;
+  const normalizedLang = lang === 'en' ? 'en' : 'ar';
   const resolvedUrl = normalizeHttpUrl(brandUrl) || getQuickAdBotDirectUrl();
   const safeHref = escapeHtml(resolvedUrl);
+  const label = normalizedLang === 'ar' ? 'منصة TG Ads' : 'TG Ads Platform';
 
-  return `<b><a href="${safeHref}">TG Ads Platform</a></b>`;
+  return `<b><a href="${safeHref}">${label}</a></b>`;
 }
 
 export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') {
@@ -105,9 +110,9 @@ export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') 
     normalizeTargetUrl(targetUrl || rawPayload?.targetUrl || fallback.targetUrl).url ||
     String(targetUrl || rawPayload?.targetUrl || fallback.targetUrl);
 
-  const title = String(rawPayload?.title || fallback.title).slice(0, 140);
-  const description = String(rawPayload?.description || '').slice(0, 260);
-  const siteName = String(rawPayload?.siteName || fallback.siteName).slice(0, 100);
+  const title = toWesternDigits(String(rawPayload?.title || fallback.title)).slice(0, 140);
+  const description = toWesternDigits(String(rawPayload?.description || '')).slice(0, 260);
+  const siteName = toWesternDigits(String(rawPayload?.siteName || fallback.siteName)).slice(0, 100);
   const hasRealContent = Boolean(mediaUrl || description || (title && title !== siteName));
 
   return {
@@ -120,7 +125,7 @@ export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') 
     mediaType: mediaUrl ? 'image' : 'none',
     siteName,
     targetUrl: resolvedTargetUrl,
-    fetchedAt: rawPayload?.fetchedAt || new Date().toISOString(),
+    fetchedAt: toWesternDigits(rawPayload?.fetchedAt || new Date().toISOString()),
   };
 }
 
@@ -155,7 +160,7 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
   if (normalizedUrl.ok) {
     rows.push([
       {
-        text: ctaLabel,
+        text: toWesternDigits(ctaLabel),
         url: normalizedUrl.url,
       },
     ]);
@@ -173,7 +178,7 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
       : input || {};
 
   if (typeof sourcePayload?.telegram?.text === 'string' && sourcePayload.telegram.text.trim()) {
-    return sourcePayload.telegram.text.trim();
+    return toWesternDigits(sourcePayload.telegram.text.trim());
   }
 
   const built = buildQuickAdPayload({
@@ -185,7 +190,7 @@ export function formatQuickAdCaption(input = {}, lang = 'ar') {
   });
 
   if (built.ok && built.payload?.telegram?.text) {
-    return built.payload.telegram.text;
+    return toWesternDigits(built.payload.telegram.text);
   }
 
   const brandUrl = sourcePayload?.brandUrl || getQuickAdBotDirectUrl();
