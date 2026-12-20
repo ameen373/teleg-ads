@@ -251,8 +251,6 @@ export function isBotMemberAuthorized(member) {
 
 export async function resolveTelegramChatPhotoUrl(chatInfo, fallbackUrl = "") {
   const safeFallback = String(fallbackUrl || "").trim();
-  if (safeFallback) return safeFallback;
-
   const fileId = chatInfo?.photo?.big_file_id || chatInfo?.photo?.small_file_id;
   if (!fileId || !BOT_TOKEN) return safeFallback;
 
