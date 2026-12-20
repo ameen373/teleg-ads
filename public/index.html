@@ -290,14 +290,14 @@
             <!-- حاوية وضع إعلان سريع (Quick Ad) - الرابط + الزر + المعاينة الحية الفورية -->
             <div id="quick-ad-step1-container" class="quick-ad-container hidden" style="position:relative; z-index:2; pointer-events:auto;">
               <div class="quick-ad-header mb-12">
-                <span class="quick-ad-badge" data-i18n="quick_ad_badge">Quick Ad</span>
+                <span class="quick-ad-badge" data-i18n="quick_ad_format_badge">Quick Ad</span>
                 <p class="hint-text" data-i18n="quick_ad_step1_hint">
                   Enter your target link only. TG Ads will automatically build a Telegram Sponsored-style ad card.
                 </p>
               </div>
 
               <div class="form-group" style="position:relative; z-index:2;">
-                <label for="quick-ad-target-url" data-i18n="quick_ad_url_label">Target URL</label>
+                <label for="quick-ad-target-url" data-i18n="quick_ad_target_url_label">Target URL</label>
                 <input
                   type="url"
                   id="quick-ad-target-url"
@@ -307,14 +307,14 @@
                   autocapitalize="none"
                   spellcheck="false"
                   style="position:relative; z-index:3; pointer-events:auto; touch-action:manipulation;"
-                  data-i18n-placeholder="quick_ad_url_placeholder"
-                  placeholder="https://t.me/... or https://example.com"
+                  data-i18n-placeholder="quick_ad_target_url_placeholder"
+                  placeholder="https://t.me/channel or https://example.com"
                 />
                 <div id="quick-ad-preview-status" class="hint-text mt-8"></div>
               </div>
 
               <div class="form-group" style="position:relative; z-index:2;">
-                <label for="quick-ad-cta-select" data-i18n="quick_ad_cta_label">Action Button Label</label>
+                <label for="quick-ad-cta-select" data-i18n="quick_ad_cta_label">Interactive Button Label</label>
                 <select
                   id="quick-ad-cta-select"
                   class="modern-input"
@@ -966,7 +966,7 @@
           <div class="nav-icon-wrap">
             <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l-.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
             <span id="badge-admin" class="nav-badge hidden">0</span>
           </div>
@@ -987,8 +987,8 @@
         <button id="btn-choose-standard-ad" type="button" class="quick-ad-option-card glass-panel ripple" data-ad-format="standard">
           <span class="quick-ad-option-icon">📝</span>
           <div class="quick-ad-option-text">
-            <strong data-i18n="quick_ad_option_standard_title">Custom Post Ad</strong>
-            <small data-i18n="quick_ad_option_standard_desc">Full ad builder with custom text, media, and button.</small>
+            <strong data-i18n="quick_ad_mode_standard_title">Custom Post Ad</strong>
+            <small data-i18n="quick_ad_mode_standard_desc">Full control over title, text, media, and interactive button.</small>
           </div>
           <span class="btn-arrow">›</span>
         </button>
@@ -996,8 +996,8 @@
         <button id="btn-choose-quick-ad" type="button" class="quick-ad-option-card quick-ad-option-featured glass-panel ripple" data-ad-format="quick_ad">
           <span class="quick-ad-option-icon">⚡</span>
           <div class="quick-ad-option-text">
-            <strong data-i18n="quick_ad_option_quick_title">Quick Ad (Telegram Sponsored Style)</strong>
-            <small data-i18n="quick_ad_option_quick_desc">Paste a link and pick a button — instant card preview.</small>
+            <strong data-i18n="quick_ad_mode_quick_title">Quick Ad</strong>
+            <small data-i18n="quick_ad_mode_quick_desc">Instant card with link and button only, auto preview, no manual copy.</small>
           </div>
           <span class="btn-arrow">›</span>
         </button>
