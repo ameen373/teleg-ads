@@ -68,7 +68,7 @@
   transform: scale(0.94);
 }
 
-/* أزرار اختيار نوع الإعلان: عمود واحد واضح وسهل اللمس */
+/* Single-column ad format selector for clear touch targets */
 .qa-chooser-grid {
   display: flex;
   flex-direction: column;
@@ -94,7 +94,7 @@
   transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
 
-/* أيقونة/شارة الزر في العمود الأول (تمتد على سطري العنوان والوصف) */
+/* Badge/icon in column 1 spanning title and description rows */
 .qa-mode-badge {
   grid-column: 1;
   grid-row: 1 / span 2;
@@ -128,7 +128,7 @@
   line-height: 1.4;
 }
 
-/* سهم تلقائي في نهاية الزر يدعم RTL و LTR */
+/* Directional chevron indicator supporting both RTL and LTR */
 .qa-mode-card::after {
   content: "‹";
   grid-column: 3;
@@ -170,7 +170,7 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   transform: scale(0.98);
 }
 
-/* تمييز الزر الثاني (Quick Ad) بلون مميز */
+/* Distinct accent for the second card (Quick Ad) */
 .qa-mode-card:nth-child(2) {
   border-color: rgba(16, 185, 129, 0.35);
   background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(16, 185, 129, 0.05));
@@ -215,9 +215,10 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   font-size: 0.86rem;
   font-weight: 600;
   margin-bottom: 6px;
+  text-align: start;
 }
 
-/* القيم الافتراضية للوضع الفاتح والداكن مع ضمان تباين النص والخلفية */
+/* Default light/dark input contrast with directional select caret */
 .qa-url-input,
 .qa-cta-select,
 #quick-ad-cta-select,
@@ -238,6 +239,7 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   font-size: 0.94rem;
   font-weight: 500;
   line-height: 1.4;
+  text-align: start;
   outline: none;
   appearance: none;
   -webkit-appearance: none;
@@ -286,7 +288,7 @@ html[dir="ltr"] #quick-ad-cta-select {
   box-shadow: 0 0 0 3px rgba(42, 171, 238, 0.22);
 }
 
-/* الوضع الداكن الصريح فقط */
+/* Explicit dark theme overrides */
 [data-theme="dark"] .qa-url-input,
 [data-theme="dark"] .qa-cta-select,
 [data-theme="dark"] #quick-ad-cta-select,
@@ -347,7 +349,7 @@ body.dark-theme #quick-ad-cta-select option,
   color: #f8fafc !important;
 }
 
-/* عزل الوضع الفاتح القسري ومنع تعارض styles.css و Telegram WebView */
+/* Explicit light theme isolation against styles.css and Telegram WebView */
 [data-theme="light"] .qa-url-input,
 [data-theme="light"] .qa-cta-select,
 [data-theme="light"] #quick-ad-cta-select,
@@ -420,6 +422,7 @@ body.light-theme #quick-ad-cta-select option,
   min-height: 20px;
   font-size: 0.82rem;
   color: var(--text-muted, #9fb0c7);
+  text-align: start;
 }
 
 .qa-status-text.is-error {
@@ -437,6 +440,7 @@ body.light-theme #quick-ad-cta-select option,
   font-size: 0.82rem;
   font-weight: 700;
   color: var(--text-muted, #9fb0c7);
+  text-align: start;
 }
 
 .qa-tg-card {
@@ -446,6 +450,8 @@ body.light-theme #quick-ad-cta-select option,
   background: #17212b;
   color: #e9eff5;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .qa-tg-media-wrap {
@@ -503,6 +509,8 @@ body.light-theme #quick-ad-cta-select option,
   font-size: 0.94rem;
   font-weight: 700;
   color: #f2f7fc;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .qa-tg-title[hidden] {
@@ -514,6 +522,8 @@ body.light-theme #quick-ad-cta-select option,
   font-size: 0.84rem;
   line-height: 1.45;
   color: #c8d6e5;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .qa-tg-actions {
@@ -527,6 +537,7 @@ body.light-theme #quick-ad-cta-select option,
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   width: 100%;
   padding: 10px 12px;
   border-radius: 10px;
@@ -542,6 +553,7 @@ body.light-theme #quick-ad-cta-select option,
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   width: 100%;
   padding: 7px 10px;
   border-radius: 9px;
@@ -549,12 +561,15 @@ body.light-theme #quick-ad-cta-select option,
   color: #9ab3c9;
   font-size: 0.78rem;
   text-decoration: none;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 /* Live Card Preview Host (#quick-ad-live-preview) */
 .quick-ad-preview-host {
   position: relative;
   z-index: 10;
+  text-align: start;
 }
 
 .quick-ad-sponsored-card {
@@ -564,6 +579,8 @@ body.light-theme #quick-ad-cta-select option,
   background: #17212b;
   color: #e9eff5;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .quick-ad-card-header {
@@ -617,12 +634,16 @@ body.light-theme #quick-ad-cta-select option,
   font-size: 0.94rem;
   font-weight: 700;
   color: #f2f7fc;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .quick-ad-card-desc {
   font-size: 0.84rem;
   line-height: 1.45;
   color: #c8d6e5;
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 
 .quick-ad-card-footer {
@@ -636,6 +657,7 @@ body.light-theme #quick-ad-cta-select option,
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   width: 100%;
   padding: 10px 12px;
   border-radius: 10px;
@@ -647,6 +669,7 @@ body.light-theme #quick-ad-cta-select option,
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   width: 100%;
   padding: 7px 10px;
   border-radius: 9px;
@@ -654,6 +677,43 @@ body.light-theme #quick-ad-cta-select option,
   color: #9ab3c9;
   font-size: 0.78rem;
   text-decoration: none;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* Explicit RTL/LTR card and inline element alignment rules */
+[dir="rtl"] .qa-tg-card,
+[dir="rtl"] .quick-ad-sponsored-card,
+[dir="rtl"] .qa-form-panel,
+[dir="rtl"] .qa-preview-panel {
+  direction: rtl;
+  text-align: right;
+}
+
+[dir="ltr"] .qa-tg-card,
+[dir="ltr"] .quick-ad-sponsored-card,
+[dir="ltr"] .qa-form-panel,
+[dir="ltr"] .qa-preview-panel {
+  direction: ltr;
+  text-align: left;
+}
+
+[dir="rtl"] .qa-url-input,
+[dir="rtl"] #quick-ad-custom-cta-input,
+[dir="rtl"] .qa-tg-title,
+[dir="rtl"] .qa-tg-desc,
+[dir="rtl"] .quick-ad-card-title,
+[dir="rtl"] .quick-ad-card-desc {
+  unicode-bidi: plaintext;
+}
+
+[dir="ltr"] .qa-url-input,
+[dir="ltr"] #quick-ad-custom-cta-input,
+[dir="ltr"] .qa-tg-title,
+[dir="ltr"] .qa-tg-desc,
+[dir="ltr"] .quick-ad-card-title,
+[dir="ltr"] .quick-ad-card-desc {
+  unicode-bidi: plaintext;
 }
 
 .qa-chooser-modal[data-qa-surface="light"] .qa-mode-card {
