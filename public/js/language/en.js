@@ -346,12 +346,18 @@ export const en = {
   mediaUploadSuccess: "✅ {type} uploaded successfully",
   errUploadMedia: "Failed to upload media file",
 
-  // Quick Ad - TG Ads
+  // Ad Chooser & Quick Ad - TG Ads
+  ad_chooser_title: "Choose Ad Format",
+  ad_chooser_subtitle: "Select how you want to create your campaign in TG Ads.",
+  custom_post_ad_title: "Custom Post Ad",
+  custom_post_ad_desc: "Full control over title, text, media, and interactive button.",
+  quick_ad_title: "Quick Ad",
+  quick_ad_desc: "Instant card with link and button only, auto preview, no manual copy.",
   quick_ad_chooser_title: "Choose Ad Format",
   quick_ad_chooser_subtitle: "Select how you want to create your campaign in TG Ads.",
-  quick_ad_mode_standard_title: "Custom Post (Full Ad)",
+  quick_ad_mode_standard_title: "Custom Post Ad",
   quick_ad_mode_standard_desc: "Full control over title, text, media, and interactive button.",
-  quick_ad_mode_quick_title: "Quick Ad (Telegram Ads)",
+  quick_ad_mode_quick_title: "Quick Ad",
   quick_ad_mode_quick_desc: "Instant card with link and button only, auto preview, no manual copy.",
   quick_ad_step1_title: "1. Link, Button & Preview",
   quick_ad_target_url_label: "Target URL",
