@@ -12,6 +12,7 @@ import {
   mapChannelRow,
   logSecurityEvent
 } from "../models.js";
+import { resolveTelegramChatPhotoUrl } from "../services/channelService.js";
 
 const SYNC_INTERVAL_HOURS = 24;
 const DEFAULT_BATCH_SIZE = Math.max(1, Number(VIEWS_SYNC_BATCH_SIZE) || 20);
@@ -333,6 +334,7 @@ async function syncSingleChannel(row, botInfo) {
   const nextUsername = String(chat.username || row.username || "")
     .replace(/^@/, "")
     .trim();
+  const nextPhotoUrl = await resolveTelegramChatPhotoUrl(chat, row.photo_url || "");
 
   let nextSubscribers = Math.max(0, Number(row.subscribers || 0));
   const countRes = await callTelegramApi("getChatMemberCount", {
@@ -386,21 +388,23 @@ async function syncSingleChannel(row, botInfo) {
       `UPDATE ${Tables.CHANNELS}
        SET title = $1,
            username = $2,
-           subscribers = $3,
-           subscribers_prev_24h = $4,
-           subscribers_delta_24h = $5,
+           photo_url = $3,
+           subscribers = $4,
+           subscribers_prev_24h = $5,
+           subscribers_delta_24h = $6,
            last_synced_at = NOW(),
-           is_bot_admin = $6,
-           bot_has_admin = $6,
-           permissions_verified = $6,
-           sync_status = $7,
-           status = $8,
-           updated_at = $9
-       WHERE id = $10
+           is_bot_admin = $7,
+           bot_has_admin = $7,
+           permissions_verified = $7,
+           sync_status = $8,
+           status = $9,
+           updated_at = $10
+       WHERE id = $11
        RETURNING *`,
       [
         nextTitle,
         nextUsername,
+        nextPhotoUrl,
         nextSubscribers,
         baseline24h,
         delta24h,
@@ -456,6 +460,7 @@ async function syncSingleChannel(row, botInfo) {
     channelId,
     title: nextTitle,
     username: nextUsername,
+    photoUrl: nextPhotoUrl,
     status: syncStatus,
     channelStatus: updated.row?.status || channel.status,
     isBotAdmin,
