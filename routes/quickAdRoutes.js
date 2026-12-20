@@ -63,6 +63,11 @@ function getCachedPreview(cacheKey) {
     previewCache.delete(cacheKey);
     return null;
   }
+  const cachedPreview = entry.value.preview;
+  const cachedMedia = cachedPreview.mediaUrl || cachedPreview.photoUrl || cachedPreview.imageUrl || null;
+  if (cachedPreview.isPrivateFallback && !cachedMedia) {
+    return null;
+  }
   return entry.value;
 }
 
@@ -95,10 +100,13 @@ function sanitizeErrorDetails(details) {
   return undefined;
 }
 
-function extractIncomingPreview(body = {}, targetUrl = '') {
+function mergeFetchedWithIncomingPreview(basePreview = {}, body = {}, targetUrl = '') {
   const rawPreview =
     body?.preview && typeof body.preview === 'object' ? body.preview : {};
-  const mediaUrl =
+
+  const fetchedMedia =
+    basePreview.mediaUrl ?? basePreview.photoUrl ?? basePreview.imageUrl ?? null;
+  const incomingMedia =
     rawPreview.mediaUrl ??
     rawPreview.photoUrl ??
     rawPreview.imageUrl ??
@@ -107,13 +115,32 @@ function extractIncomingPreview(body = {}, targetUrl = '') {
     body?.imageUrl ??
     null;
 
+  const fetchedTitle = String(basePreview.title || '').trim();
+  const incomingTitle = String(rawPreview.title ?? body?.title ?? '').trim();
+
+  const fetchedDesc = String(basePreview.description || '').trim();
+  const incomingDesc = String(
+    rawPreview.description ?? body?.description ?? body?.adText ?? ''
+  ).trim();
+
+  const resolvedMedia = fetchedMedia || incomingMedia || null;
+  const resolvedTitle = fetchedTitle || incomingTitle || '';
+  const resolvedDesc = fetchedDesc || incomingDesc || '';
+
+  const hasFetchedRealData = Boolean(fetchedMedia || fetchedDesc || fetchedTitle);
+  const resolvedFallbackFlag = hasFetchedRealData
+    ? false
+    : Boolean(basePreview.isPrivateFallback);
+
   return normalizeQuickAdPreviewPayload(
     {
       ...rawPreview,
-      title: rawPreview.title ?? body?.title ?? '',
-      description: rawPreview.description ?? body?.description ?? body?.adText ?? '',
-      mediaUrl,
-      photoUrl: mediaUrl,
+      ...basePreview,
+      title: resolvedTitle,
+      description: resolvedDesc,
+      mediaUrl: resolvedMedia,
+      photoUrl: resolvedMedia,
+      isPrivateFallback: resolvedFallbackFlag,
       targetUrl,
     },
     targetUrl
@@ -142,6 +169,7 @@ router.post('/preview', async (req, res) => {
     req.body?.customCtaLabel ?? req.body?.custom_cta_label ?? req.body?.ctaLabel ?? ''
   );
   const lang = req.body?.lang === 'en' ? 'en' : 'ar';
+  const forceRefresh = req.body?.forceRefresh === true;
 
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return res.status(400).json({
@@ -154,11 +182,11 @@ router.post('/preview', async (req, res) => {
 
   const normalizedUrlForCache = normalizeUrlForCacheKey(rawUrl);
   const cacheKey = `${lang}:${normalizedUrlForCache}`;
-  let previewResult = getCachedPreview(cacheKey);
+  let previewResult = forceRefresh ? null : getCachedPreview(cacheKey);
 
   if (!previewResult) {
     try {
-      previewResult = await fetchQuickAdPreview(rawUrl, { timeoutMs: 3600 });
+      previewResult = await fetchQuickAdPreview(rawUrl, { timeoutMs: 4500 });
     } catch (err) {
       previewResult = {
         ok: false,
@@ -216,14 +244,9 @@ router.post('/preview', async (req, res) => {
     };
   }
 
-  const mergedPreview = extractIncomingPreview(
-    {
-      ...req.body,
-      preview: {
-        ...basePreview,
-        ...(req.body?.preview && typeof req.body.preview === 'object' ? req.body.preview : {}),
-      },
-    },
+  const mergedPreview = mergeFetchedWithIncomingPreview(
+    basePreview,
+    req.body,
     basePreview.targetUrl
   );
 
