@@ -1,4 +1,4 @@
-// middlewares/authMiddleware.js
+// middlewares/authMiddleware.js - TG Ads authentication & authorization middleware
 import crypto from "crypto";
 import { USER_ROLES, roundMoney, logSecurityEvent } from "../models.js";
 import { BOT_TOKEN, config, isUserAdmin } from "../config/envConfig.js";
@@ -7,6 +7,12 @@ import { query, Tables } from "../config/neonConfig.js";
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+function normalizeSessionLanguage(rawLang) {
+  const clean = String(rawLang || "").trim().toLowerCase();
+  if (!clean) return "en";
+  return clean.startsWith("ar") ? "ar" : "en";
+}
 
 export function verifyTelegramWebAppData(initData) {
   if (!initData || typeof initData !== "string" || !BOT_TOKEN) return null;
@@ -77,6 +83,7 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
 
   const telegramUserId = String(verifiedUser.id).trim();
   const isEnvAdmin = isUserAdmin(telegramUserId);
+  const rawLanguage = verifiedUser.language_code || "en";
 
   const dbUser = await ensureUserDoc(telegramUserId, {
     telegram_user_id: telegramUserId,
@@ -84,18 +91,23 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
     username: verifiedUser.username || "",
     firstName: verifiedUser.first_name || "",
     lastName: verifiedUser.last_name || "",
-    languageCode: verifiedUser.language_code || "en"
+    languageCode: rawLanguage
   });
 
   const isDbAdmin = Boolean(
     dbUser && (dbUser.isAdmin === true || dbUser.role === USER_ROLES.ADMIN)
   );
   const effectiveIsAdmin = Boolean(isEnvAdmin && isDbAdmin);
+  const sessionLanguage = normalizeSessionLanguage(
+    dbUser?.languageCode || dbUser?.language_code || rawLanguage
+  );
 
   req.tgUser = verifiedUser;
   req.telegramUserId = telegramUserId;
   req.uid = telegramUserId;
   req.userRecord = dbUser;
+  req.userLanguage = sessionLanguage;
+  req.languageCode = sessionLanguage;
   req.userRole = effectiveIsAdmin ? USER_ROLES.ADMIN : USER_ROLES.USER;
   req.isOwner = effectiveIsAdmin;
   req.isAdmin = effectiveIsAdmin;
