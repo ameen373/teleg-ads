@@ -154,11 +154,15 @@ function normalizeClientPreview(rawPreview, safeTargetUrl) {
   })();
   const src = rawPreview && typeof rawPreview === 'object' ? rawPreview : {};
   const mediaUrl = resolvePreviewMediaUrl(src) || null;
+  const title = String(src.title || '').trim().slice(0, 140);
+  const description = String(src.description || '').trim().slice(0, 260);
+  const hasRealContent = Boolean(mediaUrl || description || (title && title !== host));
+
   return {
     sourceType: String(src.sourceType || (mediaUrl ? 'og_media' : 'fallback_private')),
-    isPrivateFallback: Boolean(src.isPrivateFallback ?? !mediaUrl),
-    title: String(src.title || host).slice(0, 140),
-    description: String(src.description || '').slice(0, 260),
+    isPrivateFallback: hasRealContent ? false : Boolean(src.isPrivateFallback ?? true),
+    title: title || host,
+    description,
     mediaUrl,
     photoUrl: mediaUrl,
     mediaType: mediaUrl ? 'image' : 'none',
@@ -258,7 +262,6 @@ function updateLiveCardPreview() {
   const preview = quickAdState.preview;
   const mediaUrl = resolvePreviewMediaUrl(preview);
   const brandText = translate('quick_ad_brand_badge', 'TG Ads', 'TG Ads');
-  const whatText = translate('quick_ad_what_is_this', 'ما هذا؟', 'What is this?');
 
   const card = document.createElement('div');
   card.className = 'quick-ad-sponsored-card';
@@ -273,14 +276,7 @@ function updateLiveCardPreview() {
   brandLink.rel = 'noopener noreferrer';
   brandLink.textContent = brandText;
 
-  const whatLink = document.createElement('a');
-  whatLink.className = 'quick-ad-what-link';
-  whatLink.href = botUrl;
-  whatLink.target = '_blank';
-  whatLink.rel = 'noopener noreferrer';
-  whatLink.textContent = whatText;
-
-  header.append(brandLink, whatLink);
+  header.append(brandLink);
   card.appendChild(header);
 
   if (mediaUrl) {
@@ -297,31 +293,28 @@ function updateLiveCardPreview() {
   const body = document.createElement('div');
   body.className = 'quick-ad-card-body';
 
-  if (preview?.title && !preview?.isPrivateFallback) {
+  if (preview?.title) {
     const titleEl = document.createElement('div');
     titleEl.className = 'quick-ad-card-title';
     titleEl.textContent = preview.title;
     body.appendChild(titleEl);
   }
 
-  const descEl = document.createElement('div');
-  descEl.className = 'quick-ad-card-desc';
   if (preview?.description) {
+    const descEl = document.createElement('div');
+    descEl.className = 'quick-ad-card-desc';
     descEl.textContent = preview.description;
-  } else if (preview?.isPrivateFallback) {
-    descEl.textContent = translate(
-      'quick_ad_private_fallback_desc',
-      'بطاقة رابط مباشر بدون نص إضافي.',
-      'Direct destination link card.'
-    );
-  } else {
+    body.appendChild(descEl);
+  } else if (!preview) {
+    const descEl = document.createElement('div');
+    descEl.className = 'quick-ad-card-desc';
     descEl.textContent = translate(
       'quick_ad_preview_placeholder',
       'أدخل الرابط المستهدف لعرض المعاينة الحية تلقائياً.',
       'Enter a target URL to load the live card preview.'
     );
+    body.appendChild(descEl);
   }
-  body.appendChild(descEl);
 
   const footer = document.createElement('div');
   footer.className = 'quick-ad-card-footer';
@@ -333,14 +326,7 @@ function updateLiveCardPreview() {
   ctaBtn.rel = 'noopener noreferrer';
   ctaBtn.textContent = ctaLabel;
 
-  const metaBtn = document.createElement('a');
-  metaBtn.className = 'quick-ad-meta-link';
-  metaBtn.href = botUrl;
-  metaBtn.target = '_blank';
-  metaBtn.rel = 'noopener noreferrer';
-  metaBtn.textContent = `${brandText} · ${whatText}`;
-
-  footer.append(ctaBtn, metaBtn);
+  footer.append(ctaBtn);
   body.appendChild(footer);
   card.appendChild(body);
 
@@ -371,7 +357,7 @@ function resolvePreviewErrorMessage(responseStatus, errorCode, errorKey) {
   return translate('quick_ad_err_preview_generic', 'تعذر جلب المعاينة حالياً، يمكنك المتابعة.', 'Unable to fetch preview right now; you can still continue.');
 }
 
-function applyFallbackPreview(safeTargetUrl, customCtaLabel, statusCode, errorCode, errorKey, message) {
+function applyFallbackPreview(safeTargetUrl, customCtaLabel, statusCode, errorCode, errorKey, message, isError = true) {
   const fallbackPreview = normalizeClientPreview(
     {
       sourceType: 'fallback_client',
@@ -397,33 +383,19 @@ function applyFallbackPreview(safeTargetUrl, customCtaLabel, statusCode, errorCo
     },
   };
 
-  setStatus(message, false);
+  setStatus(message, isError);
   updateLiveCardPreview();
 }
 
-export async function requestQuickAdPreview(rawUrl) {
+export async function requestQuickAdPreview(rawUrl, options = {}) {
   const trimmed = String(rawUrl || '').trim();
   const normalizedForRequest = normalizeTargetUrlForPreview(trimmed);
   const normalizedUrl = normalizeUrlForComparison(normalizedForRequest);
+  const urlChanged = Boolean(lastRequestedUrlNormalized && normalizedUrl !== lastRequestedUrlNormalized);
 
-  if (lastRequestedUrlNormalized && normalizedUrl !== lastRequestedUrlNormalized) {
-    if (quickAdState.preview) {
-      quickAdState.preview = {
-        ...quickAdState.preview,
-        mediaUrl: null,
-        photoUrl: null,
-        mediaType: 'none',
-      };
-    }
-    if (quickAdState.cardPayload) {
-      quickAdState.cardPayload = {
-        ...quickAdState.cardPayload,
-        preview: quickAdState.preview,
-        telegram: quickAdState.cardPayload.telegram
-          ? { ...quickAdState.cardPayload.telegram, photoUrl: null }
-          : undefined,
-      };
-    }
+  if (urlChanged) {
+    quickAdState.preview = null;
+    quickAdState.cardPayload = null;
   }
   lastRequestedUrlNormalized = normalizedUrl;
 
@@ -466,13 +438,9 @@ export async function requestQuickAdPreview(rawUrl) {
   const safeTarget = sanitizeHttpUrl(normalizedForRequest);
   const effectiveTargetUrl = safeTarget !== '#' ? safeTarget : normalizedForRequest || trimmed;
   const customCtaLabel = String(quickAdState.customCtaLabel || '').trim() || null;
+  const forceRefresh = Boolean(options.forceRefresh || urlChanged);
 
   try {
-    const sameUrlAsPreview =
-      quickAdState.preview &&
-      normalizeUrlForComparison(quickAdState.preview.targetUrl || quickAdState.targetUrl) === normalizedUrl;
-    const existingMediaUrl = sameUrlAsPreview ? resolvePreviewMediaUrl(quickAdState.preview) : '';
-
     const response = await fetch('/api/quick-ads/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -482,13 +450,7 @@ export async function requestQuickAdPreview(rawUrl) {
         ctaKey: quickAdState.ctaKey,
         customCtaLabel,
         lang,
-        preview: sameUrlAsPreview && quickAdState.preview
-          ? {
-              ...quickAdState.preview,
-              mediaUrl: existingMediaUrl || null,
-              photoUrl: existingMediaUrl || null,
-            }
-          : undefined,
+        forceRefresh,
       }),
     });
 
@@ -521,7 +483,7 @@ export async function requestQuickAdPreview(rawUrl) {
       }
 
       const fallbackMsg = resolvePreviewErrorMessage(response.status, errorCode, errorKey);
-      applyFallbackPreview(effectiveTargetUrl, customCtaLabel, response.status, errorCode, errorKey, fallbackMsg);
+      applyFallbackPreview(effectiveTargetUrl, customCtaLabel, response.status, errorCode, errorKey, fallbackMsg, true);
       return null;
     }
 
@@ -588,7 +550,7 @@ export async function requestQuickAdPreview(rawUrl) {
           'Unable to fetch preview due to a network error; you can continue with the default card.'
         );
 
-    applyFallbackPreview(effectiveTargetUrl, customCtaLabel, 'network_error', errorCode, errorKey, fallbackMsg);
+    applyFallbackPreview(effectiveTargetUrl, customCtaLabel, 'network_error', errorCode, errorKey, fallbackMsg, true);
     return null;
   } finally {
     if (activeAbortController === controller) {
@@ -762,20 +724,16 @@ export function initQuickAdModule(hooks = {}) {
     urlInput?.addEventListener('input', (event) => {
       const val = event.target.value;
       const normalized = normalizeUrlForComparison(val);
-      if (lastRequestedUrlNormalized && normalized !== lastRequestedUrlNormalized && quickAdState.preview) {
-        quickAdState.preview = {
-          ...quickAdState.preview,
-          mediaUrl: null,
-          photoUrl: null,
-          mediaType: 'none',
-        };
+      if (lastRequestedUrlNormalized && normalized !== lastRequestedUrlNormalized) {
+        quickAdState.preview = null;
+        quickAdState.cardPayload = null;
       }
       quickAdState.targetUrl = val;
       updateLiveCardPreview();
 
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        requestQuickAdPreview(val);
+        requestQuickAdPreview(val, { forceRefresh: true });
       }, 420);
     });
 
@@ -784,12 +742,6 @@ export function initQuickAdModule(hooks = {}) {
       quickAdState.ctaKey = event.target.value || 'open_app';
       syncCustomCtaInputVisibility();
       updateLiveCardPreview();
-      if (quickAdState.targetUrl.trim()) {
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          requestQuickAdPreview(quickAdState.targetUrl);
-        }, 120);
-      }
     });
 
     customCtaInput?.addEventListener('change', handleCustomCtaChangeOrInput);
