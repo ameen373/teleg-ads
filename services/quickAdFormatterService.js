@@ -85,15 +85,12 @@ function normalizeHttpUrl(rawUrl = '') {
   }
 }
 
-export function buildQuickAdSponsoredLine(brandUrl = '', lang = 'ar') {
-  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+export function buildQuickAdSponsoredLine(brandUrl = '', lang = 'en') {
+  void lang;
   const resolvedUrl = normalizeHttpUrl(brandUrl) || getQuickAdBotDirectUrl();
   const safeHref = escapeHtml(resolvedUrl);
 
-  if (normalizedLang === 'en') {
-    return `<b><a href="${safeHref}">TG Ads Platform</a></b>`;
-  }
-  return `<b><a href="${safeHref}">منصة TG Ads</a></b>`;
+  return `<b><a href="${safeHref}">TG Ads Platform</a></b>`;
 }
 
 export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') {
