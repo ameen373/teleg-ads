@@ -805,6 +805,22 @@ export async function bootstrapApp() {
     });
   }
 
+  if (typeof window !== "undefined" && !window.TGADS_APP_SELECT_CHANNEL_BOUND) {
+    window.TGADS_APP_SELECT_CHANNEL_BOUND = true;
+    const handleSelectCampaignChannel = () => {
+      if (typeof activateSection === "function") {
+        activateSection("section-campaigns");
+      }
+      requestAnimationFrame(() => {
+        if (typeof updateActiveNavPill === "function") {
+          updateActiveNavPill();
+        }
+      });
+    };
+    window.addEventListener("telega:select-campaign-channel", handleSelectCampaignChannel);
+    window.addEventListener("tg-ads:select-campaign-channel", handleSelectCampaignChannel);
+  }
+
   if (typeof activateSection === "function") {
     document.querySelectorAll(".nav-btn").forEach((btn) => {
       if (btn.dataset.sectionBound) return;
