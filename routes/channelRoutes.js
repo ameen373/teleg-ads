@@ -621,14 +621,24 @@ router.post(
 
     if (BOT_TOKEN && data.chatId) {
       try {
-        const snapshot = await fetchTelegramChannelSnapshot(data.chatId, null, photoUrl);
+        const snapshot = await fetchTelegramChannelSnapshot(
+          data.chatId,
+          null,
+          photoUrl,
+          { forceRefresh: true }
+        );
         subscribers = snapshot.subscribers;
         title = snapshot.chatInfo.title || title;
         username = String(snapshot.chatInfo.username || "").trim().replace(/^@/, "");
         chatType = snapshot.chatInfo.type || "channel";
         botHasAdmin = snapshot.botHasAdmin;
         photoUrl = snapshot.photoUrl || photoUrl;
-      } catch {}
+      } catch (err) {
+        console.warn(
+          `[TG Ads /channels/configure snapshot warning] (channel=${data.id}, chatId=${data.chatId}):`,
+          err?.message || err
+        );
+      }
     }
 
     const effectiveOwner = ownerId || req.uid;
