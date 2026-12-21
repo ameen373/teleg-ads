@@ -99,7 +99,6 @@ export const en = {
   step2NextBtn: "Next: Confirm Addition",
   saveChannelBtn: "Confirm and Save Channel",
   step3BackBtn: "Back to Edit Details",
-  btnPublishHere: "Publish Here",
   selectLanguagePlaceholder: "Select Language",
   selectCategoryPlaceholder: "Select Category",
   selectPricePlaceholder: "Select Price",
