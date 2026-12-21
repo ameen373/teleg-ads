@@ -1,4 +1,4 @@
-import { t, getLang } from "/js/language/i18n.js";
+import { t, getLang, formatNumberEn, normalizeLatinDigits } from "/js/language/i18n.js";
 import { showToast, showOnlyPanel } from "/js/modules/ui.js";
 import {
   requestApi,
@@ -837,7 +837,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   }
 
   function getFilteredWizardChannels() {
-    const budget = Number(budgetInput?.value || 0);
+    const budget = Number(normalizeLatinDigits(budgetInput?.value || "0"));
     const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
     if (isOpenTarget) {
       return [...verifiedChannelsCache];
@@ -846,8 +846,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const selectedLang = String(targetLangSelect?.value || "all").trim().toLowerCase();
     const selectedCat = String(targetCatSelect?.value || "all").trim().toLowerCase();
 
-    const rawMin = Number(minPriceInput?.value);
-    const rawMax = Number(maxPriceInput?.value);
+    const rawMin = Number(normalizeLatinDigits(minPriceInput?.value ?? ""));
+    const rawMax = Number(normalizeLatinDigits(maxPriceInput?.value ?? ""));
     const minCpm = Number.isFinite(rawMin) && minPriceInput?.value !== "" ? rawMin : 0;
     const maxCpm = Number.isFinite(rawMax) && maxPriceInput?.value !== "" ? rawMax : Infinity;
 
@@ -890,7 +890,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
   }
 
   function syncBudgetAndBalanceState() {
-    const budget = Number(budgetInput?.value || 0);
+    const budget = Number(normalizeLatinDigits(budgetInput?.value || "0"));
     const isOver1000 = budget > 1000;
 
     openTargetingBanner?.classList.toggle("hidden", !isOver1000);
@@ -978,7 +978,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
               <div style="min-width:0;">
                 <strong style="font-size:0.9rem;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayTitle)}</strong>
                 <div class="hint-text" style="font-size:0.78rem;">
-                  ${Number(ch.subscribers || 0).toLocaleString()} ${escapeHtml(subscribersWord)} • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
+                  ${formatNumberEn(ch.subscribers || 0)} ${escapeHtml(subscribersWord)} • $${Number(ch.cpmPrice || 1).toFixed(2)} CPM • ${escapeHtml(ch.language || "")} • ${escapeHtml(ch.category || "")}
                 </div>
               </div>
             </div>
@@ -1003,7 +1003,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const bodyText = isQuick
       ? quickData.description || quickData.targetUrl || "..."
       : contentInput?.value?.trim() || "...";
-    const budget = Number(budgetInput?.value || 0);
+    const budget = Number(normalizeLatinDigits(budgetInput?.value || "0"));
     const rewardInfo = resolveBudgetRewardSummary({}, budget, 0, budget);
     const btnLabel = getSelectedButtonLabel();
     const btnLink = isQuick
@@ -1011,8 +1011,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
       : btnUrl?.value?.trim() ||
         safeTranslate("autoPublisherReferralLink", "Automatic publisher referral link");
     const isOpenTarget = Boolean(openTargetCheckbox?.checked && budget > 1000);
-    const minCpm = Number(minPriceInput?.value || 1).toFixed(2);
-    const maxCpm = Number(maxPriceInput?.value || 3).toFixed(2);
+    const minCpm = Number(normalizeLatinDigits(minPriceInput?.value || "1")).toFixed(2);
+    const maxCpm = Number(normalizeLatinDigits(maxPriceInput?.value || "3")).toFixed(2);
     const langText =
       targetLangSelect?.options[targetLangSelect.selectedIndex]?.text ||
       safeTranslate("allLanguages", "All Languages");
@@ -1161,7 +1161,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
 
     if (stepNumber === 2) {
-      const budget = Number(budgetInput?.value || 0);
+      const budget = Number(normalizeLatinDigits(budgetInput?.value || "0"));
       if (Number.isNaN(budget) || budget < 1) {
         showToast(
           safeTranslate("enterValidBudgetMin1", "Please enter a valid budget of at least $1.00 USDT")
@@ -1169,8 +1169,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
         budgetInput?.focus();
         return false;
       }
-      const minP = Number(minPriceInput?.value || 1);
-      const maxP = Number(maxPriceInput?.value || 3);
+      const minP = Number(normalizeLatinDigits(minPriceInput?.value || "1"));
+      const maxP = Number(normalizeLatinDigits(maxPriceInput?.value || "3"));
       if (!openTargetCheckbox?.checked && minP > maxP) {
         showToast(
           safeTranslate("minCpmLessThanMaxCpm", "Minimum CPM price must be less than or equal to maximum")
@@ -1241,10 +1241,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const adText = isQuick
       ? quickData.description || quickData.targetUrl
       : contentInput?.value?.trim() || "";
-    const budget = Number(budgetInput?.value || 0);
+    const budget = Number(normalizeLatinDigits(budgetInput?.value || "0"));
     const openTargeting = Boolean(openTargetCheckbox?.checked && budget > 1000);
-    const minPrice = Number(minPriceInput?.value || 1);
-    const maxPrice = Number(maxPriceInput?.value || 3);
+    const minPrice = Number(normalizeLatinDigits(minPriceInput?.value || "1"));
+    const maxPrice = Number(normalizeLatinDigits(maxPriceInput?.value || "3"));
     const langVal = targetLangSelect?.value || "all";
     const catVal = targetCatSelect?.value || "all";
     const buttonText = getSelectedButtonLabel();
@@ -1708,8 +1708,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
             </div>
             ${campaignMediaHtml}
             <p class="hint-text">
-              👁️ ${viewsLabel}: <strong>${totalViews.toLocaleString()}</strong> |
-              📢 ${channelsLabel}: <strong>${channelsPublished}</strong>
+              👁️ ${viewsLabel}: <strong>${formatNumberEn(totalViews)}</strong> |
+              📢 ${channelsLabel}: <strong>${formatNumberEn(channelsPublished)}</strong>
             </p>
             <p class="hint-text">
               💰 ${remainingLabel}: <strong>$${remainingBudget.toFixed(2)}</strong> / $${totalBudget.toFixed(2)} |
@@ -1777,7 +1777,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
       btn.dataset.bound = "true";
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id") || "";
-        const addBudget = Number(document.getElementById(`topup-${id}`)?.value || 0);
+        const rawTopup = document.getElementById(`topup-${id}`)?.value ?? "0";
+        const addBudget = Number(normalizeLatinDigits(rawTopup));
         try {
           let res;
           if (typeof apiService?.resumeCampaign === "function") {
@@ -2139,7 +2140,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
                 ${avatarHtml}
                 <div style="min-width:0;">
                   <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeTitle}</strong>
-                  <div class="hint-text" style="font-size:0.8rem;">${safeUser ? `${safeUser} • ` : ""}${subscribers.toLocaleString()} ${subscribersWord}</div>
+                  <div class="hint-text" style="font-size:0.8rem;">${safeUser ? `${safeUser} • ` : ""}${formatNumberEn(subscribers)} ${subscribersWord}</div>
                 </div>
               </div>
               <span class="pill" style="flex-shrink:0;">$${cpmPrice.toFixed(2)} CPM</span>
@@ -2231,7 +2232,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
                 <span class="pill">${escapeHtml(dateStr)}</span>
               </div>
               <p class="hint-text">
-                👁️ ${countedViewsLabel}: <strong>${Number(l?.countedViews || 0).toLocaleString()}</strong> |
+                👁️ ${countedViewsLabel}: <strong>${formatNumberEn(l?.countedViews || 0)}</strong> |
                 💵 ${settlementLabel}: <strong>$${Number(l?.settledAmount || 0).toFixed(2)}</strong>
               </p>
             </div>
