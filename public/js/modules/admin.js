@@ -100,6 +100,27 @@ function resolveActorId() {
   return "";
 }
 
+function hasAdminPrivilegeHint(apiServiceOrCtx, ignoredIsOwnerArg, options = {}) {
+  if (Boolean(getAdminKey())) return true;
+  if (ignoredIsOwnerArg === true) return true;
+
+  if (apiServiceOrCtx && typeof apiServiceOrCtx === "object") {
+    if (apiServiceOrCtx.isAdmin === true || apiServiceOrCtx.isOwner === true) return true;
+    if (String(apiServiceOrCtx.role || "").toLowerCase() === "admin") return true;
+    if (apiServiceOrCtx.api && typeof apiServiceOrCtx.api === "object") {
+      if (apiServiceOrCtx.api.isAdmin === true || apiServiceOrCtx.api.isOwner === true) return true;
+      if (String(apiServiceOrCtx.api.adminKey || "").trim()) return true;
+    }
+  }
+
+  if (options && typeof options === "object") {
+    if (options.isAdmin === true || options.isOwner === true) return true;
+    if (String(options.adminKey || "").trim()) return true;
+  }
+
+  return false;
+}
+
 function lockAdminSurface() {
   serverVerifiedAdmin = false;
   activeAdminPanel = null;
@@ -1070,6 +1091,11 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   }
 
   closeAdminPanels();
+
+  if (!hasAdminPrivilegeHint(apiServiceOrCtx, _ignoredIsOwnerArg, options)) {
+    lockAdminSurface();
+    return { renderAdminPanel, loadAndRenderAdminPending };
+  }
 
   const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
   if (!isAuthorized) {
