@@ -14,6 +14,72 @@ function normalizeSessionLanguage(rawLang) {
   return clean.startsWith("ar") ? "ar" : "en";
 }
 
+function verifyTelegramWebAppDataDetailed(initData) {
+  if (!initData || typeof initData !== "string") {
+    return { user: null, reason: "MISSING_INIT_DATA" };
+  }
+  if (!BOT_TOKEN) {
+    return { user: null, reason: "MISSING_BOT_TOKEN" };
+  }
+  try {
+    const urlParams = new URLSearchParams(initData);
+    const hash = urlParams.get("hash");
+    const authDateRaw = urlParams.get("auth_date");
+
+    if (!hash || !authDateRaw) {
+      return { user: null, reason: "MISSING_HASH_OR_AUTH_DATE" };
+    }
+
+    const authDateSeconds = Number(authDateRaw);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(authDateSeconds) || authDateSeconds <= 0) {
+      return { user: null, reason: "INVALID_AUTH_DATE" };
+    }
+    if (nowSeconds - authDateSeconds > config.initDataMaxAgeSeconds) {
+      return { user: null, reason: "EXPIRED_AUTH_DATE" };
+    }
+    if (authDateSeconds - nowSeconds > 300) {
+      return { user: null, reason: "FUTURE_AUTH_DATE" };
+    }
+
+    urlParams.delete("hash");
+    const dataCheckString = Array.from(urlParams.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, val]) => `${key}=${val}`)
+      .join("\n");
+
+    const secretKey = crypto
+      .createHmac("sha256", "WebAppData")
+      .update(BOT_TOKEN)
+      .digest();
+
+    const calculatedHash = crypto
+      .createHmac("sha256", secretKey)
+      .update(dataCheckString)
+      .digest("hex");
+
+    const hashBuf = Buffer.from(hash, "hex");
+    const calcBuf = Buffer.from(calculatedHash, "hex");
+    if (hashBuf.length !== calcBuf.length || !crypto.timingSafeEqual(hashBuf, calcBuf)) {
+      return { user: null, reason: "INVALID_HASH" };
+    }
+
+    const userRaw = urlParams.get("user");
+    if (!userRaw) {
+      return { user: null, reason: "MISSING_USER" };
+    }
+
+    const parsedUser = JSON.parse(userRaw);
+    if (!parsedUser || !parsedUser.id) {
+      return { user: null, reason: "MISSING_USER" };
+    }
+
+    return { user: parsedUser, reason: null };
+  } catch {
+    return { user: null, reason: "PARSE_ERROR" };
+  }
+}
+
 export function verifyTelegramWebAppData(initData) {
   if (!initData || typeof initData !== "string" || !BOT_TOKEN) return null;
   try {
@@ -70,13 +136,14 @@ export function verifyTelegramWebAppData(initData) {
 
 export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
   const initData = req.headers["x-telegram-init-data"];
-  const verifiedUser = verifyTelegramWebAppData(initData);
+  const { user: verifiedUser, reason } = verifyTelegramWebAppDataDetailed(initData);
 
   if (!verifiedUser || !verifiedUser.id) {
     await logSecurityEvent("UNVERIFIED_ACCESS_ATTEMPT", {
       ip: req.ip,
-      path: req.path,
-      method: req.method
+      path: req.originalUrl || req.path,
+      method: req.method,
+      reason: reason || "MISSING_USER"
     });
     return res.status(401).json({ error: "Unauthorized or expired Telegram session" });
   }
