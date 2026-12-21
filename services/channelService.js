@@ -273,13 +273,14 @@ export async function fetchTelegramChannelSnapshot(
 ) {
   const key = String(chatId ?? "");
   const forceRefresh = Boolean(options?.forceRefresh);
+  const safeExistingPhotoUrl = String(existingPhotoUrl || "").trim();
 
   if (!forceRefresh) {
     const cached = getCachedSnapshot(key);
     if (cached) {
       return {
         ...cached,
-        photoUrl: existingPhotoUrl || cached.photoUrl || ""
+        photoUrl: safeExistingPhotoUrl || cached.photoUrl || ""
       };
     }
   }
@@ -290,7 +291,9 @@ export async function fetchTelegramChannelSnapshot(
     if (cached) {
       return {
         ...cached,
-        photoUrl: existingPhotoUrl || cached.photoUrl || "",
+        photoUrl: forceRefresh
+          ? cached.photoUrl || safeExistingPhotoUrl || ""
+          : safeExistingPhotoUrl || cached.photoUrl || "",
         fromCooldownCache: true
       };
     }
@@ -303,7 +306,14 @@ export async function fetchTelegramChannelSnapshot(
   }
 
   if (inFlightSnapshots.has(key)) {
-    return inFlightSnapshots.get(key);
+    const sharedSnapshot = await inFlightSnapshots.get(key);
+    if (!sharedSnapshot) return sharedSnapshot;
+    return {
+      ...sharedSnapshot,
+      photoUrl: forceRefresh
+        ? sharedSnapshot.photoUrl || safeExistingPhotoUrl || ""
+        : safeExistingPhotoUrl || sharedSnapshot.photoUrl || ""
+    };
   }
 
   const task = (async () => {
@@ -314,14 +324,18 @@ export async function fetchTelegramChannelSnapshot(
         telegramApi("getChat", { chat_id: chatId }),
         telegramApi("getChatMemberCount", { chat_id: chatId })
       ]);
-      const photoUrl = await resolveTelegramChatPhotoUrl(chatInfo, existingPhotoUrl);
+      const resolvedPhotoUrl = await resolveTelegramChatPhotoUrl(chatInfo, "");
+      const photoUrl = resolvedPhotoUrl || safeExistingPhotoUrl || "";
       const snapshot = {
         chatInfo,
         subscribers: Number(memberCount || 0),
         botHasAdmin: isBotMemberAuthorized(member),
         photoUrl
       };
-      setCachedSnapshot(key, snapshot);
+      setCachedSnapshot(key, {
+        ...snapshot,
+        photoUrl: resolvedPhotoUrl || safeExistingPhotoUrl || ""
+      });
       return snapshot;
     } catch (err) {
       recordChannelCooldownFromError(key, err);
