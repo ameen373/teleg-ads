@@ -99,7 +99,6 @@ export const ar = {
   step2NextBtn: "التالي: تأكيد الإضافة",
   saveChannelBtn: "تأكيد وحفظ القناة",
   step3BackBtn: "العودة لتعديل البيانات",
-  btnPublishHere: "نشر هنا",
   selectLanguagePlaceholder: "اختر اللغة",
   selectCategoryPlaceholder: "اختر التصنيف",
   selectPricePlaceholder: "اختر السعر",
