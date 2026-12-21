@@ -1,6 +1,6 @@
 /* ============================================================================
    TG Ads Stylesheet: Quick Ad Mode Selector & Sponsored Ads Live Card
-   Supports Arabic (RTL) and English (LTR) without colliding with core styles
+   Supports RTL (Arabic, Urdu) and LTR (English, CJK, Indic) without colliding with core styles
    ============================================================================ */
 
 .qa-chooser-backdrop {
@@ -28,6 +28,7 @@
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
   color: var(--text-primary, #f4f7fb);
+  font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Noto Sans JP", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Telugu", "Noto Nastaliq Urdu", "Noto Naskh Arabic", sans-serif);
 }
 
 .qa-chooser-header {
@@ -89,6 +90,7 @@
   border: 1.5px solid rgba(42, 171, 238, 0.28);
   background: linear-gradient(135deg, rgba(42, 171, 238, 0.14), rgba(42, 171, 238, 0.05));
   color: inherit;
+  font-family: inherit;
   cursor: pointer;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
@@ -118,6 +120,7 @@
   font-size: 1rem;
   font-weight: 700;
   line-height: 1.3;
+  unicode-bidi: plaintext;
 }
 
 .qa-mode-desc {
@@ -126,6 +129,7 @@
   font-size: 0.83rem;
   color: var(--text-muted, #9fb0c7);
   line-height: 1.4;
+  unicode-bidi: plaintext;
 }
 
 /* Directional chevron indicator supporting both RTL and LTR */
@@ -208,6 +212,7 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Noto Sans JP", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Telugu", "Noto Nastaliq Urdu", "Noto Naskh Arabic", sans-serif);
 }
 
 .qa-field-label {
@@ -236,6 +241,7 @@ html[dir="ltr"] .qa-mode-card:hover::after {
   color: #0f172a;
   -webkit-text-fill-color: #0f172a;
   opacity: 1;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Noto Sans JP", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Telugu", "Noto Nastaliq Urdu", "Noto Naskh Arabic", sans-serif;
   font-size: 0.94rem;
   font-weight: 500;
   line-height: 1.4;
@@ -434,6 +440,7 @@ body.light-theme #quick-ad-cta-select option,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Noto Sans JP", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Telugu", "Noto Nastaliq Urdu", "Noto Naskh Arabic", sans-serif);
 }
 
 .qa-preview-heading {
@@ -450,6 +457,7 @@ body.light-theme #quick-ad-cta-select option,
   background: #17212b;
   color: #e9eff5;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Noto Sans JP", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Telugu", "Noto Nastaliq Urdu", "Noto Naskh Arabic", sans-serif;
   text-align: start;
   unicode-bidi: plaintext;
 }
@@ -547,6 +555,7 @@ body.light-theme #quick-ad-cta-select option,
   font-weight: 700;
   text-decoration: none;
   border: 1px solid rgba(100, 181, 246, 0.25);
+  unicode-bidi: plaintext;
 }
 
 .qa-tg-meta-btn {
@@ -570,6 +579,7 @@ body.light-theme #quick-ad-cta-select option,
   position: relative;
   z-index: 10;
   text-align: start;
+  font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Noto Sans JP", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Telugu", "Noto Nastaliq Urdu", "Noto Naskh Arabic", sans-serif);
 }
 
 .quick-ad-sponsored-card {
@@ -579,6 +589,7 @@ body.light-theme #quick-ad-cta-select option,
   background: #17212b;
   color: #e9eff5;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Noto Sans JP", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Telugu", "Noto Nastaliq Urdu", "Noto Naskh Arabic", sans-serif;
   text-align: start;
   unicode-bidi: plaintext;
 }
@@ -663,6 +674,7 @@ body.light-theme #quick-ad-cta-select option,
   border-radius: 10px;
   text-decoration: none;
   font-weight: 700;
+  unicode-bidi: plaintext;
 }
 
 .quick-ad-meta-link {
@@ -685,9 +697,54 @@ body.light-theme #quick-ad-cta-select option,
 [dir="rtl"] .qa-tg-card,
 [dir="rtl"] .quick-ad-sponsored-card,
 [dir="rtl"] .qa-form-panel,
-[dir="rtl"] .qa-preview-panel {
+[dir="rtl"] .qa-preview-panel,
+[lang="ar"] .qa-tg-card,
+[lang="ar"] .quick-ad-sponsored-card,
+[lang="ur"] .qa-tg-card,
+[lang="ur"] .quick-ad-sponsored-card {
   direction: rtl;
   text-align: right;
+}
+
+[dir="rtl"] .qa-tg-header-bar,
+[dir="rtl"] .quick-ad-card-header,
+[lang="ar"] .qa-tg-header-bar,
+[lang="ar"] .quick-ad-card-header,
+[lang="ur"] .qa-tg-header-bar,
+[lang="ur"] .quick-ad-card-header {
+  flex-direction: row;
+}
+
+[dir="rtl"] .qa-tg-actions,
+[dir="rtl"] .quick-ad-card-footer,
+[dir="rtl"] .qa-tg-cta-btn,
+[dir="rtl"] .quick-ad-meta-btn,
+[dir="rtl"] .quick-ad-cta-btn,
+[dir="rtl"] .quick-ad-meta-link {
+  direction: rtl;
+}
+
+[dir="rtl"] .qa-tg-meta-btn,
+[dir="rtl"] .quick-ad-meta-link,
+[lang="ar"] .qa-tg-meta-btn,
+[lang="ar"] .quick-ad-meta-link,
+[lang="ur"] .qa-tg-meta-btn,
+[lang="ur"] .quick-ad-meta-link {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+[lang="ur"] .qa-tg-card,
+[lang="ur"] .quick-ad-sponsored-card,
+[lang="ur"] .qa-form-panel,
+[lang="ur"] .qa-preview-panel {
+  font-family: "Noto Nastaliq Urdu", "Noto Naskh Arabic", system-ui, sans-serif;
+  line-height: 1.75;
+}
+
+[lang="ar"] .qa-tg-card,
+[lang="ar"] .quick-ad-sponsored-card {
+  font-family: "Noto Naskh Arabic", system-ui, sans-serif;
 }
 
 [dir="ltr"] .qa-tg-card,
