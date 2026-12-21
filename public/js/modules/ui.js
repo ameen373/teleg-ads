@@ -551,36 +551,32 @@ export function openLanguageModal(onLanguageChanged) {
   wrapper.style.flexDirection = "column";
   wrapper.style.gap = "8px";
 
-  const activeCode = typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "en";
-  const languages = Array.isArray(SUPPORTED_LANGUAGES) ? SUPPORTED_LANGUAGES : [];
+  const rawActiveCode = typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "en";
+  const activeCode = String(rawActiveCode || "en").trim() || "en";
+  const languages = (Array.isArray(SUPPORTED_LANGUAGES) ? SUPPORTED_LANGUAGES : []).filter(
+    (lang) => lang && lang.active
+  );
 
   languages.forEach((lang) => {
+    const langCode = String(lang.code || "en").trim() || "en";
     const btn = document.createElement("button");
     btn.type = "button";
-    const isSelected = lang.code === activeCode;
-    const isComingSoon = !lang.active;
-    btn.className = `lang-option-btn ${isSelected ? "selected" : ""} ${isComingSoon ? "coming-soon" : ""}`;
+    const isSelected = langCode === activeCode;
+    btn.className = `lang-option-btn ${isSelected ? "selected" : ""}`;
 
     const safeFlag = escapeHtml(lang.flag || "");
-    const safeLabel = escapeHtml(lang.label || lang.code || "");
-    const rightBadge = lang.active
-      ? isSelected
-        ? "<span>✓</span>"
-        : ""
-      : `<span class="badge-soon">${escapeHtml(safeT("soon", {}, "Soon"))}</span>`;
+    const safeLabel = escapeHtml(lang.label || langCode);
+    const rightBadge = isSelected ? "<span>✓</span>" : "";
 
     btn.innerHTML = `<span>${safeFlag} &nbsp; ${safeLabel}</span>${rightBadge}`;
 
     btn.addEventListener("click", () => {
-      const targetLang = lang.active ? lang.code : "en";
+      const targetLang = langCode || "en";
       if (typeof setLanguage === "function") {
         setLanguage(targetLang);
       }
       closeModal();
       requestAnimationFrame(() => updateActiveNavPill());
-      if (!lang.active) {
-        showToast(safeT("lang_not_ready", {}, "This language is not ready yet."));
-      }
       if (typeof onLanguageChanged === "function") {
         onLanguageChanged(targetLang);
       }
