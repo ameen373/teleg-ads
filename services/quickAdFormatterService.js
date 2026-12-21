@@ -6,21 +6,225 @@
 import { buildFallbackPreview, normalizeTargetUrl } from './quickAdPreviewService.js';
 import { BOT_USERNAME, WEBAPP_URL } from '../config/envConfig.js';
 
+const SUPPORTED_QUICK_AD_LANGS = Object.freeze([
+  'ar', 'en', 'zh', 'hi', 'es', 'fr', 'bn', 'pt', 'id', 'ur',
+  'ru', 'de', 'ja', 'pcm', 'mr', 'vi', 'te', 'sw', 'tr',
+]);
+
+const SUPPORTED_LANG_SET = new Set(SUPPORTED_QUICK_AD_LANGS);
+
+const SPONSORED_LABELS = Object.freeze({
+  ar: 'منصة TG Ads',
+  en: 'TG Ads Platform',
+  zh: 'TG Ads 平台',
+  hi: 'TG Ads प्लेटफ़ॉर्म',
+  es: 'Plataforma TG Ads',
+  fr: 'Plateforme TG Ads',
+  bn: 'TG Ads প্ল্যাটফর্ম',
+  pt: 'Plataforma TG Ads',
+  id: 'Platform TG Ads',
+  ur: 'TG Ads پلیٹ فارم',
+  ru: 'Платформа TG Ads',
+  de: 'TG Ads Plattform',
+  ja: 'TG Ads プラットフォーム',
+  pcm: 'TG Ads Platform',
+  mr: 'TG Ads प्लॅटफॉर्म',
+  vi: 'Nền tảng TG Ads',
+  te: 'TG Ads ప్లాట్‌ఫారమ్',
+  sw: 'Jukwaa la TG Ads',
+  tr: 'TG Ads Platformu',
+});
+
 export const QUICK_AD_CTA_OPTIONS = Object.freeze([
-  { key: 'play', ar: 'تشغيل', en: 'Play' },
-  { key: 'open_app', ar: 'افتح التطبيق', en: 'Open App' },
-  { key: 'website', ar: 'الموقع', en: 'Website' },
-  { key: 'channel', ar: 'القناة', en: 'Channel' },
-  { key: 'bot', ar: 'البوت', en: 'Bot' },
-  { key: 'view_bot', ar: 'عرض البوت', en: 'View Bot' },
-  { key: 'view_channel', ar: 'عرض القناة', en: 'View Channel' },
-  { key: 'custom', ar: 'زر مخصص', en: 'Custom Button' },
+  {
+    key: 'play',
+    ar: 'تشغيل',
+    en: 'Play',
+    zh: '游玩',
+    hi: 'चलाएं',
+    es: 'Jugar',
+    fr: 'Jouer',
+    bn: 'খেলুন',
+    pt: 'Jogar',
+    id: 'Mainkan',
+    ur: 'چلائیں',
+    ru: 'Играть',
+    de: 'Spielen',
+    ja: 'プレイ',
+    pcm: 'Play',
+    mr: 'खेळा',
+    vi: 'Chơi',
+    te: 'ఆడండి',
+    sw: 'Cheza',
+    tr: 'Oyna',
+  },
+  {
+    key: 'open_app',
+    ar: 'افتح التطبيق',
+    en: 'Open App',
+    zh: '打开应用',
+    hi: 'ऐप खोलें',
+    es: 'Abrir app',
+    fr: 'Ouvrir l’app',
+    bn: 'অ্যাপ খুলুন',
+    pt: 'Abrir app',
+    id: 'Buka Aplikasi',
+    ur: 'ایپ کھولیں',
+    ru: 'Открыть приложение',
+    de: 'App öffnen',
+    ja: 'アプリを開く',
+    pcm: 'Open App',
+    mr: 'अॅप उघडा',
+    vi: 'Mở ứng dụng',
+    te: 'యాప్ తెరవండి',
+    sw: 'Fungua App',
+    tr: 'Uygulamayı Aç',
+  },
+  {
+    key: 'website',
+    ar: 'الموقع',
+    en: 'Website',
+    zh: '网站',
+    hi: 'वेबसाइट',
+    es: 'Sitio web',
+    fr: 'Site web',
+    bn: 'ওয়েবসাইট',
+    pt: 'Site',
+    id: 'Situs Web',
+    ur: 'ویب سائٹ',
+    ru: 'Сайт',
+    de: 'Webseite',
+    ja: 'ウェブサイト',
+    pcm: 'Website',
+    mr: 'वेबसाइट',
+    vi: 'Trang web',
+    te: 'వెబ్‌సైట్',
+    sw: 'Tovuti',
+    tr: 'Web Sitesi',
+  },
+  {
+    key: 'channel',
+    ar: 'القناة',
+    en: 'Channel',
+    zh: '频道',
+    hi: 'चैनल',
+    es: 'Canal',
+    fr: 'Chaîne',
+    bn: 'চ্যানেল',
+    pt: 'Canal',
+    id: 'Kanal',
+    ur: 'چینل',
+    ru: 'Канал',
+    de: 'Kanal',
+    ja: 'チャンネル',
+    pcm: 'Channel',
+    mr: 'चॅनेल',
+    vi: 'Kênh',
+    te: 'ఛానెల్',
+    sw: 'Idhaa',
+    tr: 'Kanal',
+  },
+  {
+    key: 'bot',
+    ar: 'البوت',
+    en: 'Bot',
+    zh: '机器人',
+    hi: 'बॉट',
+    es: 'Bot',
+    fr: 'Bot',
+    bn: 'বট',
+    pt: 'Bot',
+    id: 'Bot',
+    ur: 'بوٹ',
+    ru: 'Бот',
+    de: 'Bot',
+    ja: 'ボット',
+    pcm: 'Bot',
+    mr: 'बॉट',
+    vi: 'Bot',
+    te: 'బాట్',
+    sw: 'Boti',
+    tr: 'Bot',
+  },
+  {
+    key: 'view_bot',
+    ar: 'عرض البوت',
+    en: 'View Bot',
+    zh: '查看机器人',
+    hi: 'बॉट देखें',
+    es: 'Ver bot',
+    fr: 'Voir le bot',
+    bn: 'বট দেখুন',
+    pt: 'Ver bot',
+    id: 'Lihat Bot',
+    ur: 'بوٹ دیکھیں',
+    ru: 'Открыть бота',
+    de: 'Bot ansehen',
+    ja: 'ボットを見る',
+    pcm: 'Check Bot',
+    mr: 'बॉट पहा',
+    vi: 'Xem bot',
+    te: 'బాట్ చూడండి',
+    sw: 'Tazama Boti',
+    tr: 'Botu Gör',
+  },
+  {
+    key: 'view_channel',
+    ar: 'عرض القناة',
+    en: 'View Channel',
+    zh: '查看频道',
+    hi: 'चैनल देखें',
+    es: 'Ver canal',
+    fr: 'Voir la chaîne',
+    bn: 'চ্যানেল দেখুন',
+    pt: 'Ver canal',
+    id: 'Lihat Kanal',
+    ur: 'چینل دیکھیں',
+    ru: 'Открыть канал',
+    de: 'Kanal ansehen',
+    ja: 'チャンネルを見る',
+    pcm: 'Check Channel',
+    mr: 'चॅनेल पहा',
+    vi: 'Xem kênh',
+    te: 'ఛానెల్ చూడండి',
+    sw: 'Tazama Idhaa',
+    tr: 'Kanalı Gör',
+  },
+  {
+    key: 'custom',
+    ar: 'زر مخصص',
+    en: 'Custom Button',
+    zh: '自定义按钮',
+    hi: 'कस्टम बटन',
+    es: 'Botón personalizado',
+    fr: 'Bouton personnalisé',
+    bn: 'কাস্টম বাটন',
+    pt: 'Botão personalizado',
+    id: 'Tombol Kustom',
+    ur: 'حسب ضرورت بٹن',
+    ru: 'Своя кнопка',
+    de: 'Benutzerdefinierter Button',
+    ja: 'カスタムボタン',
+    pcm: 'Custom Button',
+    mr: 'सानुकूल बटण',
+    vi: 'Nút tùy chỉnh',
+    te: 'కస్టమ్ బటన్',
+    sw: 'Kitufe Maalum',
+    tr: 'Özel Buton',
+  },
 ]);
 
 const CTA_MAP = new Map(QUICK_AD_CTA_OPTIONS.map((item) => [item.key, item]));
 
+function normalizeQuickAdLang(lang = 'en') {
+  const normalized = String(lang || '').trim().toLowerCase().split('-')[0];
+  return SUPPORTED_LANG_SET.has(normalized) ? normalized : 'en';
+}
+
 function toWesternDigits(text = '') {
-  return String(text).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+  return String(text)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776));
 }
 
 export function sanitizeCustomCtaLabel(rawLabel = '', maxLength = 40) {
@@ -47,23 +251,23 @@ export function getQuickAdBotDirectUrl() {
 }
 
 export function resolveQuickAdCta(ctaKey = 'open_app', lang = 'ar', customLabel = '') {
-  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const normalizedLang = normalizeQuickAdLang(lang);
   const normalizedKey = String(ctaKey || '').trim();
   const entry = CTA_MAP.get(normalizedKey) || CTA_MAP.get('open_app');
   const sanitizedCustom = sanitizeCustomCtaLabel(customLabel);
 
-  const label =
-    entry.key === 'custom'
-      ? sanitizedCustom || entry[normalizedLang]
-      : entry[normalizedLang];
+  const labels = SUPPORTED_QUICK_AD_LANGS.reduce((acc, code) => {
+    const baseLabel = entry[code] ?? entry.en;
+    acc[code] = entry.key === 'custom' ? sanitizedCustom || baseLabel : baseLabel;
+    return acc;
+  }, {});
+
+  const label = labels[normalizedLang] ?? labels.en;
 
   return {
     key: entry.key,
     label,
-    labels: {
-      ar: entry.key === 'custom' ? sanitizedCustom || entry.ar : entry.ar,
-      en: entry.key === 'custom' ? sanitizedCustom || entry.en : entry.en,
-    },
+    labels,
   };
 }
 
@@ -90,10 +294,10 @@ function normalizeHttpUrl(rawUrl = '') {
 }
 
 export function buildQuickAdSponsoredLine(brandUrl = '', lang = 'en') {
-  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const normalizedLang = normalizeQuickAdLang(lang);
   const resolvedUrl = normalizeHttpUrl(brandUrl) || getQuickAdBotDirectUrl();
   const safeHref = escapeHtml(resolvedUrl);
-  const label = normalizedLang === 'ar' ? 'منصة TG Ads' : 'TG Ads Platform';
+  const label = SPONSORED_LABELS[normalizedLang] || SPONSORED_LABELS.en;
 
   return `<b><a href="${safeHref}">${label}</a></b>`;
 }
@@ -130,7 +334,7 @@ export function normalizeQuickAdPreviewPayload(rawPayload = {}, targetUrl = '') 
 }
 
 export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
-  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const normalizedLang = normalizeQuickAdLang(lang);
   const sourcePayload = input?.telegram?.replyMarkup?.inline_keyboard
     ? input
     : input?.payload && typeof input.payload === 'object'
@@ -150,6 +354,7 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
     customLabel ||
     sanitizeCustomCtaLabel(sourcePayload?.ctaLabel) ||
     sourcePayload?.ctaLabels?.[normalizedLang] ||
+    sourcePayload?.ctaLabels?.en ||
     cta.label;
 
   const normalizedUrl = normalizeTargetUrl(
@@ -170,7 +375,7 @@ export function buildQuickAdInlineButtons(input = {}, lang = 'ar') {
 }
 
 export function formatQuickAdCaption(input = {}, lang = 'ar') {
-  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const normalizedLang = normalizeQuickAdLang(lang);
   const sourcePayload = input?.telegram?.text
     ? input
     : input?.payload && typeof input.payload === 'object'
@@ -214,7 +419,7 @@ export function buildQuickAdPayload({
     };
   }
 
-  const normalizedLang = lang === 'en' ? 'en' : 'ar';
+  const normalizedLang = normalizeQuickAdLang(lang);
   const sanitizedCustomLabel = sanitizeCustomCtaLabel(customCtaLabel || ctaLabel);
   const cta = resolveQuickAdCta(ctaKey, normalizedLang, sanitizedCustomLabel);
   const botDirectUrl = getQuickAdBotDirectUrl();
