@@ -689,18 +689,16 @@ export async function claimBudgetReward(advertiserId, campaignId) {
   });
 
   return withTransaction(async (client) => {
-    const [campRes, userRes] = await Promise.all([
-      query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
-        [safeCampaignId],
-        client
-      ),
-      query(
-        `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-        [safeAdvertiserId],
-        client
-      )
-    ]);
+    const campRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+      [safeCampaignId],
+      client
+    );
+    const userRes = await query(
+      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+      [safeAdvertiserId],
+      client
+    );
 
     if (campRes.rows.length === 0) {
       const err = new Error("الحملة الإعلانية غير موجودة");
