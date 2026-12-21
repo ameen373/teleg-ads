@@ -96,7 +96,7 @@ router.get(
         : extContentType || "application/octet-stream";
     const arrayBuffer = await tgRes.arrayBuffer();
     res.setHeader("Content-Type", contentType);
-    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
     return res.send(Buffer.from(arrayBuffer));
   })
 );
