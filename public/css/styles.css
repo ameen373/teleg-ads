@@ -57,6 +57,18 @@
     radial-gradient(ellipse 85% 45% at 85% -5%, rgba(42, 171, 238, 0.15), transparent 60%),
     radial-gradient(ellipse 65% 40% at 15% 12%, rgba(37, 99, 235, 0.12), transparent 60%);
 
+  /* Font Stacks (English Default + 19-Language Script Fallbacks) */
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
+    "Noto Sans SC", "Noto Sans JP",
+    "Noto Sans Devanagari",
+    "Noto Sans Bengali",
+    "Noto Sans Telugu",
+    "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Tajawal", "IBM Plex Sans Arabic", "Noto Sans Arabic",
+    sans-serif;
+  --font-rtl-ar: "Tajawal", "IBM Plex Sans Arabic", "Noto Naskh Arabic", "Noto Sans Arabic", system-ui, sans-serif;
+  --font-rtl-ur: "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Noto Sans Arabic", system-ui, sans-serif;
+
   /* Floating Nav & Overlays */
   --nav-bg: rgba(12, 20, 36, 0.97);
   --nav-text: #cbd5e1;
@@ -269,7 +281,7 @@ body.dark-theme {
   margin: 0;
   padding: 0;
   -webkit-tap-highlight-color: transparent;
-  font-family: "Tajawal", "IBM Plex Sans Arabic", "Noto Sans Arabic", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--font-sans);
 }
 
 html {
@@ -277,6 +289,16 @@ html {
   overscroll-behavior-y: contain;
   -webkit-text-size-adjust: 100%;
   font-size: 16px;
+}
+
+html[lang="ar"],
+html[lang="ar"] body {
+  font-family: var(--font-rtl-ar);
+}
+
+html[lang="ur"],
+html[lang="ur"] body {
+  font-family: var(--font-rtl-ur);
 }
 
 html[dir="rtl"] body,
@@ -289,6 +311,7 @@ html[dir="rtl"] .item-card,
 html[dir="rtl"] .data-card,
 html[dir="rtl"] .section-header,
 html[dir="rtl"] .panel-header {
+  direction: rtl;
   text-align: right;
 }
 
@@ -302,6 +325,7 @@ html[dir="ltr"] .item-card,
 html[dir="ltr"] .data-card,
 html[dir="ltr"] .section-header,
 html[dir="ltr"] .panel-header {
+  direction: ltr;
   text-align: left;
 }
 
@@ -311,6 +335,7 @@ body {
   background-repeat: no-repeat;
   background-attachment: fixed;
   color: var(--text-main);
+  font-family: var(--font-sans);
   min-height: 100vh;
   min-height: 100dvh;
   line-height: 1.62;
@@ -2423,6 +2448,13 @@ select:focus {
   padding: 0 14px;
   z-index: var(--z-bottom-nav);
   pointer-events: none;
+}
+
+html[dir="rtl"] .bottom-nav-wrapper,
+html[dir="ltr"] .bottom-nav-wrapper {
+  left: 0;
+  right: 0;
+  direction: ltr;
 }
 
 .bottom-nav {
