@@ -781,7 +781,12 @@ export function setNavBadge(sectionKey, count) {
 }
 
 export function activateSection(sectionName) {
-  const safeName = isAdminTarget(sectionName) && !canAccessAdminSection() ? "account" : sectionName;
+  const rawName = String(sectionName ?? "").trim();
+  const normalizedName = rawName.startsWith("section-")
+    ? rawName.slice("section-".length)
+    : rawName;
+  const baseName = normalizedName || "account";
+  const safeName = isAdminTarget(baseName) && !canAccessAdminSection() ? "account" : baseName;
   const targetSectionId = `section-${safeName}`;
 
   document.querySelectorAll(".nav-btn").forEach((btn) => {
