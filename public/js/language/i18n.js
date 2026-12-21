@@ -94,6 +94,21 @@ export const ALL_19_LANGUAGES = [
   { code: "tr", label: "Türkçe", en: "Turkish", ar: "التركية" }
 ];
 
+export function normalizeLatinDigits(value = "") {
+  return String(value ?? "")
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function formatNumberEn(value, options = {}) {
+  const normalized = typeof value === "number" ? value : Number(normalizeLatinDigits(value));
+  const safeValue = Number.isFinite(normalized) ? normalized : 0;
+  return new Intl.NumberFormat("en-US", {
+    numberingSystem: "latn",
+    ...options
+  }).format(safeValue);
+}
+
 function normalizeLangCode(langCode) {
   const normalized = String(langCode || "").trim().toLowerCase().split("-")[0];
   if (!normalized) return "";
@@ -361,6 +376,8 @@ export default {
   tWithVars,
   hasTranslationKey,
   formatMessage,
+  formatNumberEn,
+  normalizeLatinDigits,
   getLang,
   getCurrentLanguage,
   setLang,
