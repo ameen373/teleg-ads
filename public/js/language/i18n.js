@@ -2,39 +2,120 @@ import { en } from "./en.js";
 import { ar } from "./ar.js";
 
 const STORAGE_KEY = "tg_ads_lang";
-const DICTS = { en, ar };
+
+export const RTL_LANGS = new Set(["ar", "ur"]);
 
 export const SUPPORTED_LANGUAGES = [
   { code: "ar", label: "العربية", flag: "🇸🇦", active: true },
-  { code: "en", label: "English", flag: "🇺🇸", active: true }
+  { code: "en", label: "English", flag: "🇺🇸", active: true },
+  { code: "zh", label: "中文", flag: "🇨🇳", active: false },
+  { code: "hi", label: "हिन्दी", flag: "🇮🇳", active: false },
+  { code: "es", label: "Español", flag: "🇪🇸", active: false },
+  { code: "fr", label: "Français", flag: "🇫🇷", active: false },
+  { code: "bn", label: "বাংলা", flag: "🇧🇩", active: false },
+  { code: "pt", label: "Português", flag: "🇵🇹", active: false },
+  { code: "id", label: "Bahasa Indonesia", flag: "🇮🇩", active: false },
+  { code: "ur", label: "اردو", flag: "🇵🇰", active: false },
+  { code: "ru", label: "Русский", flag: "🇷🇺", active: false },
+  { code: "de", label: "Deutsch", flag: "🇩🇪", active: false },
+  { code: "ja", label: "日本語", flag: "🇯🇵", active: false },
+  { code: "pcm", label: "Naijá", flag: "🇳🇬", active: false },
+  { code: "mr", label: "मराठी", flag: "🇮🇳", active: false },
+  { code: "vi", label: "Tiếng Việt", flag: "🇻🇳", active: false },
+  { code: "te", label: "తెలుగు", flag: "🇮🇳", active: false },
+  { code: "sw", label: "Kiswahili", flag: "🇰🇪", active: false },
+  { code: "tr", label: "Türkçe", flag: "🇹🇷", active: false }
 ];
+
+const LANGUAGE_META_MAP = new Map(
+  SUPPORTED_LANGUAGES.map((item) => [item.code, item])
+);
+
+const DICTS = {
+  ar,
+  en
+};
+
+const LOADING_PROMISES = new Map();
 
 export const ALL_19_LANGUAGES = [
   { code: "ar", label: "العربية", en: "Arabic", ar: "العربية" },
   { code: "en", label: "English", en: "English", ar: "الإنجليزية" },
-  { code: "ru", label: "Русский", en: "Russian", ar: "الروسية" },
-  { code: "fa", label: "فارسی", en: "Persian", ar: "الفارسية" },
-  { code: "tr", label: "Türkçe", en: "Turkish", ar: "التركية" },
+  { code: "zh", label: "中文", en: "Chinese", ar: "الصينية" },
+  { code: "hi", label: "हिन्दी", en: "Hindi", ar: "الهندية" },
   { code: "es", label: "Español", en: "Spanish", ar: "الإسبانية" },
   { code: "fr", label: "Français", en: "French", ar: "الفرنسية" },
-  { code: "de", label: "Deutsch", en: "German", ar: "الألمانية" },
-  { code: "it", label: "Italiano", en: "Italian", ar: "الإيطالية" },
+  { code: "bn", label: "বাংলা", en: "Bengali", ar: "البنغالية" },
   { code: "pt", label: "Português", en: "Portuguese", ar: "البرتغالية" },
-  { code: "nl", label: "Nederlands", en: "Dutch", ar: "الهولندية" },
-  { code: "uk", label: "Українська", en: "Ukrainian", ar: "الأوكرانية" },
-  { code: "hi", label: "हिन्दी", en: "Hindi", ar: "الهندية" },
-  { code: "ur", label: "اردو", en: "Urdu", ar: "الأردية" },
   { code: "id", label: "Bahasa Indonesia", en: "Indonesian", ar: "الإندونيسية" },
-  { code: "ms", label: "Bahasa Melayu", en: "Malay", ar: "الملايوية" },
-  { code: "zh", label: "中文", en: "Chinese", ar: "الصينية" },
+  { code: "ur", label: "اردو", en: "Urdu", ar: "الأردية" },
+  { code: "ru", label: "Русский", en: "Russian", ar: "الروسية" },
+  { code: "de", label: "Deutsch", en: "German", ar: "الألمانية" },
   { code: "ja", label: "日本語", en: "Japanese", ar: "اليابانية" },
-  { code: "ko", label: "한국어", en: "Korean", ar: "الكورية" }
+  { code: "pcm", label: "Naijá", en: "Nigerian Pidgin", ar: "البدجنية النيجيرية" },
+  { code: "mr", label: "मराठी", en: "Marathi", ar: "الماراثية" },
+  { code: "vi", label: "Tiếng Việt", en: "Vietnamese", ar: "الفيتنامية" },
+  { code: "te", label: "తెలుగు", en: "Telugu", ar: "التيلوغوية" },
+  { code: "sw", label: "Kiswahili", en: "Swahili", ar: "السواحيلية" },
+  { code: "tr", label: "Türkçe", en: "Turkish", ar: "التركية" }
 ];
+
+function normalizeLangCode(langCode) {
+  const normalized = String(langCode || "").trim().toLowerCase().split("-")[0];
+  if (!normalized) return "";
+  return LANGUAGE_META_MAP.has(normalized) ? normalized : normalized;
+}
+
+function isKnownLanguage(langCode) {
+  return LANGUAGE_META_MAP.has(langCode) || Boolean(DICTS[langCode]);
+}
+
+function markLanguageActive(langCode) {
+  const meta = LANGUAGE_META_MAP.get(langCode);
+  if (meta) {
+    meta.active = true;
+  }
+}
+
+export async function loadLanguageDictionary(langCode) {
+  const normalized = normalizeLangCode(langCode);
+  if (!normalized) return DICTS.en || DICTS.ar;
+
+  if (DICTS[normalized]) {
+    markLanguageActive(normalized);
+    return DICTS[normalized];
+  }
+
+  if (LOADING_PROMISES.has(normalized)) {
+    return LOADING_PROMISES.get(normalized);
+  }
+
+  const promise = (async () => {
+    try {
+      const mod = await import(`./${normalized}.js`);
+      const dict = mod?.[normalized] || mod?.default || null;
+      if (dict && typeof dict === "object") {
+        DICTS[normalized] = dict;
+        markLanguageActive(normalized);
+        return dict;
+      }
+    } catch {
+      // fallback تدريجي إلى en ثم ar
+    } finally {
+      LOADING_PROMISES.delete(normalized);
+    }
+
+    return DICTS.en || DICTS.ar;
+  })();
+
+  LOADING_PROMISES.set(normalized, promise);
+  return promise;
+}
 
 export function detectSmartLanguage(tgLangCode = "") {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved && DICTS[saved]) return saved;
+    const saved = normalizeLangCode(localStorage.getItem(STORAGE_KEY));
+    if (saved && isKnownLanguage(saved)) return saved;
   } catch {
     // تجاهل أخطاء التخزين المحلي
   }
@@ -44,14 +125,14 @@ export function detectSmartLanguage(tgLangCode = "") {
     (typeof window !== "undefined"
       ? window.Telegram?.WebApp?.initDataUnsafe?.user?.language_code
       : "");
-  const normalizedTg = String(fromTg || "").toLowerCase().split("-")[0];
-  if (normalizedTg && DICTS[normalizedTg]) return normalizedTg;
+  const normalizedTg = normalizeLangCode(fromTg);
+  if (normalizedTg && isKnownLanguage(normalizedTg)) return normalizedTg;
 
   const navLang =
     typeof navigator !== "undefined"
-      ? String(navigator.language || "").toLowerCase().split("-")[0]
+      ? normalizeLangCode(navigator.language)
       : "";
-  if (navLang && DICTS[navLang]) return navLang;
+  if (navLang && isKnownLanguage(navLang)) return navLang;
 
   return "ar";
 }
@@ -76,20 +157,38 @@ export function formatMessage(template, params = {}) {
   }, template);
 }
 
+function getFallbackChain() {
+  return [
+    DICTS[currentLang],
+    DICTS.en,
+    DICTS.ar
+  ].filter(Boolean);
+}
+
 export function hasTranslationKey(key) {
   if (!key) return false;
-  const activeDict = DICTS[currentLang] || DICTS.ar;
-  const fallbackDict = DICTS.en;
-  return Object.prototype.hasOwnProperty.call(activeDict || {}, key) ||
-    Object.prototype.hasOwnProperty.call(fallbackDict || {}, key);
+  return getFallbackChain().some((dict) =>
+    Object.prototype.hasOwnProperty.call(dict, key)
+  );
 }
 
 export function t(key, params = {}, fallback = "") {
-  const activeDict = DICTS[currentLang] || DICTS.ar;
-  const fallbackDict = DICTS.en;
-  const raw = activeDict?.[key] ?? fallbackDict?.[key] ?? fallback;
+  const dicts = getFallbackChain();
+  let raw = "";
 
-  if (!raw) return key;
+  for (const dict of dicts) {
+    if (Object.prototype.hasOwnProperty.call(dict, key) && dict[key] !== undefined && dict[key] !== null && dict[key] !== "") {
+      raw = dict[key];
+      break;
+    }
+  }
+
+  if (!raw) {
+    raw = fallback || key;
+  }
+
+  if (raw === key && !fallback) return key;
+
   return params && typeof params === "object" && Object.keys(params).length > 0
     ? formatMessage(raw, params)
     : raw;
@@ -99,10 +198,15 @@ export function tWithVars(key, fallback = "", vars = {}) {
   return t(key, vars, fallback);
 }
 
+export function getLanguageFlag(langCode = currentLang) {
+  const normalized = normalizeLangCode(langCode);
+  return LANGUAGE_META_MAP.get(normalized)?.flag || "🌐";
+}
+
 export function applyTranslations(root = typeof document !== "undefined" ? document : null) {
   if (!root || typeof document === "undefined") return;
 
-  const dir = currentLang === "ar" ? "rtl" : "ltr";
+  const dir = RTL_LANGS.has(currentLang) ? "rtl" : "ltr";
   if (document.documentElement) {
     document.documentElement.lang = currentLang;
     document.documentElement.dir = dir;
@@ -110,8 +214,13 @@ export function applyTranslations(root = typeof document !== "undefined" ? docum
   if (document.body) {
     document.body.dir = dir;
   }
-  if (DICTS[currentLang]?.pageTitle && typeof document.title === "string") {
-    document.title = DICTS[currentLang].pageTitle;
+
+  const pageTitle =
+    DICTS[currentLang]?.pageTitle ||
+    DICTS.en?.pageTitle ||
+    DICTS.ar?.pageTitle;
+  if (pageTitle && typeof document.title === "string") {
+    document.title = pageTitle;
   }
 
   root.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -138,7 +247,7 @@ export function applyTranslations(root = typeof document !== "undefined" ? docum
 
   const flagEl = document.getElementById("current-flag");
   if (flagEl) {
-    flagEl.textContent = currentLang === "ar" ? "🇸🇦" : "🇺🇸";
+    flagEl.textContent = getLanguageFlag(currentLang);
   }
 
   const selectEl = document.getElementById("lang-switcher");
@@ -148,8 +257,9 @@ export function applyTranslations(root = typeof document !== "undefined" ? docum
 }
 
 export function setLanguage(langCode) {
-  const normalized = String(langCode || "ar").toLowerCase().split("-")[0];
-  currentLang = DICTS[normalized] ? normalized : "ar";
+  const normalized = normalizeLangCode(langCode) || "ar";
+  const targetLang = isKnownLanguage(normalized) ? normalized : "ar";
+  currentLang = targetLang;
 
   try {
     localStorage.setItem(STORAGE_KEY, currentLang);
@@ -158,6 +268,19 @@ export function setLanguage(langCode) {
   }
 
   applyTranslations(typeof document !== "undefined" ? document : null);
+
+  if (!DICTS[currentLang] && LANGUAGE_META_MAP.has(currentLang)) {
+    void loadLanguageDictionary(currentLang).then(() => {
+      if (currentLang === targetLang) {
+        applyTranslations(typeof document !== "undefined" ? document : null);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("languagechange", { detail: { lang: currentLang } })
+          );
+        }
+      }
+    });
+  }
 
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("languagechange", { detail: { lang: currentLang } }));
@@ -174,15 +297,29 @@ export function toggleLanguage() {
 }
 
 export function initI18n(lang) {
-  if (lang && DICTS[lang]) {
-    currentLang = lang;
+  const normalized = normalizeLangCode(lang);
+  if (normalized && isKnownLanguage(normalized)) {
+    currentLang = normalized;
     try {
-      localStorage.setItem(STORAGE_KEY, lang);
+      localStorage.setItem(STORAGE_KEY, currentLang);
     } catch {
       // تجاهل أخطاء التخزين المحلي
     }
   }
+
   applyTranslations(typeof document !== "undefined" ? document : null);
+
+  if (!DICTS[currentLang] && LANGUAGE_META_MAP.has(currentLang)) {
+    void loadLanguageDictionary(currentLang).then(() => {
+      applyTranslations(typeof document !== "undefined" ? document : null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("languagechange", { detail: { lang: currentLang } })
+        );
+      }
+    });
+  }
+
   return currentLang;
 }
 
@@ -197,8 +334,11 @@ export default {
   setLanguage,
   toggleLanguage,
   detectSmartLanguage,
+  loadLanguageDictionary,
+  getLanguageFlag,
   applyTranslations,
   initI18n,
+  RTL_LANGS,
   SUPPORTED_LANGUAGES,
   ALL_19_LANGUAGES
 };
