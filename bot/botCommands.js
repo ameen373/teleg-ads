@@ -38,6 +38,348 @@ const VERIFIED_OR_REGISTERED_STATUSES = new Set([
 
 const SUBSCRIBER_DROP_ALERT_RATIO = 0.65; // Alert when subscribers drop by more than 35%
 
+const SUPPORTED_COMMAND_LANGS = Object.freeze([
+  "ar", "en", "zh", "hi", "es", "fr", "bn", "pt", "id", "ur",
+  "ru", "de", "ja", "pcm", "mr", "vi", "te", "sw", "tr"
+]);
+const SUPPORTED_COMMAND_LANG_SET = new Set(SUPPORTED_COMMAND_LANGS);
+
+const BOT_TEXT = Object.freeze({
+  channels_empty: {
+    ar: "لا توجد قنوات نشطة مسجلة لحسابك في TG Ads حالياً.",
+    en: "No active channels are registered under your TG Ads account yet.",
+    zh: "您的 TG Ads 账户下尚无已注册的活跃频道。",
+    hi: "आपके TG Ads खाते के अंतर्गत अभी कोई सक्रिय चैनल पंजीकृत नहीं है।",
+    es: "Aún no hay canales activos registrados en tu cuenta de TG Ads.",
+    fr: "Aucune chaîne active n'est encore enregistrée sous votre compte TG Ads.",
+    bn: "আপনার TG Ads অ্যাকাউন্টে এখনো কোনো সক্রিয় চ্যানেল নিবন্ধিত নেই।",
+    pt: "Ainda não há canais ativos registrados na sua conta do TG Ads.",
+    id: "Belum ada kanal aktif yang terdaftar di akun TG Ads Anda.",
+    ur: "آپ کے TG Ads اکاؤنٹ کے تحت ابھی کوئی فعال چینل رجسٹرڈ نہیں ہے۔",
+    ru: "На вашем аккаунте TG Ads пока нет зарегистрированных активных каналов.",
+    de: "Für Ihr TG-Ads-Konto sind noch keine aktiven Kanäle registriert.",
+    ja: "TG Ads アカウントに登録されているアクティブなチャンネルはまだありません。",
+    pcm: "No active channel dey under your TG Ads account now.",
+    mr: "तुमच्या TG Ads खात्याखाली अद्याप कोणतेही सक्रिय चॅनेल नोंदणीकृत नाही.",
+    vi: "Hiện chưa có kênh hoạt động nào được đăng ký trên tài khoản TG Ads của bạn.",
+    te: "మీ TG Ads ఖాతా కింద ఇంకా చురుకైన ఛానెల్‌లు నమోదు కాలేదు.",
+    sw: "Hakuna chaneli zinazofanya kazi zilizosajiliwa kwenye akaunti yako ya TG Ads bado.",
+    tr: "TG Ads hesabınızda henüz kayıtlı aktif kanal bulunmuyor."
+  },
+  channels_header: {
+    ar: "📺 <b>قنواتك في TG Ads</b>",
+    en: "📺 <b>Your TG Ads Channels</b>",
+    zh: "📺 <b>您在 TG Ads 的频道</b>",
+    hi: "📺 <b>TG Ads में आपके चैनल</b>",
+    es: "📺 <b>Tus canales en TG Ads</b>",
+    fr: "📺 <b>Vos chaînes TG Ads</b>",
+    bn: "📺 <b>TG Ads-এ আপনার চ্যানেলসমূহ</b>",
+    pt: "📺 <b>Seus canais no TG Ads</b>",
+    id: "📺 <b>Kanal TG Ads Anda</b>",
+    ur: "📺 <b>TG Ads میں آپ کے چینلز</b>",
+    ru: "📺 <b>Ваши каналы в TG Ads</b>",
+    de: "📺 <b>Ihre TG-Ads-Kanäle</b>",
+    ja: "📺 <b>TG Ads のチャンネル</b>",
+    pcm: "📺 <b>Your TG Ads Channels</b>",
+    mr: "📺 <b>TG Ads मधील तुमची चॅनेल्स</b>",
+    vi: "📺 <b>Kênh TG Ads của bạn</b>",
+    te: "📺 <b>TG Ads లో మీ ఛానెల్‌లు</b>",
+    sw: "📺 <b>Chaneli Zako za TG Ads</b>",
+    tr: "📺 <b>TG Ads Kanallarınız</b>"
+  },
+  admin_badge_yes: {
+    ar: "أدمن ✅", en: "Admin ✅", zh: "管理员 ✅", hi: "एडमिन ✅", es: "Admin ✅",
+    fr: "Admin ✅", bn: "অ্যাডমিন ✅", pt: "Admin ✅", id: "Admin ✅", ur: "ایڈمن ✅",
+    ru: "Админ ✅", de: "Admin ✅", ja: "管理者 ✅", pcm: "Admin ✅", mr: "अ‍ॅडमिन ✅",
+    vi: "Quản trị ✅", te: "అడ్మిన్ ✅", sw: "Admin ✅", tr: "Yönetici ✅"
+  },
+  admin_badge_no: {
+    ar: "بدون صلاحية ⚠️", en: "No Admin ⚠️", zh: "无权限 ⚠️", hi: "बिना अनुमति ⚠️", es: "Sin admin ⚠️",
+    fr: "Sans droits ⚠️", bn: "অনুমতি নেই ⚠️", pt: "Sem admin ⚠️", id: "Tanpa admin ⚠️", ur: "بغیر اجازت ⚠️",
+    ru: "Нет прав ⚠️", de: "Kein Admin ⚠️", ja: "権限なし ⚠️", pcm: "No Admin ⚠️", mr: "अनुमती नाही ⚠️",
+    vi: "Thiếu quyền ⚠️", te: "అడ్మిన్ లేదు ⚠️", sw: "Hakuna Admin ⚠️", tr: "Yetkisiz ⚠️"
+  },
+  subscribers_unit: {
+    ar: "مشترك", en: "subscribers", zh: "订阅者", hi: "सब्सक्राइबर", es: "suscriptores",
+    fr: "abonnés", bn: "সাবস্ক্রাইবার", pt: "inscritos", id: "pelanggan", ur: "سبسکرائبرز",
+    ru: "подписчиков", de: "Abonnenten", ja: "登録者", pcm: "subscribers", mr: "सबस्क्रायबर्स",
+    vi: "người đăng ký", te: "సబ్‌స్క్రైబర్లు", sw: "wanachama", tr: "abone"
+  },
+  private_channel_title: {
+    ar: "تم رفض القناة الخاصة في TG Ads",
+    en: "Private Channel Rejected in TG Ads",
+    zh: "TG Ads 已拒绝私有频道",
+    hi: "TG Ads में निजी चैनल अस्वीकृत",
+    es: "Canal privado rechazado en TG Ads",
+    fr: "Chaîne privée refusée sur TG Ads",
+    bn: "TG Ads-এ প্রাইভেট চ্যানেল বাতিল হয়েছে",
+    pt: "Canal privado rejeitado no TG Ads",
+    id: "Kanal Privat Ditolak di TG Ads",
+    ur: "TG Ads میں نجی چینل مسترد کر دیا گیا",
+    ru: "Приватный канал отклонён в TG Ads",
+    de: "Privater Kanal in TG Ads abgelehnt",
+    ja: "TG Ads で非公開チャンネルが拒否されました",
+    pcm: "We No Fit Accept Private Channel for TG Ads",
+    mr: "TG Ads मध्ये खाजगी चॅनेल नाकारले",
+    vi: "Kênh riêng tư bị từ chối trên TG Ads",
+    te: "TG Ads లో ప్రైవేట్ ఛానెల్ తిరస్కరించబడింది",
+    sw: "Chaneli ya Kibinafsi Imekataliwa kwenye TG Ads",
+    tr: "Gizli Kanal TG Ads'te Reddedildi"
+  },
+  private_channel_body: {
+    ar: (botUsername) =>
+      `يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${botUsername}). يرجى جعل القناة عامة ثم إعادة المحاولة.`,
+    en: (botUsername) =>
+      `Only public channels with a public @username are accepted in TG Ads (@${botUsername}). Please make the channel public and try again.`,
+    zh: (botUsername) =>
+      `TG Ads (@${botUsername}) 仅接受拥有公开用户名（@username）的公开频道。请将频道设为公开后重试。`,
+    hi: (botUsername) =>
+      `TG Ads (@${botUsername}) में केवल सार्वजनिक @username वाले चैनल स्वीकार किए जाते हैं। कृपया चैनल को सार्वजनिक करें और पुनः प्रयास करें।`,
+    es: (botUsername) =>
+      `En TG Ads (@${botUsername}) solo se aceptan canales públicos con @username. Haz el canal público e inténtalo de nuevo.`,
+    fr: (botUsername) =>
+      `Seules les chaînes publiques avec un @username sont acceptées sur TG Ads (@${botUsername}). Rendez la chaîne publique puis réessayez.`,
+    bn: (botUsername) =>
+      `TG Ads (@${botUsername})-এ শুধুমাত্র পাবলিক @username যুক্ত চ্যানেল গ্রহণ করা হয়। চ্যানেল পাবলিক করে আবার চেষ্টা করুন।`,
+    pt: (botUsername) =>
+      `No TG Ads (@${botUsername}) só são aceitos canais públicos com @username. Torne o canal público e tente novamente.`,
+    id: (botUsername) =>
+      `Hanya kanal publik dengan @username yang diterima di TG Ads (@${botUsername}). Jadikan kanal publik lalu coba lagi.`,
+    ur: (botUsername) =>
+      `TG Ads (@${botUsername}) میں صرف عوامی @username والے چینلز قبول کیے جاتے ہیں۔ براہ کرم چینل کو عوامی بنا کر دوبارہ کوشش کریں۔`,
+    ru: (botUsername) =>
+      `В TG Ads (@${botUsername}) принимаются только публичные каналы с @username. Сделайте канал публичным и повторите попытку.`,
+    de: (botUsername) =>
+      `Bei TG Ads (@${botUsername}) werden nur öffentliche Kanäle mit @username akzeptiert. Machen Sie den Kanal öffentlich und versuchen Sie es erneut.`,
+    ja: (botUsername) =>
+      `TG Ads (@${botUsername}) では公開 @username を持つチャンネルのみ対象です。チャンネルを公開に変更して再試行してください。`,
+    pcm: (botUsername) =>
+      `Na only public channel wey get @username dey work for TG Ads (@${botUsername}). Make am public first then try again.`,
+    mr: (botUsername) =>
+      `TG Ads (@${botUsername}) मध्ये केवळ सार्वजनिक @username असलेली चॅनेल्स स्वीकारली जातात. चॅनेल सार्वजनिक करा आणि पुन्हा प्रयत्न करा.`,
+    vi: (botUsername) =>
+      `TG Ads (@${botUsername}) chỉ chấp nhận kênh công khai có @username. Hãy chuyển kênh sang công khai và thử lại.`,
+    te: (botUsername) =>
+      `TG Ads (@${botUsername}) లో పబ్లిక్ @username ఉన్న ఛానెల్‌లను మాత్రమే అనుమతిస్తారు. ఛానెల్‌ను పబ్లిక్ చేసి మళ్లీ ప్రయత్నించండి.`,
+    sw: (botUsername) =>
+      `Chaneli za umma zilizo na @username pekee ndizo zinakubalika kwenye TG Ads (@${botUsername}). Fanya chaneli iwe ya umma kisha ujaribu tena.`,
+    tr: (botUsername) =>
+      `TG Ads (@${botUsername}) yalnızca herkese açık @username sahibi kanalları kabul eder. Kanalı herkese açık yapıp tekrar deneyin.`
+  },
+  already_verified_title: {
+    ar: "القناة مسجلة ومُتحقق منها مسبقاً في TG Ads",
+    en: "Channel Already Verified in TG Ads",
+    zh: "频道已在 TG Ads 验证",
+    hi: "चैनल पहले से TG Ads में सत्यापित है",
+    es: "Canal ya verificado en TG Ads",
+    fr: "Chaîne déjà vérifiée sur TG Ads",
+    bn: "চ্যানেলটি ইতিমধ্যে TG Ads-এ যাচাইকৃত",
+    pt: "Canal já verificado no TG Ads",
+    id: "Kanal Sudah Terverifikasi di TG Ads",
+    ur: "چینل پہلے ہی TG Ads میں تصدیق شدہ ہے",
+    ru: "Канал уже подтверждён в TG Ads",
+    de: "Kanal bereits in TG Ads verifiziert",
+    ja: "チャンネルはすでに TG Ads で認証済みです",
+    pcm: "We Don Already Verify This Channel for TG Ads",
+    mr: "चॅनेल आधीच TG Ads मध्ये सत्यापित आहे",
+    vi: "Kênh đã được xác minh trên TG Ads",
+    te: "ఛానెల్ ఇప్పటికే TG Ads లో ధృవీకరించబడింది",
+    sw: "Chaneli Tayari Imethibitishwa kwenye TG Ads",
+    tr: "Kanal Zaten TG Ads'te Doğrulandı"
+  },
+  already_verified_body: {
+    ar: (title) =>
+      `القناة "${title}" مسجلة ومُتحقق منها مسبقاً والبوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`,
+    en: (title) =>
+      `Channel "${title}" is already registered and verified in TG Ads, and the bot is still an admin. Re-registration requires removing the bot first.`,
+    zh: (title) =>
+      `频道“${title}”已在 TG Ads 注册并验证，且机器人仍是管理员。如需重新注册，请先移除机器人。`,
+    hi: (title) =>
+      `चैनल "${title}" पहले से TG Ads में पंजीकृत और सत्यापित है, और बॉट अभी भी एडमिन है। पुनः पंजीकरण के लिए पहले बॉट हटाएं।`,
+    es: (title) =>
+      `El canal "${title}" ya está registrado y verificado en TG Ads, y el bot sigue siendo admin. Para volver a registrarlo, retira primero el bot.`,
+    fr: (title) =>
+      `La chaîne « ${title} » est déjà enregistrée et vérifiée sur TG Ads, et le bot est toujours admin. Retirez d'abord le bot pour réenregistrer.`,
+    bn: (title) =>
+      `"${title}" চ্যানেলটি ইতিমধ্যে TG Ads-এ নিবন্ধিত ও যাচাইকৃত এবং বট এখনো অ্যাডমিন। পুনরায় নিবন্ধনের আগে বট সরান।`,
+    pt: (title) =>
+      `O canal "${title}" já está registrado e verificado no TG Ads, e o bot ainda é admin. Remova o bot primeiro para registrar novamente.`,
+    id: (title) =>
+      `Kanal "${title}" sudah terdaftar dan terverifikasi di TG Ads, dan bot masih admin. Hapus bot dulu untuk mendaftar ulang.`,
+    ur: (title) =>
+      `چینل "${title}" پہلے ہی TG Ads میں رجسٹرڈ اور تصدیق شدہ ہے، اور بوٹ ابھی بھی ایڈمن ہے۔ دوبارہ رجسٹریشن کے لیے پہلے بوٹ ہٹائیں۔`,
+    ru: (title) =>
+      `Канал «${title}» уже зарегистрирован и подтверждён в TG Ads, бот остаётся администратором. Для повторной регистрации сначала удалите бота.`,
+    de: (title) =>
+      `Der Kanal „${title}“ ist bereits in TG Ads registriert und verifiziert, und der Bot ist noch Admin. Entfernen Sie den Bot zuerst für eine Neuregistrierung.`,
+    ja: (title) =>
+      `チャンネル「${title}」は TG Ads に登録・認証済みで、ボットは引き続き管理者です。再登録には先にボットを削除してください。`,
+    pcm: (title) =>
+      `We don register and verify "${title}" for TG Ads already, and bot still dey admin. Remove bot first before you register am again.`,
+    mr: (title) =>
+      `"${title}" चॅनेल आधीच TG Ads मध्ये नोंदणीकृत व सत्यापित आहे आणि बॉट अद्याप अ‍ॅडमिन आहे. पुन्हा नोंदणीसाठी आधी बॉट काढा.`,
+    vi: (title) =>
+      `Kênh "${title}" đã được đăng ký và xác minh trên TG Ads, bot vẫn là quản trị viên. Hãy gỡ bot trước khi đăng ký lại.`,
+    te: (title) =>
+      `"${title}" ఛానెల్ ఇప్పటికే TG Ads లో నమోదు మరియు ధృవీకరించబడింది, బాట్ ఇంకా అడ్మిన్‌గానే ఉంది. మళ్లీ నమోదు చేయడానికి ముందు బాట్‌ను తొలగించండి.`,
+    sw: (title) =>
+      `Chaneli "${title}" tayari imesajiliwa na kuthibitishwa kwenye TG Ads, na boti bado ni admin. Ondoa boti kwanza ili kusajili tena.`,
+    tr: (title) =>
+      `"${title}" kanalı zaten TG Ads'te kayıtlı ve doğrulanmış, bot hâlâ yönetici. Yeniden kayıt için önce botu kaldırın.`
+  },
+  channel_detected_title: {
+    ar: "تم التعرف على إضافتك لبوت TG Ads",
+    en: "TG Ads Bot Addition Detected",
+    zh: "已检测到添加 TG Ads 机器人",
+    hi: "TG Ads बॉट जुड़ने का पता चला",
+    es: "Se detectó la adición del bot de TG Ads",
+    fr: "Ajout du bot TG Ads détecté",
+    bn: "TG Ads বট যুক্ত হওয়ার তথ্য মিলেছে",
+    pt: "Adição do bot TG Ads detectada",
+    id: "Penambahan Bot TG Ads Terdeteksi",
+    ur: "TG Ads بوٹ کے اضافے کی شناخت ہو گئی",
+    ru: "Обнаружено добавление бота TG Ads",
+    de: "Hinzufügen des TG-Ads-Bots erkannt",
+    ja: "TG Ads ボットの追加を検出しました",
+    pcm: "We See Say You Add TG Ads Bot",
+    mr: "TG Ads बॉट जोडल्याचे आढळले",
+    vi: "Đã phát hiện thêm bot TG Ads",
+    te: "TG Ads బాట్ చేరిక గుర్తించబడింది",
+    sw: "Kuongezwa kwa Boti ya TG Ads Kumegunduliwa",
+    tr: "TG Ads Bot Eklemesi Algılandı"
+  },
+  channel_detected_body: {
+    ar: (botUsername, title) =>
+      `تم رصد إضافتك للبوت @${botUsername} كمسؤول في القناة "${title}". افتح قسم "قنواتي" في TG Ads لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`,
+    en: (botUsername, title) =>
+      `Detected @${botUsername} as an admin in "${title}". Open "My Channels" in TG Ads to set the CPM ($1-$3), language, and category.`,
+    zh: (botUsername, title) =>
+      `已在“${title}”中检测到 @${botUsername} 为管理员。请打开 TG Ads 的“我的频道”设置 CPM（$1-$3）、语言和类别。`,
+    hi: (botUsername, title) =>
+      `"${title}" में @${botUsername} को एडमिन के रूप में पहचाना गया। CPM ($1-$3), भाषा और श्रेणी सेट करने के लिए TG Ads में "My Channels" खोलें।`,
+    es: (botUsername, title) =>
+      `Se detectó a @${botUsername} como admin en "${title}". Abre "Mis canales" en TG Ads para configurar CPM ($1-$3), idioma y categoría.`,
+    fr: (botUsername, title) =>
+      `Bot @${botUsername} détecté comme admin dans « ${title} ». Ouvrez « Mes chaînes » dans TG Ads pour définir CPM ($1-$3), langue et catégorie.`,
+    bn: (botUsername, title) =>
+      `"${title}"-এ @${botUsername} অ্যাডমিন হিসেবে শনাক্ত হয়েছে। CPM ($1-$3), ভাষা ও ক্যাটাগরি সেট করতে TG Ads-এ "My Channels" খুলুন।`,
+    pt: (botUsername, title) =>
+      `Detectado @${botUsername} como admin em "${title}". Abra "Meus canais" no TG Ads para definir CPM ($1-$3), idioma e categoria.`,
+    id: (botUsername, title) =>
+      `Terdeteksi @${botUsername} sebagai admin di "${title}". Buka "Kanal Saya" di TG Ads untuk mengatur CPM ($1-$3), bahasa, dan kategori.`,
+    ur: (botUsername, title) =>
+      `"${title}" میں @${botUsername} بطور ایڈمن شناخت ہوا۔ CPM ($1-$3)، زبان اور کیٹیگری سیٹ کرنے کے لیے TG Ads میں "My Channels" کھولیں۔`,
+    ru: (botUsername, title) =>
+      `Бот @${botUsername} обнаружен как администратор в «${title}». Откройте «Мои каналы» в TG Ads, чтобы задать CPM ($1-$3), язык и категорию.`,
+    de: (botUsername, title) =>
+      `@${botUsername} wurde als Admin in „${title}“ erkannt. Öffnen Sie „Meine Kanäle“ in TG Ads für CPM ($1-$3), Sprache und Kategorie.`,
+    ja: (botUsername, title) =>
+      `「${title}」で @${botUsername} が管理者として検出されました。TG Ads の「マイチャンネル」から CPM（$1-$3）、言語、カテゴリを設定してください。`,
+    pcm: (botUsername, title) =>
+      `We see @${botUsername} as admin for "${title}". Open "My Channels" for TG Ads set CPM ($1-$3), language, and category.`,
+    mr: (botUsername, title) =>
+      `"${title}" मध्ये @${botUsername} अ‍ॅडमिन म्हणून आढळला. CPM ($1-$3), भाषा व श्रेणी सेट करण्यासाठी TG Ads मध्ये "My Channels" उघडा.`,
+    vi: (botUsername, title) =>
+      `Đã phát hiện @${botUsername} là quản trị viên tại "${title}". Mở "Kênh của tôi" trên TG Ads để đặt CPM ($1-$3), ngôn ngữ và danh mục.`,
+    te: (botUsername, title) =>
+      `"${title}" లో @${botUsername} అడ్మిన్‌గా గుర్తించబడింది. CPM ($1-$3), భాష మరియు వర్గం సెట్ చేయడానికి TG Ads లో "My Channels" తెరవండి.`,
+    sw: (botUsername, title) =>
+      `Imegunduliwa @${botUsername} kama admin katika "${title}". Fungua "Chaneli Zangu" kwenye TG Ads kuweka CPM ($1-$3), lugha na kategoria.`,
+    tr: (botUsername, title) =>
+      `"${title}" kanalında @${botUsername} yönetici olarak algılandı. CPM ($1-$3), dil ve kategori ayarlamak için TG Ads'te "Kanallarım"ı açın.`
+  },
+  inline_title: {
+    ar: "مشاركة دعوة TG Ads",
+    en: "Share TG Ads Invite",
+    zh: "分享 TG Ads 邀请",
+    hi: "TG Ads आमंत्रण साझा करें",
+    es: "Compartir invitación de TG Ads",
+    fr: "Partager l'invitation TG Ads",
+    bn: "TG Ads আমন্ত্রণ শেয়ার করুন",
+    pt: "Compartilhar convite do TG Ads",
+    id: "Bagikan Undangan TG Ads",
+    ur: "TG Ads دعوت شیئر کریں",
+    ru: "Поделиться приглашением TG Ads",
+    de: "TG-Ads-Einladung teilen",
+    ja: "TG Ads 招待を共有",
+    pcm: "Share TG Ads Invite",
+    mr: "TG Ads आमंत्रण शेअर करा",
+    vi: "Chia sẻ lời mời TG Ads",
+    te: "TG Ads ఆహ్వానాన్ని పంచుకోండి",
+    sw: "Shiriki Mwaliko wa TG Ads",
+    tr: "TG Ads Davetini Paylaş"
+  },
+  inline_description: {
+    ar: "إرسال دعوة منسّقة مع زر Open",
+    en: "Send formatted invite with Open button",
+    zh: "发送带 Open 按钮的格式化邀请",
+    hi: "Open बटन के साथ फ़ॉर्मेटेड निमंत्रण भेजें",
+    es: "Enviar invitación formateada con botón Open",
+    fr: "Envoyer une invitation formatée avec le bouton Open",
+    bn: "Open বাটনসহ ফরম্যাট করা আমন্ত্রণ পাঠান",
+    pt: "Enviar convite formatado com botão Open",
+    id: "Kirim undangan terformat dengan tombol Open",
+    ur: "Open بٹن کے ساتھ فارمیٹ شدہ دعوت بھیجیں",
+    ru: "Отправить приглашение с кнопкой Open",
+    de: "Formatierte Einladung mit Open-Button senden",
+    ja: "Open ボタン付きの招待を送信",
+    pcm: "Send formatted invite with Open button",
+    mr: "Open बटणासह फॉर्मेट केलेले आमंत्रण पाठवा",
+    vi: "Gửi lời mời định dạng kèm nút Open",
+    te: "Open బటన్‌తో ఫార్మాట్ చేసిన ఆహ్వానం పంపండి",
+    sw: "Tuma mwaliko uliopangwa na kitufe cha Open",
+    tr: "Open düğmeli biçimlendirilmiş davet gönder"
+  },
+  referral_title: {
+    ar: "إحالة جديدة عبر رابطك في TG Ads",
+    en: "New Referral via Your TG Ads Link",
+    zh: "通过您的 TG Ads 链接获得新推荐",
+    hi: "आपके TG Ads लिंक से नया रेफ़रल",
+    es: "Nuevo referido mediante tu enlace de TG Ads",
+    fr: "Nouveau parrainage via votre lien TG Ads",
+    bn: "আপনার TG Ads লিংক দিয়ে নতুন রেফারেল",
+    pt: "Nova indicação pelo seu link do TG Ads",
+    id: "Referral Baru melalui Tautan TG Ads Anda",
+    ur: "آپ کے TG Ads لنک سے نیا ریفرل",
+    ru: "Новый реферал по вашей ссылке TG Ads",
+    de: "Neue Empfehlung über Ihren TG-Ads-Link",
+    ja: "TG Ads リンクから新規紹介がありました",
+    pcm: "New Referral Enter Through Your TG Ads Link",
+    mr: "तुमच्या TG Ads लिंकद्वारे नवीन रेफरल",
+    vi: "Giới thiệu mới qua liên kết TG Ads của bạn",
+    te: "మీ TG Ads లింక్ ద్వారా కొత్త రిఫరల్",
+    sw: "Mrejeleo Mpya Kupitia Kiungo Chako cha TG Ads",
+    tr: "TG Ads Bağlantınızla Yeni Referans"
+  },
+  referral_body: {
+    ar: "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
+    en: "A new user joined TG Ads through your referral link. You will earn a 10% publisher commission as views are delivered.",
+    zh: "有新用户通过您的推荐链接加入了 TG Ads，随着浏览量送达，您将获得 10% 的发布商佣金。",
+    hi: "आपके रेफ़रल लिंक से एक नया उपयोगकर्ता TG Ads में जुड़ा है। व्यूज़ पूरे होने पर आपको 10% प्रकाशक कमीशन मिलेगा।",
+    es: "Un nuevo usuario se unió a TG Ads mediante tu enlace de referido. Ganarás un 10% de comisión de editor al entregarse vistas.",
+    fr: "Un nouvel utilisateur a rejoint TG Ads via votre lien de parrainage. Vous gagnerez 10% de commission éditeur sur les vues.",
+    bn: "আপনার রেফারেল লিংক দিয়ে একজন নতুন ব্যবহারকারী TG Ads-এ যুক্ত হয়েছেন। ভিউ সম্পন্ন হলে আপনি ১০% প্রকাশক কমিশন পাবেন।",
+    pt: "Um novo usuário entrou no TG Ads pelo seu link de indicação. Você ganhará 10% de comissão de editor conforme as entregas.",
+    id: "Pengguna baru bergabung ke TG Ads melalui tautan referral Anda. Anda akan mendapat komisi penerbit 10% saat tayangan masuk.",
+    ur: "آپ کے ریفرل لنک کے ذریعے ایک نیا صارف TG Ads میں شامل ہوا ہے۔ ویوز مکمل ہونے پر آپ کو 10% پبلشر کمیشن ملے گا۔",
+    ru: "Новый пользователь присоединился к TG Ads по вашей реферальной ссылке. Вы будете получать 10% комиссии издателя за показы.",
+    de: "Ein neuer Nutzer ist über Ihren Empfehlungslink TG Ads beigetreten. Sie erhalten 10% Publisher-Provision bei Auslieferung.",
+    ja: "紹介リンク経由で新規ユーザーが TG Ads に参加しました。配信に応じて 10% のパブリッシャー報酬が発生します。",
+    pcm: "New user join TG Ads through your referral link. You go get 10% publisher commission as views dey enter.",
+    mr: "तुमच्या रेफरल लिंकद्वारे नवीन वापरकर्ता TG Ads मध्ये सामील झाला आहे. व्ह्यूज पूर्ण झाल्यावर तुम्हाला 10% कमिशन मिळेल.",
+    vi: "Một người dùng mới đã tham gia TG Ads qua liên kết giới thiệu của bạn. Bạn sẽ nhận 10% hoa hồng khi lượt xem được ghi nhận.",
+    te: "మీ రిఫరల్ లింక్ ద్వారా కొత్త వినియోగదారు TG Ads లో చేరారు. వీక్షణలు పూర్తయినప్పుడు మీకు 10% కమీషన్ లభిస్తుంది.",
+    sw: "Mtumiaji mpya amejiunga na TG Ads kupitia kiungo chako cha rufaa. Utapata kamisheni ya 10% kadri maoni yanavyowasilishwa.",
+    tr: "Referans bağlantınızla TG Ads'e yeni bir kullanıcı katıldı. Gösterimler ulaştıkça %10 yayıncı komisyonu kazanacaksınız."
+  }
+});
+
+function pickText(bucketKey, lang, ...args) {
+  const bucket = BOT_TEXT[bucketKey] || {};
+  const entry = bucket[lang] ?? bucket.en ?? bucket.ar;
+  return typeof entry === "function" ? entry(...args) : entry;
+}
+
 const CHAT_META_CACHE_TTL_MS = Math.max(
   15000,
   Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000)
@@ -47,9 +389,8 @@ const chatMetaCache = new Map();
 const inFlightChatMemberUpdates = new Map();
 
 function resolveCommandLanguage(userId, fallbackLang = "en") {
-  const clean = String(fallbackLang || "").trim().toLowerCase();
-  if (clean.startsWith("ar")) return "ar";
-  if (clean.startsWith("en")) return "en";
+  const clean = String(fallbackLang || "").trim().toLowerCase().split("-")[0];
+  if (clean && SUPPORTED_COMMAND_LANG_SET.has(clean)) return clean;
   return userId ? "en" : "en";
 }
 
@@ -88,7 +429,6 @@ async function sendChannelsSummaryCommand(chatId, userId, lang = "en") {
     userId,
     userRes.rows?.[0]?.language_code || lang
   );
-  const isAr = resolvedLang === "ar";
 
   const res = await query(
     `SELECT id, title, username, subscribers, subscribers_delta_24h, status, is_bot_admin, bot_has_admin
@@ -102,30 +442,24 @@ async function sendChannelsSummaryCommand(chatId, userId, lang = "en") {
   if (!res.rows || res.rows.length === 0) {
     await telegramApi("sendMessage", {
       chat_id: chatId,
-      text: isAr
-        ? "لا توجد قنوات نشطة مسجلة لحسابك في TG Ads حالياً."
-        : "No active channels are registered under your TG Ads account yet.",
+      text: pickText("channels_empty", resolvedLang),
       parse_mode: "HTML"
     });
     return;
   }
 
+  const unitLabel = pickText("subscribers_unit", resolvedLang);
   const lines = res.rows.map((r, idx) => {
     const isAdmin = Boolean(r.is_bot_admin ?? r.bot_has_admin);
     const delta = Number(r.subscribers_delta_24h || 0);
     const deltaText = delta > 0 ? `+${delta}` : String(delta);
-    const adminBadge = isAr
-      ? (isAdmin ? "أدمن ✅" : "بدون صلاحية ⚠️")
-      : (isAdmin ? "Admin ✅" : "No Admin ⚠️");
-    const unitLabel = isAr ? "مشترك" : "subscribers";
+    const adminBadge = pickText(isAdmin ? "admin_badge_yes" : "admin_badge_no", resolvedLang);
     return `${idx + 1}. <b>${r.title || r.username || r.id}</b> — ${Number(r.subscribers || 0)} ${unitLabel} (${deltaText}/24h) | ${adminBadge}`;
   });
 
   await telegramApi("sendMessage", {
     chat_id: chatId,
-    text: isAr
-      ? `📺 <b>قنواتك في TG Ads</b>\n\n${lines.join("\n")}`
-      : `📺 <b>Your TG Ads Channels</b>\n\n${lines.join("\n")}`,
+    text: `${pickText("channels_header", resolvedLang)}\n\n${lines.join("\n")}`,
     parse_mode: "HTML"
   });
 }
@@ -163,13 +497,11 @@ async function processBotMyChatMemberUpdate(update) {
     if (!chat.username) {
       if (isSystemChannel) return;
       if (isAdminNow && actor?.id) {
-        const isAr = resolveCommandLanguage(actor.id, actor.language_code) === "ar";
+        const lang = resolveCommandLanguage(actor.id, actor.language_code);
         await sendSystemNotification(
           String(actor.id),
-          isAr ? "تم رفض القناة الخاصة في TG Ads" : "Private Channel Rejected in TG Ads",
-          isAr
-            ? `يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username) في منصة TG Ads (@${BOT_USERNAME}). يرجى جعل القناة عامة ثم إعادة المحاولة.`
-            : `Only public channels with a public @username are accepted in TG Ads (@${BOT_USERNAME}). Please make the channel public and try again.`,
+          pickText("private_channel_title", lang),
+          pickText("private_channel_body", lang, BOT_USERNAME),
           NOTIFICATION_TYPES.WARNING
         );
         await telegramApi("leaveChat", { chat_id: chat.id }).catch(() => {});
@@ -187,15 +519,11 @@ async function processBotMyChatMemberUpdate(update) {
       if (isAlreadyVerified && prevStillHasAdmin && hasAdmin) {
         const notifyTargetId = actorOwnerId || existingOwnerId;
         if (notifyTargetId) {
-          const isAr = resolveCommandLanguage(notifyTargetId, actor?.language_code) === "ar";
+          const lang = resolveCommandLanguage(notifyTargetId, actor?.language_code);
           await sendSystemNotification(
             notifyTargetId,
-            isAr
-              ? "القناة مسجلة ومُتحقق منها مسبقاً في TG Ads"
-              : "Channel Already Verified in TG Ads",
-            isAr
-              ? `القناة "${prev.title || chat.title}" مسجلة ومُتحقق منها مسبقاً والبوت ما زال مسؤولاً فيها. لا يمكن إعادة تسجيلها أو تفعيلها مرة أخرى إلا بعد إزالة البوت من القناة أولاً.`
-              : `Channel "${prev.title || chat.title}" is already registered and verified in TG Ads, and the bot is still an admin. Re-registration requires removing the bot first.`,
+            pickText("already_verified_title", lang),
+            pickText("already_verified_body", lang, prev.title || chat.title),
             NOTIFICATION_TYPES.WARNING
           );
         }
@@ -316,13 +644,11 @@ async function processBotMyChatMemberUpdate(update) {
       );
 
       if (ownerId) {
-        const isAr = resolveCommandLanguage(ownerId, actor?.language_code) === "ar";
+        const lang = resolveCommandLanguage(ownerId, actor?.language_code);
         await sendSystemNotification(
           ownerId,
-          isAr ? "تم التعرف على إضافتك لبوت TG Ads" : "TG Ads Bot Addition Detected",
-          isAr
-            ? `تم رصد إضافتك للبوت @${BOT_USERNAME} كمسؤول في القناة "${newChannel.title}". افتح قسم "قنواتي" في TG Ads لإكمال تحديد السعر (1$ - 3$) واللغة والتصنيف.`
-            : `Detected @${BOT_USERNAME} as an admin in "${newChannel.title}". Open "My Channels" in TG Ads to set the CPM ($1-$3), language, and category.`,
+          pickText("channel_detected_title", lang),
+          pickText("channel_detected_body", lang, BOT_USERNAME, newChannel.title),
           "channel_detected"
         );
       }
@@ -514,8 +840,7 @@ export async function telegramWebhookHandler(req, res, next) {
       const refCode = rawQuery.startsWith("ref_")
         ? normalizeReferralCode(rawQuery)
         : String(iq.from.id);
-      const userLang = iq.from.language_code || "en";
-      const isEnQuery = String(userLang).toLowerCase().startsWith("en");
+      const userLang = resolveCommandLanguage(iq.from.id, iq.from.language_code);
 
       await telegramApi("answerInlineQuery", {
         inline_query_id: iq.id,
@@ -525,10 +850,8 @@ export async function telegramWebhookHandler(req, res, next) {
           {
             type: "article",
             id: `invite_${refCode}`,
-            title: isEnQuery ? "Share TG Ads Invite" : "مشاركة دعوة TG Ads",
-            description: isEnQuery
-              ? "Send formatted invite with Open button"
-              : "إرسال دعوة منسّقة مع زر Open",
+            title: pickText("inline_title", userLang),
+            description: pickText("inline_description", userLang),
             input_message_content: {
               message_text: buildPlatformPromoText(refCode, userLang),
               parse_mode: "HTML",
@@ -580,13 +903,10 @@ export async function telegramWebhookHandler(req, res, next) {
           );
           if (refRes.rows.length > 0) {
             const refLang = resolveCommandLanguage(referrerId, refRes.rows[0]?.language_code);
-            const isAr = refLang === "ar";
             await sendSystemNotification(
               referrerId,
-              isAr ? "إحالة جديدة عبر رابطك في TG Ads" : "New Referral via Your TG Ads Link",
-              isAr
-                ? "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات."
-                : "A new user joined TG Ads through your referral link. You will earn a 10% publisher commission as views are delivered.",
+              pickText("referral_title", refLang),
+              pickText("referral_body", refLang),
               NOTIFICATION_TYPES.REFERRAL
             );
           }
