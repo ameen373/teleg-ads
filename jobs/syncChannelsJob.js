@@ -124,8 +124,23 @@ async function fetchBotInfo() {
   return res.result || null;
 }
 
-function isAdminMemberStatus(status) {
-  return status === "administrator" || status === "creator";
+function isAdminMemberStatus(member) {
+  const status = member?.status;
+  if (status === "creator") return true;
+  if (status === "administrator") {
+    return member?.can_post_messages !== false;
+  }
+  return false;
+}
+
+function isTransientTelegramError(code) {
+  if (code === "NOT_FOUND" || code === "BOT_REMOVED") return false;
+  return (
+    code === "TIMEOUT" ||
+    code === "NETWORK_ERROR" ||
+    code === "TELEGRAM_ERROR" ||
+    code === "BOT_TOKEN_MISSING"
+  );
 }
 
 function detectSubscriberAnomaly(prevCount, nextCount) {
@@ -250,11 +265,16 @@ async function syncSingleChannel(row, botInfo) {
   const channelId = String(row.id);
   const chatIdentifier = String(row.chat_id || row.username || row.id).trim();
 
+  const existingIsBotAdmin = Boolean(
+    row.is_bot_admin ?? row.bot_has_admin ?? row.permissions_verified ?? false
+  );
+
   const chatRes = await callTelegramApi("getChat", { chat_id: chatIdentifier });
 
   if (!chatRes.ok) {
     const isNotFound = chatRes.code === "NOT_FOUND";
     const isBotRemoved = chatRes.code === "BOT_REMOVED";
+    const isTransientError = isTransientTelegramError(chatRes.code);
     const syncStatus = isNotFound
       ? CHANNEL_SYNC_STATUS.NOT_FOUND
       : isBotRemoved
@@ -272,21 +292,31 @@ async function syncSingleChannel(row, botInfo) {
           : CHANNEL_STATUS.PERMISSION_LOST
         : row.status;
 
-      const updRes = await client.query(
-        `UPDATE ${Tables.CHANNELS}
-         SET last_synced_at = NOW(),
-             subscribers_prev_24h = $1,
-             subscribers_delta_24h = $2,
-             is_bot_admin = FALSE,
-             bot_has_admin = FALSE,
-             permissions_verified = FALSE,
-             sync_status = $3,
-             status = $4,
-             updated_at = $5
-         WHERE id = $6
-         RETURNING *`,
-        [prevCount, delta24h, syncStatus, nextStatus, Date.now(), row.id]
-      );
+      const updRes = isTransientError
+        ? await client.query(
+            `UPDATE ${Tables.CHANNELS}
+             SET last_synced_at = NOW(),
+                 sync_status = $1,
+                 updated_at = $2
+             WHERE id = $3
+             RETURNING *`,
+            [syncStatus, Date.now(), row.id]
+          )
+        : await client.query(
+            `UPDATE ${Tables.CHANNELS}
+             SET last_synced_at = NOW(),
+                 subscribers_prev_24h = $1,
+                 subscribers_delta_24h = $2,
+                 is_bot_admin = FALSE,
+                 bot_has_admin = FALSE,
+                 permissions_verified = FALSE,
+                 sync_status = $3,
+                 status = $4,
+                 updated_at = $5
+             WHERE id = $6
+             RETURNING *`,
+            [prevCount, delta24h, syncStatus, nextStatus, Date.now(), row.id]
+          );
 
       let pausedCampaigns = 0;
       if (shouldSuspend) {
@@ -299,7 +329,7 @@ async function syncSingleChannel(row, botInfo) {
         username: row.username || "",
         subscribersCount: prevCount,
         subscribersDelta: delta24h,
-        isBotAdmin: false,
+        isBotAdmin: isTransientError ? existingIsBotAdmin : false,
         syncStatus,
         errorMessage: chatRes.error
       });
@@ -320,7 +350,7 @@ async function syncSingleChannel(row, botInfo) {
     return {
       channelId,
       status: syncStatus,
-      isBotAdmin: false,
+      isBotAdmin: isTransientError ? existingIsBotAdmin : false,
       subscribers: prevCount,
       subscribersDelta24h: delta24h,
       anomaly: null,
@@ -352,7 +382,7 @@ async function syncSingleChannel(row, botInfo) {
       user_id: botInfo.id
     });
     if (memberRes.ok) {
-      isBotAdmin = isAdminMemberStatus(memberRes.result?.status);
+      isBotAdmin = isAdminMemberStatus(memberRes.result);
     } else if (memberRes.code === "BOT_REMOVED") {
       isBotAdmin = false;
       adminCheckError = memberRes.error;
