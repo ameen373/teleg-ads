@@ -130,21 +130,24 @@ function getReferralCodeFromUrl(tg) {
 
 function extractInitData(tg) {
   try {
+    sessionStorage.removeItem("telega_ads_init_data");
+    localStorage.removeItem("telega_ads_init_data");
+  } catch {
+    // تجاهل أخطاء مسح المفاتيح القديمة من التخزين
+  }
+
+  try {
     if (typeof tg?.initData === "string" && tg.initData.trim() !== "") {
       return tg.initData.trim();
+    }
+    if (typeof window.TELEGA_INIT_DATA === "string" && window.TELEGA_INIT_DATA.trim() !== "") {
+      return window.TELEGA_INIT_DATA.trim();
     }
     if (typeof window.__TELEGA_INIT_DATA__ === "string" && window.__TELEGA_INIT_DATA__.trim() !== "") {
       return window.__TELEGA_INIT_DATA__.trim();
     }
-    const stored =
-      sessionStorage.getItem("telega_ads_init_data") ||
-      localStorage.getItem("telega_ads_init_data") ||
-      "";
-    if (typeof stored === "string" && stored.trim() !== "") {
-      return stored.trim();
-    }
   } catch {
-    // تجاهل أخطاء الوصول إلى initData أو التخزين
+    // تجاهل أخطاء الوصول إلى initData
   }
   return "";
 }
@@ -521,13 +524,19 @@ export async function bootstrapApp() {
   if (tg) {
     try {
       tg.ready();
+    } catch {
+      // تجاهل أخطاء تهيئة Telegram WebApp خارج بيئة العميل المدعومة
+    }
+    try {
       tg.expand();
       tg.setHeaderColor("#0b0f19");
       tg.setBackgroundColor("#0b0f19");
     } catch {
-      // تجاهل أخطاء تهيئة Telegram WebApp خارج بيئة العميل المدعومة
+      // تجاهل أخطاء تنسيق نافذة Telegram WebApp
     }
   }
+
+  const initDataRaw = extractInitData(tg);
 
   const tgUser = tg?.initDataUnsafe?.user || {};
   const defaultTgUserName = tr("defaultTelegramUser", {}, "Telegram User");
@@ -574,7 +583,6 @@ export async function bootstrapApp() {
   const uidInput = document.getElementById("activeUserIdInput");
   if (uidInput) uidInput.value = currentUserId;
 
-  const initDataRaw = extractInitData(tg);
   const apiClient = new ApiService(initDataRaw);
   if (typeof apiClient.setUserId === "function") {
     apiClient.setUserId(currentUserId);
@@ -609,6 +617,93 @@ export async function bootstrapApp() {
     }
   }
 
+  let isAuthenticated = false;
+  let authExpired = false;
+
+  if (!initDataRaw) {
+    enforceAdminVisibility(false);
+    if (typeof initNavigation === "function") {
+      initNavigation(() => {});
+    }
+    if (typeof activateSection === "function") {
+      document.querySelectorAll(".nav-btn").forEach((btn) => {
+        if (btn.dataset.sectionBound) return;
+        btn.dataset.sectionBound = "true";
+        btn.addEventListener("click", () => {
+          const target = btn.getAttribute("data-section") || btn.getAttribute("data-target");
+          if (target === "section-admin") {
+            enforceAdminVisibility(false);
+            return;
+          }
+          if (target) {
+            activateSection(target);
+          }
+        });
+      });
+    }
+    const triggerLanguageModal = () => {
+      if (typeof openLanguageModal === "function") {
+        openLanguageModal(() => {
+          populateSelectOptions();
+        });
+      }
+    };
+    document.getElementById("btn-header-lang")?.addEventListener("click", triggerLanguageModal);
+    document
+      .querySelector('[data-action="open-language"]')
+      ?.addEventListener("click", triggerLanguageModal);
+    document.getElementById("lang-switcher")?.addEventListener("change", (e) => {
+      setLanguage(e.target.value);
+      populateSelectOptions();
+    });
+    const langToggleBtn = document.getElementById("langToggleBtn");
+    if (langToggleBtn && typeof getLang === "function") {
+      langToggleBtn.addEventListener("click", () => {
+        const nextLang = getLang() === "ar" ? "en" : "ar";
+        setLanguage(nextLang);
+        if (typeof applyTranslations === "function") {
+          applyTranslations();
+        }
+        populateSelectOptions();
+      });
+    }
+    document.querySelector('[data-action="open-faq"]')?.addEventListener("click", () => {
+      if (typeof openFaqModal === "function") openFaqModal();
+    });
+    document.querySelector('[data-action="open-support"]')?.addEventListener("click", () => {
+      if (typeof openSupportModal === "function") {
+        openSupportModal(apiClient, tg, botUsername);
+      }
+    });
+    document.querySelector('[data-action="open-channel"]')?.addEventListener("click", () => {
+      if (tg?.openTelegramLink) {
+        tg.openTelegramLink(officialChannelUrl);
+      } else {
+        window.open(officialChannelUrl, "_blank", "noopener,noreferrer");
+      }
+    });
+
+    document.getElementById("app-loader")?.classList.add("hidden");
+    document.getElementById("app-container")?.classList.remove("hidden");
+    requestAnimationFrame(() => {
+      if (typeof updateActiveNavPill === "function") {
+        updateActiveNavPill();
+      }
+    });
+
+    const openFromBotMsg = tr(
+      "openFromTelegramBot",
+      {},
+      "Please open TG Ads from inside the Telegram bot to access your account and protected features."
+    );
+    if (typeof showAlert === "function") {
+      showAlert(openFromBotMsg, "warning");
+    } else if (typeof showToast === "function") {
+      showToast(openFromBotMsg);
+    }
+    return;
+  }
+
   try {
     const syncResponse = await apiClient.syncUser({
       initData: initDataRaw,
@@ -620,6 +715,7 @@ export async function bootstrapApp() {
       referredBy: incomingRef || undefined,
       lang: detectedLang
     });
+    isAuthenticated = true;
     if (syncResponse?.userId || syncResponse?.uid || syncResponse?.id) {
       const syncedId = String(syncResponse.userId || syncResponse.uid || syncResponse.id).trim();
       if (!secretTelegramId && syncedId && !resolveUserId(tgUser)) {
@@ -642,8 +738,95 @@ export async function bootstrapApp() {
     if (syncResponse?.referral && typeof setInvitePayloadCache === "function") {
       setInvitePayloadCache(syncResponse.referral);
     }
-  } catch {
+  } catch (err) {
     isOwner = false;
+    if (err?.status === 401) {
+      authExpired = true;
+    }
+  }
+
+  if (authExpired || !isAuthenticated) {
+    enforceAdminVisibility(false);
+    if (typeof initNavigation === "function") {
+      initNavigation(() => {});
+    }
+    if (typeof activateSection === "function") {
+      document.querySelectorAll(".nav-btn").forEach((btn) => {
+        if (btn.dataset.sectionBound) return;
+        btn.dataset.sectionBound = "true";
+        btn.addEventListener("click", () => {
+          const target = btn.getAttribute("data-section") || btn.getAttribute("data-target");
+          if (target === "section-admin") {
+            enforceAdminVisibility(false);
+            return;
+          }
+          if (target) {
+            activateSection(target);
+          }
+        });
+      });
+    }
+    const triggerLanguageModal = () => {
+      if (typeof openLanguageModal === "function") {
+        openLanguageModal(() => {
+          populateSelectOptions();
+        });
+      }
+    };
+    document.getElementById("btn-header-lang")?.addEventListener("click", triggerLanguageModal);
+    document
+      .querySelector('[data-action="open-language"]')
+      ?.addEventListener("click", triggerLanguageModal);
+    document.getElementById("lang-switcher")?.addEventListener("change", (e) => {
+      setLanguage(e.target.value);
+      populateSelectOptions();
+    });
+    const langToggleBtn = document.getElementById("langToggleBtn");
+    if (langToggleBtn && typeof getLang === "function") {
+      langToggleBtn.addEventListener("click", () => {
+        const nextLang = getLang() === "ar" ? "en" : "ar";
+        setLanguage(nextLang);
+        if (typeof applyTranslations === "function") {
+          applyTranslations();
+        }
+        populateSelectOptions();
+      });
+    }
+    document.querySelector('[data-action="open-faq"]')?.addEventListener("click", () => {
+      if (typeof openFaqModal === "function") openFaqModal();
+    });
+    document.querySelector('[data-action="open-support"]')?.addEventListener("click", () => {
+      if (typeof openSupportModal === "function") {
+        openSupportModal(apiClient, tg, botUsername);
+      }
+    });
+    document.querySelector('[data-action="open-channel"]')?.addEventListener("click", () => {
+      if (tg?.openTelegramLink) {
+        tg.openTelegramLink(officialChannelUrl);
+      } else {
+        window.open(officialChannelUrl, "_blank", "noopener,noreferrer");
+      }
+    });
+
+    document.getElementById("app-loader")?.classList.add("hidden");
+    document.getElementById("app-container")?.classList.remove("hidden");
+    requestAnimationFrame(() => {
+      if (typeof updateActiveNavPill === "function") {
+        updateActiveNavPill();
+      }
+    });
+
+    const sessionExpiredMsg = tr(
+      "sessionExpiredReopenTelegram",
+      {},
+      "Your Telegram session has expired. Please reopen the app from inside Telegram."
+    );
+    if (typeof showAlert === "function") {
+      showAlert(sessionExpiredMsg, "warning");
+    } else if (typeof showToast === "function") {
+      showToast(sessionExpiredMsg);
+    }
+    return;
   }
 
   if (typeof initUser === "function" && initDataRaw) {
