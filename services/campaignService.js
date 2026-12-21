@@ -1008,10 +1008,16 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   const advertiserId = String(campaign.advertiserId || campaign.advertiserTelegramId || "");
 
   const lockOutcome = await withTransaction(async (client) => {
-    const [campRes, logRes] = await Promise.all([
-      query(`SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`, [campaign.id], client),
-      query(`SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`, [logId], client)
-    ]);
+    const campRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+      [campaign.id],
+      client
+    );
+    const logRes = await query(
+      `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
+      [logId],
+      client
+    );
 
     if (campRes.rows.length === 0) {
       return { acquired: false, reason: "campaign_not_found" };
@@ -2009,11 +2015,21 @@ export async function syncViewsAndSettle() {
       let didSettleInTx = false;
 
       await withTransaction(async (client) => {
-        const [logTxRes, campTxRes, chTxRes] = await Promise.all([
-          query(`SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`, [log.id], client),
-          query(`SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`, [campaignId], client),
-          query(`SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 FOR UPDATE`, [channelId], client)
-        ]);
+        const logTxRes = await query(
+          `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
+          [log.id],
+          client
+        );
+        const campTxRes = await query(
+          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+          [campaignId],
+          client
+        );
+        const chTxRes = await query(
+          `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 FOR UPDATE`,
+          [channelId],
+          client
+        );
 
         if (logTxRes.rows.length === 0 || campTxRes.rows.length === 0 || chTxRes.rows.length === 0) {
           return;
