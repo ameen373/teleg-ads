@@ -168,7 +168,7 @@ export function detectSmartLanguage(tgLangCode = "") {
       : "";
   if (navLang && isKnownLanguage(navLang)) return navLang;
 
-  return "ar";
+  return "en";
 }
 
 let currentLang = detectSmartLanguage();
@@ -194,8 +194,7 @@ export function formatMessage(template, params = {}) {
 function getFallbackChain() {
   return [
     DICTS[currentLang],
-    DICTS.en,
-    DICTS.ar
+    DICTS.en
   ].filter(Boolean);
 }
 
@@ -291,8 +290,8 @@ export function applyTranslations(root = typeof document !== "undefined" ? docum
 }
 
 export function setLanguage(langCode) {
-  const normalized = normalizeLangCode(langCode) || "ar";
-  const targetLang = isKnownLanguage(normalized) ? normalized : "ar";
+  const normalized = normalizeLangCode(langCode) || "en";
+  const targetLang = isKnownLanguage(normalized) ? normalized : "en";
   currentLang = targetLang;
 
   try {
