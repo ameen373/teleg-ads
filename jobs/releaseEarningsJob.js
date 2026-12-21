@@ -29,6 +29,7 @@ import {
   syncViewsAndSettle
 } from "../services/campaignService.js";
 import { releaseMatureEarningsForUser } from "../services/walletService.js";
+import { runChannelsSyncJob } from "./syncChannelsJob.js";
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
@@ -72,6 +73,43 @@ function parseJsonSafe(rawValue, fallback = {}) {
   } catch {
     return fallback;
   }
+}
+
+function isTransientChannelCheckError(err) {
+  const code = String(err?.code || "").toUpperCase();
+  if (code === "NOT_FOUND" || code === "BOT_REMOVED") return false;
+  if (
+    code === "ETIMEDOUT" ||
+    code === "ECONNRESET" ||
+    code === "ECONNREFUSED" ||
+    code === "EAI_AGAIN" ||
+    code === "ENOTFOUND" ||
+    code === "ABORT_ERR" ||
+    code === "TIMEOUT" ||
+    code === "NETWORK_ERROR" ||
+    code === "TELEGRAM_ERROR" ||
+    code === "BOT_TOKEN_MISSING"
+  ) {
+    return true;
+  }
+
+  const msg = String(err?.message || "").toLowerCase();
+  const isExplicitRemoval =
+    err?.status === 403 ||
+    msg.includes("bot was kicked") ||
+    msg.includes("forbidden") ||
+    msg.includes("chat not found") ||
+    msg.includes("channel_invalid") ||
+    msg.includes("user not found");
+
+  if (isExplicitRemoval) return false;
+
+  return (
+    err?.name === "AbortError" ||
+    /timeout|timed out|network|fetch failed|socket|econn|enotfound|eai_again|502|503|504|gateway|temporarily|unavailable/i.test(
+      msg
+    )
+  );
 }
 
 export function getLastSyncTimestamp() {
@@ -145,8 +183,8 @@ export async function monitorAllChannelsPermissions() {
   if (!BOT_TOKEN) return { checkedChannels: 0, skippedChannels: 0 };
   const cycleStart = Date.now();
   const res = await query(
-    `SELECT id, chat_id, title, photo_url, subscribers, bot_has_admin, bot_is_admin,
-            permissions_verified, status, owner_id, owner_telegram_id, updated_at
+    `SELECT id, chat_id, title, username, photo_url, subscribers, bot_has_admin, bot_is_admin,
+            is_bot_admin, permissions_verified, status, owner_id, owner_telegram_id, updated_at
      FROM ${Tables.CHANNELS}
      WHERE status IN ('approved', 'pending_admin', 'permission_lost', 'awaiting_setup')
      ORDER BY COALESCE(updated_at, 0) ASC
@@ -204,16 +242,25 @@ export async function monitorAllChannelsPermissions() {
               : ch.status;
 
           const nextTitle = chatInfo.title || ch.title || "";
+          const nextUsername = String(chatInfo.username || ch.username || "")
+            .replace(/^@/, "")
+            .trim();
           const nextPhotoUrl = photoUrl || ch.photoUrl || "";
           const nextSubscribers = Number(subsCount ?? 0);
           const prevTitle = ch.title || "";
+          const prevUsername = String(ch.username || "")
+            .replace(/^@/, "")
+            .trim();
           const prevPhotoUrl = ch.photoUrl || "";
           const prevSubscribers = Number(ch.subscribers ?? 0);
           const prevHasAdmin = Boolean(ch.botHasAdmin);
-          const prevIsAdmin = Boolean(ch.botIsAdmin);
+          const prevIsAdmin = Boolean(
+            row.is_bot_admin ?? ch.botIsAdmin ?? ch.botHasAdmin
+          );
 
           const hasChanged =
             nextTitle !== prevTitle ||
+            nextUsername !== prevUsername ||
             nextPhotoUrl !== prevPhotoUrl ||
             nextSubscribers !== prevSubscribers ||
             prevHasAdmin !== hasAdmin ||
@@ -224,14 +271,26 @@ export async function monitorAllChannelsPermissions() {
             await query(
               `UPDATE ${Tables.CHANNELS}
                SET title = $2,
-                   photo_url = $3,
-                   subscribers = $4,
-                   bot_has_admin = $5,
-                   permissions_verified = $5,
-                   status = $6,
-                   updated_at = $7
+                   username = $3,
+                   photo_url = $4,
+                   subscribers = $5,
+                   bot_has_admin = $6,
+                   is_bot_admin = $6,
+                   permissions_verified = $6,
+                   status = $7,
+                   last_synced_at = NOW(),
+                   updated_at = $8
                WHERE id = $1`,
-              [ch.id, nextTitle, nextPhotoUrl, nextSubscribers, hasAdmin, nextStatus, nowTs]
+              [
+                ch.id,
+                nextTitle,
+                nextUsername,
+                nextPhotoUrl,
+                nextSubscribers,
+                hasAdmin,
+                nextStatus,
+                nowTs
+              ]
             );
           }
 
@@ -255,6 +314,12 @@ export async function monitorAllChannelsPermissions() {
           console.warn(
             `[TG Ads monitorAllChannelsPermissions warning] (channel=${ch.id}): ${err?.message || err}`
           );
+
+          if (isTransientChannelCheckError(err)) {
+            skippedChannels += 1;
+            return;
+          }
+
           const alreadyLost =
             ch.status === "permission_lost" &&
             ch.botHasAdmin === false &&
@@ -264,8 +329,10 @@ export async function monitorAllChannelsPermissions() {
             await query(
               `UPDATE ${Tables.CHANNELS}
                SET bot_has_admin = FALSE,
+                   is_bot_admin = FALSE,
                    permissions_verified = FALSE,
                    status = 'permission_lost',
+                   last_synced_at = NOW(),
                    updated_at = $2
                WHERE id = $1`,
               [ch.id, nowTs]
@@ -650,6 +717,15 @@ export async function runFullMonitoringCycle() {
 
   const cyclePromise = (async () => {
     const permResult = await monitorAllChannelsPermissions();
+    let channelsSyncResult = null;
+    try {
+      channelsSyncResult = await runChannelsSyncJob({ forceAll: false });
+    } catch (syncErr) {
+      console.warn(
+        "[TG Ads runFullMonitoringCycle syncChannelsJob warning]:",
+        syncErr?.message || syncErr
+      );
+    }
     const schedResult = await activateDueScheduledCampaigns();
     const settleResult = await syncViewsAndSettle();
     const releaseResult = await releaseAllDueMatureEarnings();
@@ -657,6 +733,7 @@ export async function runFullMonitoringCycle() {
     return {
       checkedChannels: permResult?.checkedChannels || 0,
       skippedChannels: permResult?.skippedChannels || 0,
+      syncedChannelsCount: channelsSyncResult?.processed || 0,
       activatedCampaignsCount: schedResult?.activatedCount || 0,
       syncedLogs: settleResult?.syncedLogs || 0,
       failedLogs: settleResult?.failedLogs || 0,
