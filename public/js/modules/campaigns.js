@@ -1978,6 +1978,8 @@ export function initCampaignsModule(apiServiceOrCtx) {
     const cleanChannelId = String(channelId || "").trim();
     if (!cleanChannelId) return;
 
+    closeFormatChooserModal();
+
     if (!getEditingCampaignId()) {
       resetCampaignForm();
     }
@@ -1988,20 +1990,29 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }
     syncBudgetAndBalanceState();
 
-    if (!verifiedChannelsCache.length) {
-      await fetchAndRenderVerifiedChannels();
-    } else {
+    try {
+      if (!verifiedChannelsCache.length) {
+        await fetchAndRenderVerifiedChannels();
+      } else {
+        renderWizardSelectableChannels();
+      }
+    } catch {
       renderWizardSelectableChannels();
     }
     updateSelectedChannelsBadge();
 
     showOnlyPanel("create-campaign-panel", panelsGroupSelector);
     highlightTopNavButton(null);
-    goToCampaignStep(currentCampaignStep || 1);
-    if (currentCampaignStep === 3) {
-      renderStep3SummaryAndPreview();
+    currentCampaignStep = 1;
+    goToCampaignStep(1);
+    renderStep3SummaryAndPreview();
+
+    try {
+      await refreshAdvertiserBalance();
+    } catch {
+      // Ignore balance refresh failures during external channel selection
     }
-    await refreshAdvertiserBalance();
+
     showToast(
       safeTranslate("channelSelectedForCampaign", "Channel selected for campaign — complete your ad details")
     );
