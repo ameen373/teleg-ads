@@ -76,19 +76,27 @@ export function formatDate(isoString) {
   if (!isoString) return "-";
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return String(isoString);
+
+  const options = {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    numberingSystem: "latn"
+  };
+
+  const rawLang = typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "en-US";
+  const activeLang = String(rawLang || "en-US").trim() || "en-US";
+
   try {
-    const activeLang = typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "ar";
-    const locale = String(activeLang).toLowerCase().startsWith("en") ? "en-US" : "ar-EG";
-    return date.toLocaleString(locale, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      numberingSystem: "latn"
-    });
+    return date.toLocaleString(activeLang, options);
   } catch {
-    return date.toISOString();
+    try {
+      return date.toLocaleString("en-US", options);
+    } catch {
+      return date.toISOString();
+    }
   }
 }
 
