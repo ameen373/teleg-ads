@@ -992,7 +992,7 @@ export async function bootstrapApp() {
     window.TGADS_APP_SELECT_CHANNEL_BOUND = true;
     const handleSelectCampaignChannel = () => {
       if (typeof activateSection === "function") {
-        activateSection("section-campaigns");
+        activateSection("campaigns");
       }
       requestAnimationFrame(() => {
         if (typeof updateActiveNavPill === "function") {
