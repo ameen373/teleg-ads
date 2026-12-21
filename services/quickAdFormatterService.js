@@ -14,7 +14,7 @@ const SUPPORTED_QUICK_AD_LANGS = Object.freeze([
 const SUPPORTED_LANG_SET = new Set(SUPPORTED_QUICK_AD_LANGS);
 
 const SPONSORED_LABELS = Object.freeze({
-  ar: 'منصة TG Ads',
+  ar: 'TG Ads Platform',
   en: 'TG Ads Platform',
   zh: 'TG Ads 平台',
   hi: 'TG Ads प्लेटफ़ॉर्म',
