@@ -1,5 +1,22 @@
 import { en } from "./en.js";
 import { ar } from "./ar.js";
+import { zh } from "./zh.js";
+import { hi } from "./hi.js";
+import { es } from "./es.js";
+import { fr } from "./fr.js";
+import { bn } from "./bn.js";
+import { pt } from "./pt.js";
+import { id } from "./id.js";
+import { ur } from "./ur.js";
+import { ru } from "./ru.js";
+import { de } from "./de.js";
+import { ja } from "./ja.js";
+import { pcm } from "./pcm.js";
+import { mr } from "./mr.js";
+import { vi } from "./vi.js";
+import { te } from "./te.js";
+import { sw } from "./sw.js";
+import { tr } from "./tr.js";
 
 const STORAGE_KEY = "tg_ads_lang";
 
@@ -8,23 +25,23 @@ export const RTL_LANGS = new Set(["ar", "ur"]);
 export const SUPPORTED_LANGUAGES = [
   { code: "ar", label: "العربية", flag: "🇸🇦", active: true },
   { code: "en", label: "English", flag: "🇺🇸", active: true },
-  { code: "zh", label: "中文", flag: "🇨🇳", active: false },
-  { code: "hi", label: "हिन्दी", flag: "🇮🇳", active: false },
-  { code: "es", label: "Español", flag: "🇪🇸", active: false },
-  { code: "fr", label: "Français", flag: "🇫🇷", active: false },
-  { code: "bn", label: "বাংলা", flag: "🇧🇩", active: false },
-  { code: "pt", label: "Português", flag: "🇵🇹", active: false },
-  { code: "id", label: "Bahasa Indonesia", flag: "🇮🇩", active: false },
-  { code: "ur", label: "اردو", flag: "🇵🇰", active: false },
-  { code: "ru", label: "Русский", flag: "🇷🇺", active: false },
-  { code: "de", label: "Deutsch", flag: "🇩🇪", active: false },
-  { code: "ja", label: "日本語", flag: "🇯🇵", active: false },
-  { code: "pcm", label: "Naijá", flag: "🇳🇬", active: false },
-  { code: "mr", label: "मराठी", flag: "🇮🇳", active: false },
-  { code: "vi", label: "Tiếng Việt", flag: "🇻🇳", active: false },
-  { code: "te", label: "తెలుగు", flag: "🇮🇳", active: false },
-  { code: "sw", label: "Kiswahili", flag: "🇰🇪", active: false },
-  { code: "tr", label: "Türkçe", flag: "🇹🇷", active: false }
+  { code: "zh", label: "中文", flag: "🇨🇳", active: true },
+  { code: "hi", label: "हिन्दी", flag: "🇮🇳", active: true },
+  { code: "es", label: "Español", flag: "🇪🇸", active: true },
+  { code: "fr", label: "Français", flag: "🇫🇷", active: true },
+  { code: "bn", label: "বাংলা", flag: "🇧🇩", active: true },
+  { code: "pt", label: "Português", flag: "🇵🇹", active: true },
+  { code: "id", label: "Bahasa Indonesia", flag: "🇮🇩", active: true },
+  { code: "ur", label: "اردو", flag: "🇵🇰", active: true },
+  { code: "ru", label: "Русский", flag: "🇷🇺", active: true },
+  { code: "de", label: "Deutsch", flag: "🇩🇪", active: true },
+  { code: "ja", label: "日本語", flag: "🇯🇵", active: true },
+  { code: "pcm", label: "Naijá", flag: "🇳🇬", active: true },
+  { code: "mr", label: "मराठी", flag: "🇮🇳", active: true },
+  { code: "vi", label: "Tiếng Việt", flag: "🇻🇳", active: true },
+  { code: "te", label: "తెలుగు", flag: "🇮🇳", active: true },
+  { code: "sw", label: "Kiswahili", flag: "🇰🇪", active: true },
+  { code: "tr", label: "Türkçe", flag: "🇹🇷", active: true }
 ];
 
 const LANGUAGE_META_MAP = new Map(
@@ -33,7 +50,24 @@ const LANGUAGE_META_MAP = new Map(
 
 const DICTS = {
   ar,
-  en
+  en,
+  zh,
+  hi,
+  es,
+  fr,
+  bn,
+  pt,
+  id,
+  ur,
+  ru,
+  de,
+  ja,
+  pcm,
+  mr,
+  vi,
+  te,
+  sw,
+  tr
 };
 
 const LOADING_PROMISES = new Map();
@@ -200,7 +234,7 @@ export function tWithVars(key, fallback = "", vars = {}) {
 
 export function getLanguageFlag(langCode = currentLang) {
   const normalized = normalizeLangCode(langCode);
-  return LANGUAGE_META_MAP.get(normalized)?.flag || "🌐";
+  return LANGUAGE_META_MAP.get(normalized)?.flag || "🇺🇸";
 }
 
 export function applyTranslations(root = typeof document !== "undefined" ? document : null) {
