@@ -288,12 +288,6 @@ function renderChannelAvatarHtml(ch, titleText) {
   `;
 }
 
-function buildPublishHereButtonHtml(ch, safeId, buttonClass) {
-  if (!(ch?.status === "approved" && isBotAdminInChannel(ch))) return "";
-  const publishHereText = escapeHtml(safeTranslate("btnPublishHere", "Publish Here"));
-  return `<button type="button" class="${buttonClass}" data-channel-id="${safeId}">${publishHereText}</button>`;
-}
-
 function bindOnceListener(el, boundAttr, eventName, handler) {
   if (!el || el.dataset[boundAttr]) return;
   el.dataset[boundAttr] = "true";
@@ -400,11 +394,6 @@ function renderChannelDetailPanel(channelId) {
   const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
   const saveBtnText = escapeHtml(safeTranslate("saveBtn", "Save"));
   const archiveBtnText = escapeHtml(safeTranslate("archiveChannelBtn", "أرشفة القناة"));
-  const publishHereBtnHtml = buildPublishHereButtonHtml(
-    ch,
-    safeId,
-    "btn btn-primary btn-sm btn-detail-publish-here"
-  );
 
   content.innerHTML = `
     <div class="panel-header" style="margin-bottom:12px;">
@@ -421,7 +410,6 @@ function renderChannelDetailPanel(channelId) {
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
-        ${publishHereBtnHtml}
         <button type="button" class="btn btn-danger btn-sm btn-detail-archive" data-id="${safeId}">${archiveBtnText}</button>
       </div>
     </div>
@@ -514,32 +502,16 @@ export function getActiveChannelsState() {
 }
 
 /**
- * تحديد قناة في TG Ads لتمريرها تلقائياً إلى معالج إنشاء الحملة عند الضغط على "نشر هنا"
+ * محفوظة للتوافق الخلفي فقط؛ تم إلغاء تحديد قناة لإنشاء حملة من قسم القنوات المسجلة
  */
-export function selectChannelForCampaign(channelId) {
-  const cleanId = String(channelId ?? "").trim();
-  if (!cleanId) return [];
-
-  latestChannelsState.preselectedCampaignChannelIds = [cleanId];
-
+export function selectChannelForCampaign(_channelId) {
+  latestChannelsState.preselectedCampaignChannelIds = [];
   try {
-    window.__TELEGA_CAMPAIGN_PRESELECT__ = {
-      channelIds: [cleanId],
-      step: 2,
-      timestamp: Date.now()
-    };
-    window.dispatchEvent(
-      new CustomEvent("telega:select-campaign-channel", {
-        detail: { channelId: cleanId, channelIds: [cleanId], step: 2 }
-      })
-    );
+    delete window.__TELEGA_CAMPAIGN_PRESELECT__;
   } catch {
-    // تجاهل أخطاء dispatchEvent في البيئات غير القياسية
+    // تجاهل أخطاء الوصول إلى window
   }
-
-  closeChannelDetailPanel();
-  activateSection("campaigns");
-  return [cleanId];
+  return [];
 }
 
 export function populateChannelSelects(languages = [], categories = []) {
@@ -752,11 +724,6 @@ function renderMyChannelsListElement(container, channels) {
       const earned = getChannelEarnedUsd(ch).toFixed(2);
       const safeId = escapeHtml(chId);
       const botAdminOk = isBotAdminInChannel(ch);
-      const publishHereBtnHtml = buildPublishHereButtonHtml(
-        ch,
-        safeId,
-        "btn btn-primary btn-sm btn-publish-here"
-      );
 
       return `
         <div class="item-card" data-channel-id="${safeId}">
@@ -770,7 +737,6 @@ function renderMyChannelsListElement(container, channels) {
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
               <span class="pill">${cpmBadgeText}</span>
-              ${publishHereBtnHtml}
               <button type="button" class="btn btn-ghost btn-sm btn-toggle-channel-details" data-id="${safeId}">
                 ${isExpanded ? "▲" : "▼"}
               </button>
@@ -1664,17 +1630,6 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
-  // ==================== تفويض زر "نشر هنا" ====================
-  function handlePublishHereClick(e) {
-    const btn = e.target.closest(".btn-publish-here");
-    if (!btn) return;
-    const channelId = btn.dataset.channelId;
-    if (!channelId) return;
-    selectChannelForCampaign(channelId);
-  }
-
-  bindOnceListener(myChannelsListEl, "publishHereBound", "click", handlePublishHereClick);
-
   // ==================== معالج الخطوات الثلاث ====================
   stepTabs.forEach((btn) => {
     bindOnceListener(btn, "stepBound", "click", () => {
@@ -1784,13 +1739,6 @@ export function initChannelsModule(apiServiceOrCtx) {
   bindOnceListener(channelDetailPanelEl, "detailClickBound", "click", async (e) => {
     if (e.target.closest(".btn-back-to-channels")) {
       closeChannelDetailPanel();
-      return;
-    }
-
-    const publishBtn = e.target.closest(".btn-detail-publish-here");
-    if (publishBtn) {
-      const id = publishBtn.dataset.channelId;
-      if (id) selectChannelForCampaign(id);
       return;
     }
 
