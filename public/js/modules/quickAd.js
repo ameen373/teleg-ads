@@ -43,29 +43,91 @@ let listenersBound = false;
 let isSyncingCustomInput = false;
 let isRenderingCtaOptions = false;
 
+function normalizeLangCode(rawLang) {
+  const normalized = String(rawLang || '').trim().toLowerCase().replace(/_/g, '-');
+  if (!normalized) return '';
+  const base = normalized.split('-')[0];
+  return /^[a-z]{2,8}$/.test(base) ? base : '';
+}
+
 function getLang() {
-  const activeLang =
-    typeof getI18nLang === 'function'
-      ? getI18nLang()
-      : document.documentElement.lang || localStorage.getItem('tg_ads_lang') || 'ar';
-  return String(activeLang || 'ar').toLowerCase().startsWith('en') ? 'en' : 'ar';
+  const fromI18n = typeof getI18nLang === 'function' ? normalizeLangCode(getI18nLang()) : '';
+  if (fromI18n) return fromI18n;
+
+  const fromDoc =
+    typeof document !== 'undefined' ? normalizeLangCode(document.documentElement?.lang) : '';
+  if (fromDoc) return fromDoc;
+
+  let fromStorage = '';
+  try {
+    fromStorage =
+      typeof localStorage !== 'undefined'
+        ? normalizeLangCode(localStorage.getItem('tg_ads_lang'))
+        : '';
+  } catch {
+    fromStorage = '';
+  }
+  if (fromStorage) return fromStorage;
+
+  return 'ar';
+}
+
+function interpolateParams(template, params = {}) {
+  if (!params || typeof params !== 'object') return template;
+  return String(template).replace(/\{(\w+)\}/g, (match, token) =>
+    Object.prototype.hasOwnProperty.call(params, token) ? String(params[token]) : match
+  );
 }
 
 function translate(key, fallbackAr, fallbackEn, params = {}) {
   const lang = getLang();
-  const fallback = lang === 'en' ? fallbackEn : fallbackAr;
+  const fallback = lang === 'ar' ? fallbackAr : fallbackEn;
+
+  const dict = typeof window !== 'undefined' ? window.TG_ADS_I18N?.[lang] : null;
+  if (dict && Object.prototype.hasOwnProperty.call(dict, key) && dict[key] != null && dict[key] !== '') {
+    return interpolateParams(dict[key], params);
+  }
 
   if (typeof i18nTranslate === 'function') {
     const val = i18nTranslate(key, params, fallback);
     if (val && val !== key) return val;
   }
+
   if (typeof window !== 'undefined' && typeof window.t === 'function') {
     const val = window.t(key, params, fallback);
     if (val && val !== key) return val;
   }
+
+  return interpolateParams(fallback, params);
+}
+
+function getCtaOptionLabel(item) {
+  if (!item || typeof item !== 'object') return '';
+  if (item.key === 'custom') {
+    return translate('customButtonOption', item.ar || 'زر مخصص', item.en || 'Custom Button');
+  }
+
+  const lang = getLang();
+  const key = `quick_ad_cta_${item.key}`;
   const dict = typeof window !== 'undefined' ? window.TG_ADS_I18N?.[lang] : null;
-  if (dict && dict[key]) return dict[key];
-  return fallback;
+  if (dict && Object.prototype.hasOwnProperty.call(dict, key) && dict[key] != null && dict[key] !== '') {
+    return String(dict[key]);
+  }
+
+  const defaultFallback = lang === 'ar' ? item.ar || item.en || '' : item.en || item.ar || '';
+  if (typeof i18nTranslate === 'function') {
+    const val = i18nTranslate(key, {}, defaultFallback);
+    if (val && val !== key && val !== defaultFallback) return val;
+  }
+  if (typeof window !== 'undefined' && typeof window.t === 'function') {
+    const val = window.t(key, {}, defaultFallback);
+    if (val && val !== key && val !== defaultFallback) return val;
+  }
+
+  if (item[lang]) return String(item[lang]);
+  if (item.en) return String(item.en);
+  if (item.ar) return String(item.ar);
+  return defaultFallback;
 }
 
 function syncChooserSurfaceTheme(backdrop) {
@@ -198,17 +260,15 @@ function getEffectiveCtaLabel() {
   if (quickAdState.ctaKey === 'custom') {
     return custom ? custom.slice(0, 40) : translate('customButtonOption', 'زر مخصص', 'Custom Button');
   }
-  const lang = getLang();
   const found =
     DEFAULT_CTA_OPTIONS.find((item) => item.key === quickAdState.ctaKey) ||
     DEFAULT_CTA_OPTIONS.find((item) => item.key === 'open_app') ||
     DEFAULT_CTA_OPTIONS[0];
-  return found[lang];
+  return getCtaOptionLabel(found);
 }
 
 function renderCtaOptions(selectEl) {
   if (!selectEl) return;
-  const lang = getLang();
   const current = DEFAULT_CTA_OPTIONS.some((o) => o.key === quickAdState.ctaKey)
     ? quickAdState.ctaKey
     : 'open_app';
@@ -224,7 +284,7 @@ function renderCtaOptions(selectEl) {
       for (const opt of DEFAULT_CTA_OPTIONS) {
         const optionEl = document.createElement('option');
         optionEl.value = opt.key;
-        optionEl.textContent = opt[lang];
+        optionEl.textContent = getCtaOptionLabel(opt);
         optionEl.selected = opt.key === current;
         fragment.appendChild(optionEl);
       }
@@ -232,7 +292,7 @@ function renderCtaOptions(selectEl) {
     } else {
       for (const optionEl of selectEl.options) {
         const item = DEFAULT_CTA_OPTIONS.find((o) => o.key === optionEl.value);
-        if (item) optionEl.textContent = item[lang];
+        if (item) optionEl.textContent = getCtaOptionLabel(item);
         optionEl.selected = optionEl.value === current;
       }
     }
