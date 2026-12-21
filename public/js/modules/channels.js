@@ -537,7 +537,8 @@ export function selectChannelForCampaign(channelId) {
     // تجاهل أخطاء dispatchEvent في البيئات غير القياسية
   }
 
-  activateSection("section-campaigns");
+  closeChannelDetailPanel();
+  activateSection("campaigns");
   return [cleanId];
 }
 
