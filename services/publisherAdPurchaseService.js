@@ -1,25 +1,23 @@
 // services/publisherAdPurchaseService.js
-const crypto = require("crypto");
+import crypto from "crypto";
+import { withTransaction, Tables } from "../config/neonConfig.js";
+import {
+  CAMPAIGN_STATUS,
+  CAMPAIGN_FORMATS,
+  TRANSACTION_TYPES,
+  TRANSACTION_STATUS,
+  calculateBudgetReward,
+  normalizeCampaignFormat,
+  mapCampaignRow
+} from "../models.js";
 
-let _depsPromise = null;
-
-async function getDeps() {
-  if (!_depsPromise) {
-    _depsPromise = Promise.all([
-      import("../config/neonConfig.js"),
-      import("../models.js")
-    ]).then(([neon, models]) => ({ neon, models }));
-  }
-  return _depsPromise;
-}
-
-function toCents(amount) {
+export function toCents(amount) {
   const num = Number(amount);
   if (!Number.isFinite(num) || num <= 0) return 0;
   return Math.round((num + Number.EPSILON) * 100);
 }
 
-function centsToUsd(cents) {
+export function centsToUsd(cents) {
   return Math.round(Number(cents)) / 100;
 }
 
@@ -71,7 +69,7 @@ async function sendPostCommitNotification(userId, result) {
   }
 }
 
-async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
+export async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
   const cleanUserId = String(userId || "").trim();
   if (!cleanUserId) {
     throw createHttpError("Unauthorized user", 401, "UNAUTHORIZED");
@@ -100,18 +98,6 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
   const channelId = payload.channelId ? String(payload.channelId).trim() : null;
   const amountUsd = centsToUsd(amountCents);
   const requestHash = computeRequestHash(payload);
-
-  const { neon, models } = await getDeps();
-  const { withTransaction, Tables } = neon;
-  const {
-    CAMPAIGN_STATUS,
-    CAMPAIGN_FORMATS,
-    TRANSACTION_TYPES,
-    TRANSACTION_STATUS,
-    calculateBudgetReward,
-    normalizeCampaignFormat,
-    mapCampaignRow
-  } = models;
 
   const purchaseResult = await withTransaction(async (client) => {
     // 1. فحص Idempotency أولاً قبل أي قفل أو خصم
@@ -353,9 +339,3 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
 
   return purchaseResult;
 }
-
-module.exports = {
-  purchasePublisherAd,
-  toCents,
-  centsToUsd
-};
