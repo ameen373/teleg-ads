@@ -2441,19 +2441,21 @@ select:focus {
 .bottom-nav-wrapper {
   position: fixed;
   bottom: max(14px, env(safe-area-inset-bottom));
-  left: 0;
-  right: 0;
+  inset-inline: 0;
   display: flex;
   justify-content: center;
-  padding: 0 14px;
+  padding-inline: 14px;
   z-index: var(--z-bottom-nav);
   pointer-events: none;
 }
 
 html[dir="rtl"] .bottom-nav-wrapper,
-html[dir="ltr"] .bottom-nav-wrapper {
-  left: 0;
-  right: 0;
+html[dir="rtl"] .bottom-nav {
+  direction: rtl;
+}
+
+html[dir="ltr"] .bottom-nav-wrapper,
+html[dir="ltr"] .bottom-nav {
   direction: ltr;
 }
 
@@ -2463,6 +2465,7 @@ html[dir="ltr"] .bottom-nav-wrapper {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 2px;
   width: 100%;
   max-width: 480px;
   padding: 6px;
@@ -2479,6 +2482,7 @@ html[dir="ltr"] .bottom-nav-wrapper {
   top: 6px;
   bottom: 6px;
   left: 0;
+  right: auto;
   border-radius: 999px;
   background: var(--nav-pill-bg);
   border: 1px solid rgba(42, 171, 238, 0.36);
@@ -2495,7 +2499,7 @@ html[dir="ltr"] .bottom-nav-wrapper {
 .bottom-nav .nav-btn {
   position: relative;
   z-index: 2;
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   background: transparent;
   border: none;
@@ -2505,8 +2509,10 @@ html[dir="ltr"] .bottom-nav-wrapper {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  padding: 8px 4px;
+  padding-block: 8px;
+  padding-inline: 4px;
   border-radius: 999px;
+  text-align: center;
   cursor: pointer;
   transition: color 0.16s ease, transform 0.14s var(--transition-smooth);
 }
@@ -2528,6 +2534,7 @@ html[dir="ltr"] .bottom-nav-wrapper {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   transition: transform 0.24s var(--spring-bounce);
 }
 
@@ -2567,11 +2574,14 @@ html[dir="ltr"] .bottom-nav-wrapper {
 .nav-text {
   font-size: 0.72rem;
   font-weight: 700;
+  line-height: 1.25;
   letter-spacing: 0.1px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+  padding-inline: 2px;
+  text-align: center;
   color: var(--nav-text);
   transition: color 0.18s ease;
 }
@@ -2587,7 +2597,7 @@ html[dir="ltr"] .bottom-nav-wrapper {
   inset-inline-end: -10px;
   min-width: 20px;
   height: 20px;
-  padding: 0 5px;
+  padding-inline: 5px;
   border-radius: 999px;
   background: linear-gradient(135deg, #38bdf8, #0284c7);
   color: #ffffff;
