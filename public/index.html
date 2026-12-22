@@ -1049,5 +1049,129 @@
   <div id="toast-container" class="toast-container"></div>
 
   <script type="module" src="/js/app.js"></script>
+  <script type="module">
+    import { submitPublisherAdPurchase } from "/js/modules/publisherAdPurchase.js";
+
+    const submitCampaignBtn = document.getElementById("submit-campaign-btn");
+    const campaignPanel = document.getElementById("create-campaign-panel");
+
+    let activeIdempotencyKey = null;
+    let activePayloadFingerprint = "";
+    let isSubmittingPurchase = false;
+
+    function createIdempotencyKey() {
+      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return `adp_${crypto.randomUUID()}`;
+      }
+      return `adp_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    }
+
+    function readPurchasePayload() {
+      const adFormat = document.getElementById("campaign-ad-format")?.value || "standard";
+      const budgetRaw = Number(document.getElementById("ad-budget-input")?.value || 0);
+      const btnPreset = document.getElementById("campaign-btn-preset")?.value || "Open";
+      const customBtn = document.getElementById("campaign-btn-custom")?.value?.trim() || "";
+      const buttonText = btnPreset === "custom" ? customBtn : btnPreset;
+      const schedule = document.getElementById("campaign-schedule")?.value || "immediate";
+      const scheduleAt = document.getElementById("campaign-schedule-at")?.value || "";
+      const openTargeting = Boolean(document.getElementById("campaign-open-targeting")?.checked);
+      const quickAdRaw = document.getElementById("campaign-quick-ad-payload")?.value || "";
+
+      return {
+        adFormat,
+        title: document.getElementById("ad-title-input")?.value?.trim() || "",
+        content: document.getElementById("ad-content-input")?.value?.trim() || "",
+        buttonText,
+        buttonUrl: document.getElementById("campaign-btn-url")?.value?.trim() || "",
+        quickAdPayload: quickAdRaw,
+        budgetUsd: Number.isFinite(budgetRaw) ? budgetRaw : 0,
+        openTargeting,
+        minCpm: Number(document.getElementById("target-min-price")?.value || 1),
+        maxCpm: Number(document.getElementById("target-max-price")?.value || 3),
+        targetLanguage: document.getElementById("target-language")?.value || "",
+        targetCategory: document.getElementById("target-category")?.value || "",
+        schedule,
+        scheduleAt: schedule === "custom_date" ? scheduleAt : ""
+      };
+    }
+
+    function resolveIdempotencyKeyForPayload(payload) {
+      const fingerprint = JSON.stringify(payload);
+      if (!activeIdempotencyKey || fingerprint !== activePayloadFingerprint) {
+        activeIdempotencyKey = createIdempotencyKey();
+        activePayloadFingerprint = fingerprint;
+      }
+      return activeIdempotencyKey;
+    }
+
+    function resetIdempotencyState() {
+      activeIdempotencyKey = null;
+      activePayloadFingerprint = "";
+    }
+
+    function showPurchaseAlert(message, isError = false) {
+      const alertEl = document.getElementById("globalAlert");
+      if (!alertEl) return;
+      alertEl.textContent = message;
+      alertEl.classList.remove("hidden", "alert-success", "alert-error");
+      alertEl.classList.add(isError ? "alert-error" : "alert-success");
+    }
+
+    if (campaignPanel) {
+      campaignPanel.addEventListener("input", () => {
+        const currentFingerprint = JSON.stringify(readPurchasePayload());
+        if (activePayloadFingerprint && currentFingerprint !== activePayloadFingerprint) {
+          resetIdempotencyState();
+        }
+      });
+      campaignPanel.addEventListener("change", () => {
+        const currentFingerprint = JSON.stringify(readPurchasePayload());
+        if (activePayloadFingerprint && currentFingerprint !== activePayloadFingerprint) {
+          resetIdempotencyState();
+        }
+      });
+    }
+
+    if (submitCampaignBtn) {
+      submitCampaignBtn.addEventListener(
+        "click",
+        async (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+
+          if (isSubmittingPurchase) return;
+
+          const editingId = document.getElementById("campaign-editing-id")?.value?.trim() || "";
+          if (editingId) {
+            return;
+          }
+
+          const payload = readPurchasePayload();
+          const idempotencyKey = resolveIdempotencyKeyForPayload(payload);
+
+          isSubmittingPurchase = true;
+          submitCampaignBtn.disabled = true;
+
+          try {
+            const result = await submitPublisherAdPurchase(payload, { idempotencyKey });
+            resetIdempotencyState();
+            showPurchaseAlert(result?.message || "Campaign launched successfully.", false);
+            window.dispatchEvent(
+              new CustomEvent("tgads:publisher-ad-purchased", { detail: result })
+            );
+          } catch (err) {
+            showPurchaseAlert(
+              err?.message || "Failed to launch campaign. Please retry.",
+              true
+            );
+          } finally {
+            isSubmittingPurchase = false;
+            submitCampaignBtn.disabled = false;
+          }
+        },
+        true
+      );
+    }
+  </script>
 </body>
 </html>
