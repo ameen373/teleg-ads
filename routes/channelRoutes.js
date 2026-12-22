@@ -90,6 +90,32 @@ function setCachedVerifiedChannels(channels) {
   };
 }
 
+function resolveChannelAdminFlag(row, mapped) {
+  const explicitFlags = [
+    mapped?.isBotAdmin,
+    mapped?.botHasAdmin,
+    mapped?.botIsAdmin,
+    mapped?.permissionsVerified,
+    row?.is_bot_admin,
+    row?.bot_has_admin,
+    row?.bot_is_admin,
+    row?.permissions_verified
+  ];
+
+  // إذا وُجد أي عمود/حقل صريح بـ true نعتبر الصلاحية متاحة لتفادي عدم تطابق الأعمدة القديمة
+  if (explicitFlags.some((v) => v === true)) {
+    return true;
+  }
+
+  // إذا كانت جميع الأعمدة الصريحة غير معرّفة (null/undefined) في قناة معتمدة، لا نسقطها
+  const hasAnyExplicitBoolean = explicitFlags.some((v) => typeof v === "boolean");
+  if (!hasAnyExplicitBoolean) {
+    return true;
+  }
+
+  return false;
+}
+
 function createHttpError(statusCode, message, code = null) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -853,14 +879,15 @@ router.get(
     const category = String(req.query.category || "");
     const minPrice = Number(req.query.minPrice || CONFIG.MIN_CPM_PRICE);
     const maxPrice = Number(req.query.maxPrice || CONFIG.MAX_CPM_PRICE);
+    const forceRefresh = isForceSyncRequested(req);
 
-    let verifiedBase = getCachedVerifiedChannels();
+    let verifiedBase = forceRefresh ? null : getCachedVerifiedChannels();
     if (!verifiedBase) {
       const chRes = await query(
         `SELECT id, username, title, photo_url, subscribers,
                 subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
                 is_bot_admin, sync_status, cpm_price, language, category,
-                bot_has_admin, bot_is_admin
+                bot_has_admin, bot_is_admin, permissions_verified
          FROM ${Tables.CHANNELS}
          WHERE status = 'approved'
            AND deleted_at IS NULL
@@ -870,6 +897,7 @@ router.get(
 
       verifiedBase = chRes.rows.map((r) => {
         const c = mapChannelRow(r);
+        const botHasAdmin = resolveChannelAdminFlag(r, c);
         return {
           id: c.id,
           username: c.username || "",
@@ -883,16 +911,20 @@ router.get(
           cpmPrice: c.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: c.language || "ar",
           category: c.category || "other",
-          botHasAdmin: Boolean(c.isBotAdmin ?? c.botHasAdmin ?? c.botIsAdmin),
-          isBotAdmin: Boolean(c.isBotAdmin ?? c.botHasAdmin ?? c.botIsAdmin)
+          botHasAdmin,
+          isBotAdmin: botHasAdmin
         };
       });
 
-      setCachedVerifiedChannels(verifiedBase);
+      if (verifiedBase.length > 0) {
+        setCachedVerifiedChannels(verifiedBase);
+      } else {
+        memoryCache.verifiedChannels = null;
+      }
     }
 
     const list = verifiedBase.filter((c) => {
-      if (!c.botHasAdmin) return false;
+      if (c.botHasAdmin === false) return false;
       if (search && !String(c.title || "").toLowerCase().includes(search)) return false;
       if (language && language !== "all" && language !== "ALL" && c.language !== language)
         return false;
