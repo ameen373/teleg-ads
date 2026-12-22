@@ -198,32 +198,6 @@ function getChannelSubscriberDelta24h(ch) {
   return 0;
 }
 
-function formatDelta24hText(delta) {
-  const num = Number(delta || 0);
-  if (num > 0) return `+${num} / 24h`;
-  if (num < 0) return `${num} / 24h`;
-  return "0 / 24h";
-}
-
-function formatLastSyncedAt(raw) {
-  if (!raw) return safeTranslate("notSyncedYet", "Not synced yet");
-  const date = typeof raw === "number" ? new Date(raw) : new Date(String(raw));
-  if (Number.isNaN(date.getTime())) {
-    return safeTranslate("notSyncedYet", "Not synced yet");
-  }
-  const lang = typeof getLang === "function" ? getLang() : "ar";
-  try {
-    return date.toLocaleString(lang === "ar" ? "ar-EG" : "en-US", {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit"
-    });
-  } catch {
-    return date.toISOString().slice(0, 16).replace("T", " ");
-  }
-}
-
 function getChannelViewsDelivered(ch) {
   const val = ch?.totalViewsDelivered ?? ch?.viewsDelivered ?? ch?.totalViews ?? 0;
   return Number.isFinite(Number(val)) ? Number(val) : 0;
@@ -307,7 +281,9 @@ function resolveTelegramInitData() {
     if (typeof window.__TELEGA_INIT_DATA__ === "string" && window.__TELEGA_INIT_DATA__.trim() !== "") {
       return window.__TELEGA_INIT_DATA__.trim();
     }
-    const stored = sessionStorage.getItem("telega_ads_init_data") || localStorage.getItem("telega_ads_init_data");
+    const stored =
+      sessionStorage.getItem("telega_ads_init_data") ||
+      localStorage.getItem("telega_ads_init_data");
     if (typeof stored === "string" && stored.trim() !== "") {
       return stored.trim();
     }
@@ -360,10 +336,6 @@ function renderChannelDetailPanel(channelId) {
   const usernameText = escapeHtml(getChannelUsernameText(ch));
   const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
   const subscribers = getChannelSubscribersCount(ch);
-  const delta24h = getChannelSubscriberDelta24h(ch);
-  const deltaText = escapeHtml(formatDelta24hText(delta24h));
-  const deltaClass = delta24h < 0 ? "text-danger" : delta24h > 0 ? "text-success" : "";
-  const lastSyncedText = escapeHtml(formatLastSyncedAt(ch?.lastSyncedAt));
   const views = getChannelViewsDelivered(ch);
   const earned = getChannelEarnedUsd(ch).toFixed(2);
   const botAdminOk = isBotAdminInChannel(ch);
@@ -382,11 +354,11 @@ function renderChannelDetailPanel(channelId) {
 
   const backBtnText = escapeHtml(safeTranslate("backToChannelsBtn", "← رجوع للقائمة"));
   const subscribersLabel = escapeHtml(safeTranslate("channelSubscribersLabel", "Subscribers"));
-  const delta24hLabel = escapeHtml(safeTranslate("delta24hLabel", "24h change"));
   const deliveredViewsLabel = escapeHtml(safeTranslate("channelDeliveredViewsLabel", "Views delivered"));
   const earningsLabel = escapeHtml(safeTranslate("channelEarningsLabel", "Earnings"));
-  const lastSyncedLabel = escapeHtml(safeTranslate("lastSyncedLabel", "Last synced"));
-  const botAdminPermLabel = escapeHtml(safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission"));
+  const botAdminPermLabel = escapeHtml(
+    safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission")
+  );
   const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
   const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
   const priceRangeLabel = escapeHtml(safeTranslate("channelPriceRangeLabel", "Price ($1 - $3)"));
@@ -418,7 +390,6 @@ function renderChannelDetailPanel(channelId) {
       <div class="stat-card glass-panel">
         <span class="stat-label">${subscribersLabel}</span>
         <strong class="stat-value" dir="ltr">${subscribers}</strong>
-        <small class="${deltaClass}" dir="ltr">${delta24hLabel}: ${deltaText}</small>
       </div>
       <div class="stat-card glass-panel">
         <span class="stat-label">${deliveredViewsLabel}</span>
@@ -431,7 +402,6 @@ function renderChannelDetailPanel(channelId) {
       <div class="stat-card glass-panel">
         <span class="stat-label">${botAdminPermLabel}</span>
         <strong class="stat-value">${botAdminOk ? yesLabel : noLabel}</strong>
-        <small class="hint-text">${lastSyncedLabel}: ${lastSyncedText}</small>
       </div>
     </div>
 
@@ -470,7 +440,8 @@ function renderChannelDetailPanel(channelId) {
           ${catOptions
             .map((c) => {
               const val = typeof c === "string" ? c : c?.id || c?.name || "";
-              const lbl = typeof c === "string" ? c : c?.label || c?.ar || c?.en || c?.name || val;
+              const lbl =
+                typeof c === "string" ? c : c?.label || c?.ar || c?.en || c?.name || val;
               return `<option value="${escapeHtml(val)}" ${currentCategory === val ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
             })
             .join("")}
@@ -686,9 +657,9 @@ function renderMyChannelsListElement(container, channels) {
   const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
   const deliveredViewsLabel = escapeHtml(safeTranslate("channelDeliveredViewsLabel", "Views delivered"));
   const earningsLabel = escapeHtml(safeTranslate("channelEarningsLabel", "Earnings"));
-  const lastSyncedLabel = escapeHtml(safeTranslate("lastSyncedLabel", "Last synced"));
-  const delta24hLabel = escapeHtml(safeTranslate("delta24hLabel", "24h change"));
-  const botAdminPermLabel = escapeHtml(safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission"));
+  const botAdminPermLabel = escapeHtml(
+    safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission")
+  );
   const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
   const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
   const editBtnText = escapeHtml(safeTranslate("editChannelBtn", "تعديل القناة"));
@@ -703,10 +674,6 @@ function renderMyChannelsListElement(container, channels) {
       const title = escapeHtml(displayTitle);
       const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
       const subscribers = getChannelSubscribersCount(ch);
-      const delta24h = getChannelSubscriberDelta24h(ch);
-      const deltaText = escapeHtml(formatDelta24hText(delta24h));
-      const deltaClass = delta24h < 0 ? "text-danger" : delta24h > 0 ? "text-success" : "";
-      const lastSyncedText = escapeHtml(formatLastSyncedAt(ch?.lastSyncedAt));
       const hasCpm =
         ch?.cpmPrice !== undefined &&
         ch?.cpmPrice !== null &&
@@ -743,9 +710,9 @@ function renderMyChannelsListElement(container, channels) {
             </div>
           </div>
 
-          <p class="hint-text">${subscribersLabel}: ${subscribers} (<span class="${deltaClass}">${delta24hLabel}: ${deltaText}</span>) | ${cpmPer1kLabel}: ${cpmText}</p>
+          <p class="hint-text">${subscribersLabel}: ${subscribers} | ${cpmPer1kLabel}: ${cpmText}</p>
           <p class="hint-text">${languageLabel}: ${lang} | ${categoryLabel}: ${category}</p>
-          <p class="hint-text">${deliveredViewsLabel}: ${views} | ${earningsLabel}: $${earned} | ${lastSyncedLabel}: ${lastSyncedText}</p>
+          <p class="hint-text">${deliveredViewsLabel}: ${views} | ${earningsLabel}: $${earned}</p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
             <div>${botAdminPermLabel}: <strong>${botAdminOk ? yesLabel : noLabel}</strong></div>
@@ -1375,19 +1342,11 @@ export function initChannelsModule(apiServiceOrCtx) {
       const adminUnconfiguredChannels = unconfiguredFetched.filter((c) => isBotAdminInChannel(c));
       const candidate = adminUnconfiguredChannels[0] || null;
 
-      if (candidate) {
-        selectedDetectedChannel = candidate;
-      } else {
-        selectedDetectedChannel = null;
-      }
+      selectedDetectedChannel = candidate || null;
 
       syncDetectedSelectOptions(unconfiguredFetched);
       if (selectElement) {
-        if (candidate) {
-          selectElement.value = getChannelId(candidate);
-        } else {
-          selectElement.value = "";
-        }
+        selectElement.value = candidate ? getChannelId(candidate) : "";
       }
       renderDetectedChannelPreview(selectedDetectedChannel);
 
@@ -1428,22 +1387,20 @@ export function initChannelsModule(apiServiceOrCtx) {
       const userId = resolveUserId();
       if (userId) activeUserId = userId;
 
-      if (typeof apiService?.getMyChannels === "function") {
-        if (userId) {
-          try {
-            const res = await apiService.getMyChannels(userId, PASSIVE_SYNC_OPTIONS);
-            if (Array.isArray(res?.channels)) {
-              const registeredOnly = res.channels.filter(isRegisteredChannel);
-              moduleState.channels = registeredOnly;
-              if (isContextObj) {
-                apiServiceOrCtx.myChannels = registeredOnly;
-              }
-              renderMyChannelsList();
-              return { channels: [...moduleState.channels] };
+      if (typeof apiService?.getMyChannels === "function" && userId) {
+        try {
+          const res = await apiService.getMyChannels(userId, PASSIVE_SYNC_OPTIONS);
+          if (Array.isArray(res?.channels)) {
+            const registeredOnly = res.channels.filter(isRegisteredChannel);
+            moduleState.channels = registeredOnly;
+            if (isContextObj) {
+              apiServiceOrCtx.myChannels = registeredOnly;
             }
-          } catch {
-            // الانتقال إلى جلب القنوات في حال عدم توفر getMyChannels للمستخدم
+            renderMyChannelsList();
+            return { channels: [...moduleState.channels] };
           }
+        } catch {
+          // الانتقال إلى جلب القنوات في حال عدم توفر getMyChannels للمستخدم
         }
       }
 
@@ -1457,7 +1414,6 @@ export function initChannelsModule(apiServiceOrCtx) {
           apiServiceOrCtx.myChannels = channels;
         }
         renderMyChannelsList();
-
         return { channels: [...moduleState.channels] };
       }
 
@@ -1548,7 +1504,10 @@ export function initChannelsModule(apiServiceOrCtx) {
       } else if (manualIdentifier && typeof apiService?.addChannel === "function") {
         const added = await apiService.addChannel(manualIdentifier, { ownerId });
         if (added?.channel) {
-          registeredChannelDoc = { id: String(added?.id || added?.channel?.id || ""), ...added.channel };
+          registeredChannelDoc = {
+            id: String(added?.id || added?.channel?.id || ""),
+            ...added.channel
+          };
         }
         showToast(safeTranslate("channelAddedSuccess", "Channel added to TG Ads successfully"));
       } else {
