@@ -77,7 +77,7 @@ async function callTelegramApi(method, params = {}, attempt = 0) {
     if (!res.ok || !data?.ok) {
       const description = String(data?.description || `HTTP ${res.status}`);
       const lower = description.toLowerCase();
-      let code = "TELEGRAM_ERROR";
+      let code = res.status >= 500 || res.status === 429 ? "TRANSIENT_HTTP" : "TELEGRAM_ERROR";
       if (
         res.status === 400 &&
         (lower.includes("chat not found") ||
@@ -138,9 +138,43 @@ function isTransientTelegramError(code) {
   return (
     code === "TIMEOUT" ||
     code === "NETWORK_ERROR" ||
+    code === "TRANSIENT_HTTP" ||
     code === "TELEGRAM_ERROR" ||
     code === "BOT_TOKEN_MISSING"
   );
+}
+
+function getChatPhotoSignature(chat) {
+  const photo = chat?.photo;
+  if (!photo || typeof photo !== "object") return "";
+  return [
+    photo.small_file_unique_id || photo.small_file_id || "",
+    photo.big_file_unique_id || photo.big_file_id || ""
+  ].join(":");
+}
+
+async function resolvePreservedPhotoUrl(chat, row) {
+  const currentPhotoUrl = String(row?.photo_url || "").trim();
+  const chatPhoto = chat?.photo;
+
+  if (!chatPhoto || typeof chatPhoto !== "object") {
+    return currentPhotoUrl;
+  }
+
+  const prevSignature = String(row?.photo_unique_id || row?.chat_photo_signature || "").trim();
+  const nextSignature = getChatPhotoSignature(chat);
+
+  if (currentPhotoUrl && prevSignature && nextSignature && prevSignature === nextSignature) {
+    return currentPhotoUrl;
+  }
+
+  try {
+    const resolved = await resolveTelegramChatPhotoUrl(chat, currentPhotoUrl);
+    const cleanResolved = String(resolved || "").trim();
+    return cleanResolved || currentPhotoUrl;
+  } catch {
+    return currentPhotoUrl;
+  }
 }
 
 function detectSubscriberAnomaly(prevCount, nextCount) {
@@ -283,7 +317,7 @@ async function syncSingleChannel(row, botInfo) {
 
     const prevCount = Math.max(0, Number(row.subscribers || 0));
     const delta24h = 0;
-    const shouldSuspend = isBotRemoved || isNotFound;
+    const shouldSuspend = !isTransientError && (isBotRemoved || isNotFound);
 
     const updated = await withTransaction(async (client) => {
       const nextStatus = shouldSuspend
@@ -364,7 +398,7 @@ async function syncSingleChannel(row, botInfo) {
   const nextUsername = String(chat.username || row.username || "")
     .replace(/^@/, "")
     .trim();
-  const nextPhotoUrl = await resolveTelegramChatPhotoUrl(chat, row.photo_url || "");
+  const nextPhotoUrl = await resolvePreservedPhotoUrl(chat, row);
 
   let nextSubscribers = Math.max(0, Number(row.subscribers || 0));
   const countRes = await callTelegramApi("getChatMemberCount", {
@@ -374,8 +408,11 @@ async function syncSingleChannel(row, botInfo) {
     nextSubscribers = Math.max(0, countRes.result);
   }
 
-  let isBotAdmin = Boolean(row.is_bot_admin ?? row.bot_has_admin);
+  let isBotAdmin = existingIsBotAdmin;
+  let adminCheckConfirmed = false;
+  let adminCheckTransient = false;
   let adminCheckError = null;
+
   if (botInfo?.id) {
     const memberRes = await callTelegramApi("getChatMember", {
       chat_id: chat.id ?? chatIdentifier,
@@ -383,10 +420,12 @@ async function syncSingleChannel(row, botInfo) {
     });
     if (memberRes.ok) {
       isBotAdmin = isAdminMemberStatus(memberRes.result);
-    } else if (memberRes.code === "BOT_REMOVED") {
+      adminCheckConfirmed = true;
+    } else if (memberRes.code === "BOT_REMOVED" || memberRes.code === "NOT_FOUND") {
       isBotAdmin = false;
-      adminCheckError = memberRes.error;
+      adminCheckConfirmed = true;
     } else {
+      adminCheckTransient = isTransientTelegramError(memberRes.code);
       adminCheckError = memberRes.error;
     }
   }
@@ -402,15 +441,20 @@ async function syncSingleChannel(row, botInfo) {
     nextSubscribers
   );
 
-  const syncStatus = !isBotAdmin
+  const accessConfirmedLost = adminCheckConfirmed && !isBotAdmin;
+  const syncStatus = accessConfirmedLost
     ? CHANNEL_SYNC_STATUS.BOT_REMOVED
-    : CHANNEL_SYNC_STATUS.OK;
+    : adminCheckTransient
+      ? CHANNEL_SYNC_STATUS.ERROR
+      : CHANNEL_SYNC_STATUS.OK;
 
   const updated = await withTransaction(async (client) => {
-    const nextStatus = !isBotAdmin
+    const nextStatus = accessConfirmedLost
       ? CHANNEL_STATUS.BOT_REMOVED
-      : row.status === CHANNEL_STATUS.BOT_REMOVED ||
-          row.status === CHANNEL_STATUS.PERMISSION_LOST
+      : adminCheckConfirmed &&
+          isBotAdmin &&
+          (row.status === CHANNEL_STATUS.BOT_REMOVED ||
+            row.status === CHANNEL_STATUS.PERMISSION_LOST)
         ? CHANNEL_STATUS.PENDING_REVIEW
         : row.status;
 
@@ -447,7 +491,7 @@ async function syncSingleChannel(row, botInfo) {
     );
 
     let pausedCampaigns = 0;
-    if (!isBotAdmin) {
+    if (accessConfirmedLost) {
       pausedCampaigns = await pauseActiveCampaignsForChannel(client, row);
     }
 
@@ -477,7 +521,7 @@ async function syncSingleChannel(row, botInfo) {
     });
   }
 
-  if (!isBotAdmin) {
+  if (accessConfirmedLost) {
     await logSecurityEvent("CHANNEL_ADMIN_ACCESS_LOST", {
       channelId,
       chatId: row.chat_id,
@@ -498,7 +542,8 @@ async function syncSingleChannel(row, botInfo) {
     subscribersPrev24h: baseline24h,
     subscribersDelta24h: delta24h,
     anomaly: anomaly.flagged ? anomaly : null,
-    pausedCampaigns: updated.pausedCampaigns
+    pausedCampaigns: updated.pausedCampaigns,
+    ...(adminCheckError ? { error: adminCheckError } : {})
   };
 }
 
@@ -580,6 +625,10 @@ export async function runChannelsSyncJob(options = {}) {
         break;
       }
 
+      const fallbackIsBotAdmin = Boolean(
+        row.is_bot_admin ?? row.bot_has_admin ?? row.permissions_verified ?? false
+      );
+
       try {
         const itemResult = await syncSingleChannel(row, botInfo);
         results.push(itemResult);
@@ -591,7 +640,7 @@ export async function runChannelsSyncJob(options = {}) {
         if (itemResult.anomaly?.flagged) {
           anomalies += 1;
         }
-        if (!itemResult.isBotAdmin) {
+        if (itemResult.status === CHANNEL_SYNC_STATUS.BOT_REMOVED && !itemResult.isBotAdmin) {
           suspended += 1;
         }
       } catch (err) {
@@ -599,7 +648,7 @@ export async function runChannelsSyncJob(options = {}) {
         results.push({
           channelId: String(row.id),
           status: CHANNEL_SYNC_STATUS.ERROR,
-          isBotAdmin: false,
+          isBotAdmin: fallbackIsBotAdmin,
           error: err?.message || "Unexpected sync error"
         });
       }
