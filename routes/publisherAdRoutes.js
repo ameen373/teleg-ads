@@ -1,25 +1,12 @@
 // routes/publisherAdRoutes.js
-const express = require("express");
-const { purchasePublisherAd } = require("../services/publisherAdPurchaseService");
+import express from "express";
+import { purchasePublisherAd } from "../services/publisherAdPurchaseService.js";
+import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
 
 const router = express.Router();
 
-let _authMiddlewarePromise = null;
-async function loadAuthMiddleware() {
-  if (!_authMiddlewarePromise) {
-    _authMiddlewarePromise = import("../middlewares/authMiddleware.js");
-  }
-  return _authMiddlewarePromise;
-}
-
-function requireTelegramAuth(req, res, next) {
-  loadAuthMiddleware()
-    .then((mod) => mod.telegramAuthMiddleware(req, res, next))
-    .catch(next);
-}
-
 // POST /api/publisher-ads/purchase
-router.post("/purchase", requireTelegramAuth, async (req, res, next) => {
+router.post("/purchase", telegramAuthMiddleware, async (req, res) => {
   try {
     const idempotencyKey =
       req.headers["idempotency-key"] ||
@@ -44,4 +31,4 @@ router.post("/purchase", requireTelegramAuth, async (req, res, next) => {
   }
 });
 
-module.exports = router;
+export default router;
