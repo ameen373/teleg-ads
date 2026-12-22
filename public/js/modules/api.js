@@ -122,7 +122,10 @@ async function executeHttpRequest(
     const message = rawMsg
       ? resolveApiErrorMessage(rawMsg, rawMsg)
       : resolvedFallbackPrefix;
-    if (error instanceof Error && error.message === message) {
+    if (error instanceof Error) {
+      if (error.message !== message) {
+        error.message = message;
+      }
       throw error;
     }
     const err = new Error(message);
@@ -148,12 +151,22 @@ export async function requestApi(path, options = {}) {
     }
   };
 
-  return executeHttpRequest(
-    `/api${normalizedPath}`,
-    mergedOptions,
-    "api_request_failed",
-    "TG Ads request failed"
-  );
+  try {
+    return await executeHttpRequest(
+      `/api${normalizedPath}`,
+      mergedOptions,
+      "api_request_failed",
+      "TG Ads request failed"
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      throw error;
+    }
+    const err = new Error(String(error || "TG Ads request failed"));
+    if (error?.code) err.code = error.code;
+    if (error?.status) err.status = error.status;
+    throw err;
+  }
 }
 
 export class ApiService {
@@ -231,7 +244,10 @@ export class ApiService {
       const rawMsg = error instanceof Error ? error.message : String(error || "");
       const message = rawMsg ? resolveApiErrorMessage(rawMsg, rawMsg) : fallbackMsg;
       console.error(`[TG Ads API Error ${normalizedEndpoint}]:`, message);
-      if (error instanceof Error && error.message === message) {
+      if (error instanceof Error) {
+        if (error.message !== message) {
+          error.message = message;
+        }
         throw error;
       }
       const err = new Error(message);
@@ -479,6 +495,24 @@ export class ApiService {
       method: "POST",
       headers: buildUserIdHeader(uid),
       body: JSON.stringify(payload)
+    });
+  }
+
+  purchasePublisherAd(payload = {}, idempotencyKey = "", userId = "") {
+    const uid = this.resolveUserId(
+      userId || payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+    );
+    const resolvedKey = String(idempotencyKey || payload?.idempotencyKey || "").trim();
+    return this.request("/publisher-ads/purchase", {
+      method: "POST",
+      headers: {
+        ...buildUserIdHeader(uid),
+        ...(resolvedKey ? { "Idempotency-Key": resolvedKey } : {})
+      },
+      body: JSON.stringify({
+        ...payload,
+        ...(resolvedKey ? { idempotencyKey: resolvedKey } : {})
+      })
     });
   }
 
@@ -785,6 +819,10 @@ export const api = {
   getCampaigns: (options = { forceSync: false }) => getSharedApiClient().getCampaigns(options),
   createCampaign: (payload = {}) =>
     getSharedApiClient(payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId).createCampaign(payload),
+  purchasePublisherAd: (payload = {}, idempotencyKey = "", userId = "") =>
+    getSharedApiClient(
+      userId || payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId
+    ).purchasePublisherAd(payload, idempotencyKey, userId),
   updateCampaign: (campaignId, payload = {}) =>
     getSharedApiClient(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId).updateCampaign(campaignId, payload),
   deleteCampaign: (campaignId, advertiserId = "") =>
@@ -795,13 +833,6 @@ export const api = {
     getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget),
   settleCampaign: (campaignId, spentUsd, userId = "") =>
     getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId),
-  purchasePublisherAd: (payload = {}, idempotencyKey = "", userId = "") =>
-    requestApi("/publisher-ads/purchase", {
-      method: "POST",
-      userId,
-      headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
-      body: JSON.stringify(payload)
-    }),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
   fetchWalletOverview: (userId = "", referredBy = "", options = { forceSync: false }) =>
     getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, options),
@@ -902,10 +933,6 @@ export function resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
 
 export function settleCampaign(campaignId, spentUsd, userId = "") {
   return getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId);
-}
-
-export function purchasePublisherAd(payload = {}, idempotencyKey = "", userId = "") {
-  return api.purchasePublisherAd(payload, idempotencyKey, userId);
 }
 
 export function getPublishLogs(userId = "") {
