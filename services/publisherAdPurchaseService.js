@@ -1,0 +1,361 @@
+// services/publisherAdPurchaseService.js
+const crypto = require("crypto");
+
+let _depsPromise = null;
+
+async function getDeps() {
+  if (!_depsPromise) {
+    _depsPromise = Promise.all([
+      import("../config/neonConfig.js"),
+      import("../models.js")
+    ]).then(([neon, models]) => ({ neon, models }));
+  }
+  return _depsPromise;
+}
+
+function toCents(amount) {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round((num + Number.EPSILON) * 100);
+}
+
+function centsToUsd(cents) {
+  return Math.round(Number(cents)) / 100;
+}
+
+function createHttpError(message, statusCode = 400, code = "PURCHASE_ERROR") {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
+}
+
+function sanitizeIdempotencyKey(rawKey) {
+  const key = String(rawKey || "").trim();
+  if (!key || key.length < 8 || key.length > 128) {
+    throw createHttpError(
+      "Idempotency-Key header is required (8-128 chars)",
+      400,
+      "INVALID_IDEMPOTENCY_KEY"
+    );
+  }
+  if (!/^[a-zA-Z0-9._:-]+$/.test(key)) {
+    throw createHttpError(
+      "Idempotency-Key contains invalid characters",
+      400,
+      "INVALID_IDEMPOTENCY_KEY"
+    );
+  }
+  return key;
+}
+
+function computeRequestHash(payload = {}) {
+  const canonical = JSON.stringify({
+    channelId: String(payload.channelId || "").trim(),
+    title: String(payload.title || "").trim(),
+    adText: String(payload.adText || "").trim(),
+    budgetCents: toCents(payload.budgetUsd)
+  });
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+async function sendPostCommitNotification(userId, result) {
+  try {
+    const botMod = await import("../bot/botNotifications.js").catch(() => null);
+    if (botMod && typeof botMod.notifyPublisherAdPurchased === "function") {
+      await botMod.notifyPublisherAdPurchased(userId, result);
+    }
+  } catch (err) {
+    // لا نُفشل عملية الشراء بعد الـ COMMIT بسبب فشل إشعار البوت
+    console.warn("[TG Ads Post-Commit Notification Warning]:", err?.message || err);
+  }
+}
+
+async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
+  const cleanUserId = String(userId || "").trim();
+  if (!cleanUserId) {
+    throw createHttpError("Unauthorized user", 401, "UNAUTHORIZED");
+  }
+
+  const cleanKey = sanitizeIdempotencyKey(idempotencyKey);
+  const amountCents = toCents(payload.budgetUsd);
+  if (amountCents <= 0) {
+    throw createHttpError(
+      "Budget amount must be greater than zero",
+      400,
+      "INVALID_AMOUNT"
+    );
+  }
+
+  const title = String(payload.title || "").trim().slice(0, 160);
+  const adText = String(payload.adText || "").trim().slice(0, 4000);
+  if (!title || !adText) {
+    throw createHttpError(
+      "Ad title and text are required",
+      400,
+      "MISSING_AD_CONTENT"
+    );
+  }
+
+  const channelId = payload.channelId ? String(payload.channelId).trim() : null;
+  const amountUsd = centsToUsd(amountCents);
+  const requestHash = computeRequestHash(payload);
+
+  const { neon, models } = await getDeps();
+  const { withTransaction, Tables } = neon;
+  const {
+    CAMPAIGN_STATUS,
+    CAMPAIGN_FORMATS,
+    TRANSACTION_TYPES,
+    TRANSACTION_STATUS,
+    calculateBudgetReward,
+    normalizeCampaignFormat,
+    mapCampaignRow
+  } = models;
+
+  const purchaseResult = await withTransaction(async (client) => {
+    // 1. فحص Idempotency أولاً قبل أي قفل أو خصم
+    const existingRes = await client.query(
+      `SELECT id, user_id, request_hash, response_payload, status
+       FROM publisher_ad_purchases
+       WHERE idempotency_key = $1
+       LIMIT 1`,
+      [cleanKey]
+    );
+
+    if (existingRes.rows.length > 0) {
+      const existing = existingRes.rows[0];
+      if (String(existing.user_id) !== cleanUserId) {
+        throw createHttpError(
+          "Idempotency-Key belongs to another user",
+          409,
+          "IDEMPOTENCY_KEY_CONFLICT"
+        );
+      }
+      if (existing.request_hash && existing.request_hash !== requestHash) {
+        throw createHttpError(
+          "Idempotency-Key was already used with a different request payload",
+          409,
+          "IDEMPOTENCY_PAYLOAD_MISMATCH"
+        );
+      }
+      return {
+        ...(existing.response_payload || {}),
+        idempotentReplay: true,
+        purchaseId: existing.id
+      };
+    }
+
+    // 2. التحقق من القناة المستهدفة إن أُرسلت
+    if (channelId) {
+      const chRes = await client.query(
+        `SELECT id, owner_id, status, deleted_at
+         FROM ${Tables.CHANNELS}
+         WHERE CAST(id AS TEXT) = $1 OR CAST(chat_id AS TEXT) = $1
+         LIMIT 1`,
+        [channelId]
+      );
+      if (chRes.rows.length === 0) {
+        throw createHttpError("Channel not found", 404, "CHANNEL_NOT_FOUND");
+      }
+      const ch = chRes.rows[0];
+      if (ch.deleted_at || ch.status === "archived") {
+        throw createHttpError("Channel is archived", 409, "CHANNEL_ARCHIVED");
+      }
+    }
+
+    // 3. قفل صف المستخدم داخل المعاملة (FOR UPDATE) لمنع سباق الطلبات المتزامنة
+    const userRes = await client.query(
+      `SELECT telegram_user_id, balance_usd, total_spent_usd
+       FROM ${Tables.USERS}
+       WHERE CAST(telegram_user_id AS TEXT) = $1
+       FOR UPDATE`,
+      [cleanUserId]
+    );
+
+    if (userRes.rows.length === 0) {
+      throw createHttpError("User not found", 404, "USER_NOT_FOUND");
+    }
+
+    const currentBalanceCents = toCents(userRes.rows[0].balance_usd);
+    if (currentBalanceCents < amountCents) {
+      throw createHttpError(
+        "Insufficient balance for this ad purchase",
+        402,
+        "INSUFFICIENT_BALANCE"
+      );
+    }
+
+    // 4. الخصم الذري من رصيد المعلن
+    const newBalanceCents = currentBalanceCents - amountCents;
+    const newBalanceUsd = centsToUsd(newBalanceCents);
+    const currentSpentCents = toCents(userRes.rows[0].total_spent_usd);
+    const newTotalSpentUsd = centsToUsd(currentSpentCents + amountCents);
+
+    await client.query(
+      `UPDATE ${Tables.USERS}
+       SET balance_usd = $1,
+           total_spent_usd = $2,
+           updated_at = NOW()
+       WHERE CAST(telegram_user_id AS TEXT) = $3`,
+      [newBalanceUsd, newTotalSpentUsd, cleanUserId]
+    );
+
+    // 5. إنشاء الحملة/الإعلان
+    const nowMs = Date.now();
+    const campaignId = `cmp_${nowMs}_${crypto.randomBytes(4).toString("hex")}`;
+    const transactionId = `tx_${nowMs}_${crypto.randomBytes(4).toString("hex")}`;
+    const purchaseId = `pap_${nowMs}_${crypto.randomBytes(4).toString("hex")}`;
+
+    const adFormat = normalizeCampaignFormat(
+      payload.adFormat || CAMPAIGN_FORMATS.STANDARD
+    );
+    const targetUrl = String(payload.targetUrl || payload.buttonUrl || "").trim();
+    const buttonText = String(payload.buttonText || "Open").trim().slice(0, 64);
+    const mediaUrl = String(payload.mediaUrl || "").trim();
+    const mediaType = String(payload.mediaType || "none").trim();
+    const ctaKey = String(payload.ctaKey || "").trim();
+    const scheduleType = String(payload.scheduleType || "immediate").trim();
+    const scheduledAt = payload.scheduledAt || null;
+    const campaignStatus =
+      scheduleType === "scheduled" && scheduledAt
+        ? CAMPAIGN_STATUS.SCHEDULED
+        : CAMPAIGN_STATUS.ACTIVE;
+
+    const rewardCalc = calculateBudgetReward(amountUsd, 0, false);
+    const targetingObj = {
+      specificChannelIds: channelId ? [channelId] : [],
+      languages: Array.isArray(payload.languages) ? payload.languages : [],
+      categories: Array.isArray(payload.categories) ? payload.categories : [],
+      openTargeting: Boolean(payload.openTargeting)
+    };
+    const statsObj = {
+      totalViews: 0,
+      channelsPublished: 0,
+      lastSyncAt: nowMs
+    };
+
+    const insertCampaignRes = await client.query(
+      `INSERT INTO ${Tables.CAMPAIGNS} (
+        id, advertiser_id, ad_format, target_url, cta_key, preview_payload,
+        title, ad_text, media_url, media_type, button_text, button_url,
+        budget_usd, spent_budget_usd, remaining_budget_usd, settled,
+        settled_refund_usd, ended_at, budget_reward_tier_id,
+        budget_reward_rate, budget_reward_percentage,
+        budget_reward_amount_usd, budget_reward_status,
+        budget_reward_claimed, targeting, schedule_type, scheduled_at,
+        status, total_views, stats, created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6::jsonb,
+        $7, $8, $9, $10, $11, $12,
+        $13, 0, $13, FALSE,
+        0, NULL, $14,
+        $15, $16,
+        $17, 'pending',
+        FALSE, $18::jsonb, $19, $20,
+        $21, 0, $22::jsonb, $23, $23
+      )
+      RETURNING *`,
+      [
+        campaignId,
+        cleanUserId,
+        adFormat,
+        targetUrl,
+        ctaKey,
+        JSON.stringify(payload.previewPayload || null),
+        title,
+        adText,
+        mediaUrl,
+        mediaType,
+        buttonText,
+        targetUrl,
+        amountUsd,
+        rewardCalc.tierId,
+        rewardCalc.rewardRate,
+        rewardCalc.rewardPercentage,
+        rewardCalc.rewardAmountUsd,
+        JSON.stringify(targetingObj),
+        scheduleType,
+        scheduledAt,
+        campaignStatus,
+        JSON.stringify(statsObj),
+        nowMs
+      ]
+    );
+
+    // 6. تسجيل المعاملة المالية في جدول transactions
+    await client.query(
+      `INSERT INTO ${Tables.TRANSACTIONS} (
+        id, user_id, wallet_type, type, status,
+        amount_usd, fee_usd, net_amount_usd,
+        campaign_id, notes, created_at, updated_at
+      ) VALUES (
+        $1, $2, 'advertiser', $3, $4,
+        $5, 0, $5,
+        $6, $7, NOW(), NOW()
+      )`,
+      [
+        transactionId,
+        cleanUserId,
+        TRANSACTION_TYPES.CAMPAIGN_SPEND,
+        TRANSACTION_STATUS.COMPLETED,
+        amountUsd,
+        campaignId,
+        `Publisher ad purchase: ${title}`.slice(0, 500)
+      ]
+    );
+
+    const responsePayload = {
+      ok: true,
+      purchaseId,
+      campaignId,
+      transactionId,
+      idempotencyKey: cleanKey,
+      amountUsd,
+      amountCents,
+      balanceUsdAfter: newBalanceUsd,
+      campaign: mapCampaignRow(insertCampaignRes.rows[0]),
+      idempotentReplay: false
+    };
+
+    // 7. حفظ سجل Idempotency مع النتيجة داخل نفس المعاملة
+    await client.query(
+      `INSERT INTO publisher_ad_purchases (
+        id, idempotency_key, user_id, channel_id, campaign_id, transaction_id,
+        amount_cents, amount_usd, currency, status, request_hash, response_payload,
+        created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6,
+        $7, $8, 'USD', 'completed', $9, $10::jsonb,
+        NOW(), NOW()
+      )`,
+      [
+        purchaseId,
+        cleanKey,
+        cleanUserId,
+        channelId,
+        campaignId,
+        transactionId,
+        amountCents,
+        amountUsd,
+        requestHash,
+        JSON.stringify(responsePayload)
+      ]
+    );
+
+    return responsePayload;
+  });
+
+  // 8. إرسال الإشعار بعد COMMIT فقط (وليس عند إعادة الطلب المكرر)
+  if (!purchaseResult.idempotentReplay) {
+    await sendPostCommitNotification(cleanUserId, purchaseResult);
+  }
+
+  return purchaseResult;
+}
+
+module.exports = {
+  purchasePublisherAd,
+  toCents,
+  centsToUsd
+};
