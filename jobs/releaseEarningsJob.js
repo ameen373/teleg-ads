@@ -112,6 +112,23 @@ function isTransientChannelCheckError(err) {
   );
 }
 
+function isExplicitChannelRemovalError(err) {
+  if (isTransientChannelCheckError(err)) return false;
+  const code = String(err?.code || "").toUpperCase();
+  if (code === "NOT_FOUND" || code === "BOT_REMOVED") return true;
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    err?.status === 403 ||
+    err?.status === 404 ||
+    msg.includes("bot was kicked") ||
+    msg.includes("forbidden") ||
+    msg.includes("chat not found") ||
+    msg.includes("channel_invalid") ||
+    msg.includes("user not found") ||
+    msg.includes("member list is inaccessible")
+  );
+}
+
 export function getLastSyncTimestamp() {
   return inMemoryLastSyncAt;
 }
@@ -193,7 +210,17 @@ export async function monitorAllChannelsPermissions() {
   );
   if (res.rows.length === 0) return { checkedChannels: 0, skippedChannels: 0 };
 
-  const botInfo = await telegramApi("getMe");
+  let botInfo = null;
+  try {
+    botInfo = await telegramApi("getMe");
+  } catch (botErr) {
+    console.warn(
+      "[TG Ads monitorAllChannelsPermissions getMe warning]:",
+      botErr?.message || botErr
+    );
+    return { checkedChannels: 0, skippedChannels: res.rows.length };
+  }
+
   const nowTs = Date.now();
   let checkedChannels = 0;
   let skippedChannels = 0;
@@ -222,16 +249,23 @@ export async function monitorAllChannelsPermissions() {
 
         checkedChannels += 1;
         try {
+          const snapshot = await fetchTelegramChannelSnapshot(
+            ch.chatId,
+            botInfo?.id,
+            ch.photoUrl || ""
+          );
+
+          if (!snapshot || snapshot.ok === false || snapshot.transientError) {
+            skippedChannels += 1;
+            return;
+          }
+
           const {
             chatInfo,
             subscribers: subsCount,
             botHasAdmin: hasAdmin,
             photoUrl
-          } = await fetchTelegramChannelSnapshot(
-            ch.chatId,
-            botInfo.id,
-            ch.photoUrl || ""
-          );
+          } = snapshot;
 
           const nextStatus = !hasAdmin
             ? "permission_lost"
@@ -241,12 +275,12 @@ export async function monitorAllChannelsPermissions() {
                 : "pending_admin"
               : ch.status;
 
-          const nextTitle = chatInfo.title || ch.title || "";
-          const nextUsername = String(chatInfo.username || ch.username || "")
+          const nextTitle = chatInfo?.title || ch.title || "";
+          const nextUsername = String(chatInfo?.username || ch.username || "")
             .replace(/^@/, "")
             .trim();
           const nextPhotoUrl = photoUrl || ch.photoUrl || "";
-          const nextSubscribers = Number(subsCount ?? 0);
+          const nextSubscribers = Number(subsCount ?? ch.subscribers ?? 0);
           const prevTitle = ch.title || "";
           const prevUsername = String(ch.username || "")
             .replace(/^@/, "")
@@ -315,7 +349,7 @@ export async function monitorAllChannelsPermissions() {
             `[TG Ads monitorAllChannelsPermissions warning] (channel=${ch.id}): ${err?.message || err}`
           );
 
-          if (isTransientChannelCheckError(err)) {
+          if (!isExplicitChannelRemovalError(err)) {
             skippedChannels += 1;
             return;
           }
@@ -716,7 +750,6 @@ export async function runFullMonitoringCycle() {
   }
 
   const cyclePromise = (async () => {
-    const permResult = await monitorAllChannelsPermissions();
     let channelsSyncResult = null;
     try {
       channelsSyncResult = await runChannelsSyncJob({ forceAll: false });
@@ -726,13 +759,15 @@ export async function runFullMonitoringCycle() {
         syncErr?.message || syncErr
       );
     }
+
     const schedResult = await activateDueScheduledCampaigns();
     const settleResult = await syncViewsAndSettle();
     const releaseResult = await releaseAllDueMatureEarnings();
     const rewardResult = await unlockExhaustedCampaignBudgetRewards();
+
     return {
-      checkedChannels: permResult?.checkedChannels || 0,
-      skippedChannels: permResult?.skippedChannels || 0,
+      checkedChannels: channelsSyncResult?.processed || 0,
+      skippedChannels: 0,
       syncedChannelsCount: channelsSyncResult?.processed || 0,
       activatedCampaignsCount: schedResult?.activatedCount || 0,
       syncedLogs: settleResult?.syncedLogs || 0,
