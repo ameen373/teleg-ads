@@ -795,6 +795,13 @@ export const api = {
     getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget),
   settleCampaign: (campaignId, spentUsd, userId = "") =>
     getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId),
+  purchasePublisherAd: (payload = {}, idempotencyKey = "", userId = "") =>
+    requestApi("/publisher-ads/purchase", {
+      method: "POST",
+      userId,
+      headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
+      body: JSON.stringify(payload)
+    }),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
   fetchWalletOverview: (userId = "", referredBy = "", options = { forceSync: false }) =>
     getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, options),
@@ -895,6 +902,10 @@ export function resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
 
 export function settleCampaign(campaignId, spentUsd, userId = "") {
   return getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId);
+}
+
+export function purchasePublisherAd(payload = {}, idempotencyKey = "", userId = "") {
+  return api.purchasePublisherAd(payload, idempotencyKey, userId);
 }
 
 export function getPublishLogs(userId = "") {
