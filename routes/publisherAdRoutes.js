@@ -1,34 +1,60 @@
 // routes/publisherAdRoutes.js
-import express from "express";
-import { purchasePublisherAd } from "../services/publisherAdPurchaseService.js";
-import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
+"use strict";
+
+const express = require("express");
+const { purchasePublisherAd } = require("../services/publisherAdPurchaseService");
 
 const router = express.Router();
 
-// POST /api/publisher-ads/purchase
-router.post("/purchase", telegramAuthMiddleware, async (req, res) => {
+let authMiddlewarePromise = null;
+function getTelegramAuthMiddleware() {
+  if (!authMiddlewarePromise) {
+    authMiddlewarePromise = import("../middlewares/authMiddleware.js").then(
+      (mod) => mod.telegramAuthMiddleware
+    );
+  }
+  return authMiddlewarePromise;
+}
+
+function requireTelegramAuth(req, res, next) {
+  getTelegramAuthMiddleware()
+    .then((mw) => mw(req, res, next))
+    .catch(next);
+}
+
+/**
+ * POST /api/publisher-ads/purchase
+ * يتطلب X-Telegram-Init-Data (عبر telegramAuthMiddleware) و Idempotency-Key
+ */
+router.post("/publisher-ads/purchase", requireTelegramAuth, async (req, res, next) => {
   try {
-    const idempotencyKey =
-      req.headers["idempotency-key"] ||
-      req.headers["x-idempotency-key"] ||
-      req.body?.idempotencyKey;
+    const userId = req.uid || req.telegramUserId || req.tgUser?.id;
+    const idempotencyKey = String(
+      req.header("Idempotency-Key") ||
+        req.header("x-idempotency-key") ||
+        req.body?.idempotencyKey ||
+        ""
+    ).trim();
 
     const result = await purchasePublisherAd({
-      userId: req.uid || req.telegramUserId,
+      userId,
       idempotencyKey,
       payload: req.body || {}
     });
 
-    const statusCode = result.idempotentReplay ? 200 : 201;
-    return res.status(statusCode).json(result);
+    return res.status(result.idempotentReplay ? 200 : 201).json(result);
   } catch (err) {
-    const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
-    return res.status(status).json({
-      ok: false,
-      error: err?.message || "Failed to process publisher ad purchase",
-      code: err?.code || "PURCHASE_ERROR"
-    });
+    if (err && Number.isInteger(err.statusCode)) {
+      return res.status(err.statusCode).json({
+        ok: false,
+        code: err.code || "PURCHASE_ERROR",
+        error: err.message,
+        ...(err.requiredUsd !== undefined ? { requiredUsd: err.requiredUsd } : {}),
+        ...(err.availableUsd !== undefined ? { availableUsd: err.availableUsd } : {})
+      });
+    }
+    return next(err);
   }
 });
 
-export default router;
+module.exports = router;
