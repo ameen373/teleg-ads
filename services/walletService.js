@@ -40,6 +40,17 @@ export function sortByCreatedAtDesc(items) {
   return [...items].sort((a, b) => toTimeMs(b?.createdAt) - toTimeMs(a?.createdAt));
 }
 
+export async function getAdvertiserBalanceUsd(uid) {
+  const safeUid = String(uid || "").trim();
+  if (!safeUid) return 0;
+  const res = await query(
+    `SELECT balance_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+    [safeUid]
+  );
+  if (res.rows.length === 0) return 0;
+  return roundMoney(res.rows[0].balance_usd ?? 0);
+}
+
 function buildUpdatedUserFields(existing, safeUid, extra, targetRole, shouldBeAdmin) {
   const nextEmail = extra.email && !existing.email ? String(extra.email).trim() : existing.email;
   const nextName =
