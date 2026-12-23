@@ -1561,6 +1561,9 @@ export async function fetchForwardedMessageViews(
       Number.isSafeInteger(normalizedMessageId) &&
       normalizedMessageId > 0;
 
+    let lastUnavailableSourceKind = "unknown";
+    let lastUnavailableResponseKeys = [];
+    let lastUnavailableRawViews = "undefined";
     let lastTransientError = null;
 
     for (let attempt = 0; attempt <= MAX_FORWARD_VIEW_RETRIES; attempt += 1) {
@@ -1583,6 +1586,11 @@ export async function fetchForwardedMessageViews(
           setCachedViewResult(cacheKey, result);
           return result;
         }
+
+        lastUnavailableSourceKind = detectForwardedSourceKind(forwarded);
+        lastUnavailableResponseKeys =
+          forwarded && typeof forwarded === "object" ? Object.keys(forwarded) : [];
+        lastUnavailableRawViews = String(forwarded?.views);
 
         if (attempt < MAX_FORWARD_VIEW_RETRIES) {
           await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
@@ -2368,14 +2376,14 @@ export async function syncViewsAndSettle() {
               id: pubTxId,
               userId: txPublisherId,
               userTelegramId: txPublisherId,
-              walletType: "unified",
+              walletType: "publisher",
               type: TRANSACTION_TYPES.EARNING,
               status: TRANSACTION_STATUS.COMPLETED,
               amountUsd: netPublisherEarnings,
-              feeUsd: publisherCommission.platformFeeUsd,
+              feeUsd: 0,
               netAmountUsd: netPublisherEarnings,
               campaignId: log.campaignId,
-              notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُضاف إلى الرصيد الموحّد بعد ${config.earningsHoldHours} ساعة`,
+              notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُتاح للسحب بعد ${config.earningsHoldHours} ساعة`,
               createdAt: nowIso,
               updatedAt: nowIso
             });
@@ -2460,28 +2468,6 @@ export async function syncViewsAndSettle() {
             ],
             client
           );
-
-          await query(
-            `INSERT INTO wallet_audit_log (
-              user_id, source_type, amount, commission_amount,
-              balance_before, balance_after, reference_id, metadata, created_at
-            ) VALUES (
-              $1::bigint, $2, $3, 0, $4, $4, $5, $6::jsonb, NOW()
-            )
-            ON CONFLICT (source_type, reference_id) WHERE reference_id IS NOT NULL
-            DO NOTHING`,
-            [
-              referrerId,
-              "hold_referral_commission",
-              referralCommission,
-              roundMoney(Number(referrerData.walletBalanceUsd ?? referrerData.balanceUsd ?? 0)),
-              refHoldId,
-              JSON.stringify({ campaignId: log.campaignId, logId: log.id })
-            ],
-            client
-          ).catch((auditErr) => {
-            if (auditErr?.code !== "42P01") throw auditErr;
-          });
         }
 
         if (shouldUnlockReward && advertiserId) {
@@ -2553,7 +2539,7 @@ export async function syncViewsAndSettle() {
       await sendSystemNotification(
         rewardInfo.advertiserId,
         "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉",
-        `تهانينا! تم استهلاك ميزانية حملتك "${rewardInfo.campaignTitle}" ($${rewardInfo.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${rewardInfo.rewardPercentage}% وقيمتها $${rewardInfo.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الموحّد.`,
+        `تهانينا! تم استهلاك ميزانية حملتك "${rewardInfo.campaignTitle}" ($${rewardInfo.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${rewardInfo.rewardPercentage}% وقيمتها $${rewardInfo.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
         "reward"
       );
     } catch (notifyErr) {
