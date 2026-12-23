@@ -454,6 +454,23 @@ export async function saveBufferToStorage(buffer, filePath, contentType) {
   };
 }
 
+export function getCampaignPurchaseEligibility(campaign, channel) {
+  const c = toPlainCampaign(campaign);
+  const ch = toPlainChannel(channel);
+  if (!c?.id || !ch?.id) {
+    return { eligible: false, reason: "invalid_entities" };
+  }
+  const statusLower = String(c.status || "").toLowerCase();
+  if (statusLower !== "active") {
+    return { eligible: false, reason: "campaign_not_active" };
+  }
+  const hasAdmin = Boolean(ch.botHasAdmin ?? ch.botIsAdmin);
+  if (!hasAdmin || ch.status !== "approved") {
+    return { eligible: false, reason: "channel_not_eligible" };
+  }
+  return { eligible: true, reason: "ok" };
+}
+
 export async function initializeCampaignBudgetReward(campaignId, budgetUsdInput = null) {
   const safeCampaignId = String(campaignId || "").trim();
   if (!safeCampaignId) {
