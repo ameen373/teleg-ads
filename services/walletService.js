@@ -40,333 +40,155 @@ export function sortByCreatedAtDesc(items) {
   return [...items].sort((a, b) => toTimeMs(b?.createdAt) - toTimeMs(a?.createdAt));
 }
 
-function getUnifiedBalanceFromRow(row) {
-  if (!row) return 0;
-  if (row.wallet_balance !== undefined && row.wallet_balance !== null) {
-    return roundMoney(Number(row.wallet_balance) || 0);
-  }
-  return roundMoney(
-    Number(row.balance_usd ?? row.balance ?? 0) +
-      Number(row.available_earnings_usd ?? row.earnings_balance ?? 0)
+export function calculateUnifiedBalance(walletOrUser = {}) {
+  const adBalanceUsd = roundMoney(
+    walletOrUser.balanceUsd ??
+      walletOrUser.balance_usd ??
+      walletOrUser.advertiserBalanceUsd ??
+      0
   );
+  const availableEarningsUsd = roundMoney(
+    walletOrUser.availableEarningsUsd ??
+      walletOrUser.available_earnings_usd ??
+      walletOrUser.publisherBalance ??
+      0
+  );
+
+  return roundMoney(adBalanceUsd + availableEarningsUsd);
 }
 
-async function appendWalletAuditLog(
-  txClient,
-  {
-    userId,
-    sourceType,
-    amount,
-    commissionAmount = 0,
-    balanceBefore,
-    balanceAfter,
-    referenceId = null,
-    metadata = {}
-  }
-) {
-  try {
-    await query(
-      `INSERT INTO wallet_audit_log (
-        user_id, source_type, amount, commission_amount,
-        balance_before, balance_after, reference_id, metadata, created_at
-      ) VALUES (
-        $1::bigint, $2, $3, $4,
-        $5, $6, $7, $8::jsonb, NOW()
-      )
-      ON CONFLICT (source_type, reference_id) WHERE reference_id IS NOT NULL
-      DO NOTHING`,
-      [
-        String(userId),
-        String(sourceType),
-        roundMoney(amount),
-        roundMoney(commissionAmount),
-        roundMoney(balanceBefore),
-        roundMoney(balanceAfter),
-        referenceId ? String(referenceId) : null,
-        JSON.stringify(metadata || {})
-      ],
-      txClient
-    );
-  } catch (err) {
-    if (err?.code === "42P01") {
-      return;
-    }
-    throw err;
-  }
-}
-
-export async function getUnifiedWalletBalance(uid, client = null) {
+export async function calculatePendingReleaseBreakdown(uid, userData = {}, client = null) {
   const safeUid = String(uid || "").trim();
-  if (!safeUid) return 0;
-  const res = await query(
-    `SELECT wallet_balance, balance_usd, available_earnings_usd
-     FROM ${Tables.USERS}
-     WHERE telegram_user_id = $1
-     LIMIT 1`,
+  const fallbackPending = roundMoney(
+    userData.pendingEarningsUsd ?? userData.pending_earnings_usd ?? 0
+  );
+  const fallbackReferral = roundMoney(
+    userData.referralEarningsUsd ?? userData.referral_earnings_usd ?? 0
+  );
+
+  if (!safeUid) {
+    return {
+      total: fallbackPending,
+      channelsEarnings: fallbackPending,
+      referralEarnings: 0,
+      referralIncludedInPending: false
+    };
+  }
+
+  const holdsRes = await query(
+    `SELECT source_type, net_amount_usd
+     FROM ${Tables.EARNING_HOLDS}
+     WHERE user_id = $1 AND released = FALSE`,
     [safeUid],
     client
   );
-  if (res.rows.length === 0) return 0;
-  return getUnifiedBalanceFromRow(res.rows[0]);
-}
 
-export async function creditUnifiedWallet(
-  uid,
-  amountUsd,
-  {
-    sourceType = TRANSACTION_TYPES.DEPOSIT,
-    status = TRANSACTION_STATUS.COMPLETED,
-    feeUsd = 0,
-    commissionAmount = 0,
-    network = null,
-    address = null,
-    txid = null,
-    campaignId = null,
-    rewardClaimId = null,
-    fromUserId = null,
-    referenceId = null,
-    notes = "",
-    incrementTotalEarned = false,
-    client = null
-  } = {}
-) {
-  const safeUid = String(uid || "").trim();
-  const safeAmount = roundMoney(Number(amountUsd) || 0);
-  if (!safeUid || safeAmount <= 0) {
-    return { ok: false, amountUsd: safeAmount };
+  let holdsTotal = 0;
+  let holdsChannelsEarnings = 0;
+  let holdsReferralEarnings = 0;
+  let hasReferralHold = false;
+
+  for (const row of holdsRes.rows || []) {
+    const netAmt = roundMoney(Number(row.net_amount_usd || 0));
+    if (netAmt <= 0) continue;
+    holdsTotal = roundMoney(holdsTotal + netAmt);
+    if (row.source_type === "referral_commission") {
+      holdsReferralEarnings = roundMoney(holdsReferralEarnings + netAmt);
+      hasReferralHold = true;
+    } else {
+      holdsChannelsEarnings = roundMoney(holdsChannelsEarnings + netAmt);
+    }
   }
 
-  const runInTx = async (txClient) => {
-    const userRes = await query(
-      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-      [safeUid],
-      txClient
-    );
-    if (userRes.rows.length === 0) {
-      return { ok: false, amountUsd: safeAmount };
-    }
+  if (holdsRes.rows && holdsRes.rows.length > 0) {
+    const referralIncludedInPending =
+      hasReferralHold ||
+      (fallbackPending > 0 &&
+        fallbackReferral > 0 &&
+        Math.abs(fallbackPending - holdsTotal) < 0.01);
 
-    const nowIso = new Date().toISOString();
-    const balanceBefore = getUnifiedBalanceFromRow(userRes.rows[0]);
-    const balanceAfter = roundMoney(balanceBefore + safeAmount);
-    const txId = generateId("tx");
+    const channelsEarnings = referralIncludedInPending
+      ? roundMoney(Math.max(0, holdsChannelsEarnings))
+      : roundMoney(
+          Math.max(
+            0,
+            fallbackPending > 0 ? fallbackPending - holdsReferralEarnings : holdsChannelsEarnings
+          )
+        );
 
-    const transactionRecord = createTransactionRecord({
-      id: txId,
-      userId: safeUid,
-      userTelegramId: safeUid,
-      walletType: "unified",
-      type: sourceType,
-      status,
-      amountUsd: safeAmount,
-      feeUsd: roundMoney(feeUsd),
-      netAmountUsd: roundMoney(Math.max(0, safeAmount - roundMoney(feeUsd))),
-      network,
-      address,
-      txid,
-      campaignId,
-      rewardClaimId,
-      fromUserId,
-      notes,
-      createdAt: nowIso,
-      updatedAt: nowIso
-    });
-
-    await query(
-      `INSERT INTO ${Tables.TRANSACTIONS} (
-        id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
-        network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
-        created_at, updated_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12, $13, $14, $15,
-        $16::timestamptz, $17::timestamptz
-      )`,
-      [
-        transactionRecord.id,
-        transactionRecord.userId,
-        transactionRecord.walletType,
-        transactionRecord.type,
-        transactionRecord.status,
-        transactionRecord.amountUsd,
-        transactionRecord.feeUsd,
-        transactionRecord.netAmountUsd,
-        transactionRecord.network,
-        transactionRecord.address,
-        transactionRecord.txid,
-        transactionRecord.campaignId,
-        transactionRecord.rewardClaimId,
-        transactionRecord.fromUserId,
-        transactionRecord.notes,
-        nowIso,
-        nowIso
-      ],
-      txClient
-    );
-
-    await query(
-      `UPDATE ${Tables.USERS}
-       SET wallet_balance = $2,
-           balance_usd = $2,
-           available_earnings_usd = $2,
-           total_earned_usd = CASE WHEN $3::boolean THEN ROUND((COALESCE(total_earned_usd, 0) + $4)::numeric, 2) ELSE total_earned_usd END,
-           wallet_unified_at = COALESCE(wallet_unified_at, $5::timestamptz),
-           updated_at = $5::timestamptz
-       WHERE telegram_user_id = $1`,
-      [safeUid, balanceAfter, Boolean(incrementTotalEarned), safeAmount, nowIso],
-      txClient
-    );
-
-    await appendWalletAuditLog(txClient, {
-      userId: safeUid,
-      sourceType,
-      amount: safeAmount,
-      commissionAmount,
-      balanceBefore,
-      balanceAfter,
-      referenceId: referenceId || txId,
-      metadata: { transactionId: txId, campaignId, notes }
-    });
+    const referralEarnings = holdsReferralEarnings;
+    const total = referralIncludedInPending
+      ? roundMoney(Math.max(holdsTotal, channelsEarnings + referralEarnings))
+      : roundMoney(channelsEarnings + referralEarnings);
 
     return {
-      ok: true,
-      transactionId: txId,
-      previousBalanceUsd: balanceBefore,
-      newBalanceUsd: balanceAfter
+      total,
+      channelsEarnings,
+      referralEarnings,
+      referralIncludedInPending
     };
-  };
-
-  if (client) return runInTx(client);
-  return withTransaction(runInTx);
-}
-
-export async function debitUnifiedWallet(
-  uid,
-  amountUsd,
-  {
-    sourceType = TRANSACTION_TYPES.CAMPAIGN_SPEND,
-    status = TRANSACTION_STATUS.COMPLETED,
-    feeUsd = 0,
-    campaignId = null,
-    referenceId = null,
-    notes = "",
-    incrementTotalSpent = true,
-    client = null
-  } = {}
-) {
-  const safeUid = String(uid || "").trim();
-  const safeAmount = roundMoney(Number(amountUsd) || 0);
-  if (!safeUid || safeAmount <= 0) {
-    const err = new Error("مبلغ الخصم غير صالح");
-    err.statusCode = 400;
-    throw err;
   }
 
-  const runInTx = async (txClient) => {
-    const userRes = await query(
-      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-      [safeUid],
-      txClient
-    );
-    if (userRes.rows.length === 0) {
-      const err = new Error("حساب المستخدم غير موجود");
-      err.statusCode = 404;
-      throw err;
-    }
+  const referralIncludedInPending =
+    fallbackPending > 0 &&
+    fallbackReferral > 0 &&
+    fallbackPending >= fallbackReferral;
 
-    const balanceBefore = getUnifiedBalanceFromRow(userRes.rows[0]);
-    if (balanceBefore < safeAmount) {
-      const err = new Error("الرصيد الموحّد غير كافٍ لإتمام العملية");
-      err.statusCode = 400;
-      throw err;
-    }
+  const referralEarnings = referralIncludedInPending ? fallbackReferral : 0;
+  const channelsEarnings = referralIncludedInPending
+    ? roundMoney(Math.max(0, fallbackPending - referralEarnings))
+    : fallbackPending;
 
-    const nowIso = new Date().toISOString();
-    const balanceAfter = roundMoney(balanceBefore - safeAmount);
-    const txId = generateId("tx");
-
-    const transactionRecord = createTransactionRecord({
-      id: txId,
-      userId: safeUid,
-      userTelegramId: safeUid,
-      walletType: "unified",
-      type: sourceType,
-      status,
-      amountUsd: safeAmount,
-      feeUsd: roundMoney(feeUsd),
-      netAmountUsd: safeAmount,
-      campaignId,
-      notes,
-      createdAt: nowIso,
-      updatedAt: nowIso
-    });
-
-    await query(
-      `INSERT INTO ${Tables.TRANSACTIONS} (
-        id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
-        network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
-        created_at, updated_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12, $13, $14, $15,
-        $16::timestamptz, $17::timestamptz
-      )`,
-      [
-        transactionRecord.id,
-        transactionRecord.userId,
-        transactionRecord.walletType,
-        transactionRecord.type,
-        transactionRecord.status,
-        transactionRecord.amountUsd,
-        transactionRecord.feeUsd,
-        transactionRecord.netAmountUsd,
-        transactionRecord.network,
-        transactionRecord.address,
-        transactionRecord.txid,
-        transactionRecord.campaignId,
-        transactionRecord.rewardClaimId,
-        transactionRecord.fromUserId,
-        transactionRecord.notes,
-        nowIso,
-        nowIso
-      ],
-      txClient
-    );
-
-    await query(
-      `UPDATE ${Tables.USERS}
-       SET wallet_balance = $2,
-           balance_usd = $2,
-           available_earnings_usd = $2,
-           total_spent_usd = CASE WHEN $3::boolean THEN ROUND((COALESCE(total_spent_usd, 0) + $4)::numeric, 2) ELSE total_spent_usd END,
-           wallet_unified_at = COALESCE(wallet_unified_at, $5::timestamptz),
-           updated_at = $5::timestamptz
-       WHERE telegram_user_id = $1`,
-      [safeUid, balanceAfter, Boolean(incrementTotalSpent), safeAmount, nowIso],
-      txClient
-    );
-
-    await appendWalletAuditLog(txClient, {
-      userId: safeUid,
-      sourceType,
-      amount: -safeAmount,
-      commissionAmount: feeUsd,
-      balanceBefore,
-      balanceAfter,
-      referenceId: referenceId || txId,
-      metadata: { transactionId: txId, campaignId, notes }
-    });
-
-    return {
-      ok: true,
-      transactionId: txId,
-      previousBalanceUsd: balanceBefore,
-      newBalanceUsd: balanceAfter
-    };
+  return {
+    total: roundMoney(channelsEarnings + referralEarnings),
+    channelsEarnings,
+    referralEarnings,
+    referralIncludedInPending
   };
+}
 
-  if (client) return runInTx(client);
-  return withTransaction(runInTx);
+export async function buildWalletSummary(uid, userRowOrData = null, client = null) {
+  const safeUid = String(uid || "").trim();
+  let userData = userRowOrData;
+
+  if (!userData && safeUid) {
+    const res = await query(
+      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`,
+      [safeUid],
+      client
+    );
+    if (res.rows.length > 0) {
+      userData = mapUserRow(res.rows[0]);
+    }
+  } else if (userData && userData.telegram_user_id && !userData.balanceUsd && userData.balance_usd !== undefined) {
+    userData = mapUserRow(userData);
+  }
+
+  const safeUser = userData || {};
+  const balanceUsd = roundMoney(safeUser.balanceUsd ?? 0);
+  const availableEarningsUsd = roundMoney(
+    safeUser.availableEarningsUsd ?? safeUser.publisherBalance ?? 0
+  );
+  const pendingEarningsUsd = roundMoney(safeUser.pendingEarningsUsd ?? 0);
+  const referralEarningsUsd = roundMoney(safeUser.referralEarningsUsd ?? 0);
+  const unifiedBalance = calculateUnifiedBalance({
+    balanceUsd,
+    availableEarningsUsd
+  });
+  const pendingReleaseBreakdown = await calculatePendingReleaseBreakdown(
+    safeUid || safeUser.telegram_user_id || safeUser.telegramId,
+    safeUser,
+    client
+  );
+
+  return {
+    balanceUsd,
+    availableEarningsUsd,
+    pendingEarningsUsd,
+    referralEarningsUsd,
+    unifiedBalance,
+    pendingReleaseBreakdown
+  };
 }
 
 function buildUpdatedUserFields(existing, safeUid, extra, targetRole, shouldBeAdmin) {
@@ -485,16 +307,16 @@ export async function ensureUserDoc(uid, extra = {}) {
       const insRes = await query(
         `INSERT INTO ${Tables.USERS} (
           telegram_user_id, username, first_name, last_name, name, language_code, email,
-          role, is_admin, wallet_balance, balance_usd, available_earnings_usd, pending_earnings_usd,
+          role, is_admin, balance_usd, available_earnings_usd, pending_earnings_usd,
           referral_earnings_usd, claimable_budget_rewards_usd, claimed_budget_rewards_usd,
           total_spent_usd, total_earned_usd, referred_by_publisher_id, trc20_wallet_address,
-          referral_code, favorite_channels, wallet_unified_at, created_at, updated_at
+          referral_code, favorite_channels, created_at, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $10, $10, $11,
-          $12, $13, $14,
-          $15, $16, $17, $18,
-          $19, $20::jsonb, $21::timestamptz, $21::timestamptz, $22::timestamptz
+          $8, $9, $10, $11, $12,
+          $13, $14, $15,
+          $16, $17, $18, $19,
+          $20, $21::jsonb, $22::timestamptz, $23::timestamptz
         ) RETURNING *`,
         [
           record.telegram_user_id,
@@ -506,7 +328,8 @@ export async function ensureUserDoc(uid, extra = {}) {
           record.email,
           record.role,
           record.isAdmin,
-          record.walletBalanceUsd,
+          record.balanceUsd,
+          record.availableEarningsUsd,
           record.pendingEarningsUsd,
           record.referralEarningsUsd,
           record.claimableBudgetRewardsUsd,
@@ -641,11 +464,11 @@ export async function recordPublisherEarningHold(
       id: txId,
       userId: safePublisherId,
       userTelegramId: safePublisherId,
-      walletType: "unified",
+      walletType: "publisher",
       type: TRANSACTION_TYPES.EARNING,
       status: TRANSACTION_STATUS.PENDING,
       amountUsd: netAmountUsd,
-      feeUsd: platformFeeUsd,
+      feeUsd: 0,
       netAmountUsd,
       campaignId: campaignId || null,
       notes: String(notes || "أرباح إعلانية"),
@@ -710,8 +533,6 @@ export async function recordPublisherEarningHold(
       txClient
     );
 
-    const balanceBefore = getUnifiedBalanceFromRow(userRes.rows[0]);
-
     await query(
       `UPDATE ${Tables.USERS}
        SET pending_earnings_usd = ROUND((COALESCE(pending_earnings_usd, 0) + $2)::numeric, 2),
@@ -721,17 +542,6 @@ export async function recordPublisherEarningHold(
       [safePublisherId, netAmountUsd, nowIso],
       txClient
     );
-
-    await appendWalletAuditLog(txClient, {
-      userId: safePublisherId,
-      sourceType: `hold_${sourceType}`,
-      amount: netAmountUsd,
-      commissionAmount: platformFeeUsd,
-      balanceBefore,
-      balanceAfter: balanceBefore,
-      referenceId: holdId,
-      metadata: { transactionId: txId, campaignId, grossAmountUsd }
-    });
 
     return {
       ok: true,
@@ -772,19 +582,12 @@ export async function creditPublisherNetEarning(
   }
 
   const runInTx = async (txClient) => {
-    const res = await creditUnifiedWallet(safePublisherId, netAmountUsd, {
-      sourceType: TRANSACTION_TYPES.EARNING,
-      status: TRANSACTION_STATUS.COMPLETED,
-      feeUsd: platformFeeUsd,
-      commissionAmount: platformFeeUsd,
-      campaignId,
-      referenceId: campaignId ? `earn_${campaignId}_${generateId("ref")}` : null,
-      notes,
-      incrementTotalEarned: true,
-      client: txClient
-    });
-
-    if (!res.ok) {
+    const userRes = await query(
+      `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+      [safePublisherId],
+      txClient
+    );
+    if (userRes.rows.length === 0) {
       return {
         ok: false,
         grossAmountUsd,
@@ -793,14 +596,73 @@ export async function creditPublisherNetEarning(
       };
     }
 
+    const nowIso = new Date().toISOString();
+    const txId = generateId("tx");
+
+    const transactionRecord = createTransactionRecord({
+      id: txId,
+      userId: safePublisherId,
+      userTelegramId: safePublisherId,
+      walletType: "publisher",
+      type: TRANSACTION_TYPES.EARNING,
+      status: TRANSACTION_STATUS.COMPLETED,
+      amountUsd: netAmountUsd,
+      feeUsd: 0,
+      netAmountUsd,
+      campaignId: campaignId || null,
+      notes: String(notes || "أرباح إعلانية"),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    await query(
+      `INSERT INTO ${Tables.TRANSACTIONS} (
+        id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+        network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+        created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10, $11, $12, $13, $14, $15,
+        $16::timestamptz, $17::timestamptz
+      )`,
+      [
+        transactionRecord.id,
+        transactionRecord.userId,
+        transactionRecord.walletType,
+        transactionRecord.type,
+        transactionRecord.status,
+        transactionRecord.amountUsd,
+        transactionRecord.feeUsd,
+        transactionRecord.netAmountUsd,
+        transactionRecord.network,
+        transactionRecord.address,
+        transactionRecord.txid,
+        transactionRecord.campaignId,
+        transactionRecord.rewardClaimId,
+        transactionRecord.fromUserId,
+        transactionRecord.notes,
+        nowIso,
+        nowIso
+      ],
+      txClient
+    );
+
+    await query(
+      `UPDATE ${Tables.USERS}
+       SET available_earnings_usd = ROUND((COALESCE(available_earnings_usd, 0) + $2)::numeric, 2),
+           total_earned_usd = ROUND((COALESCE(total_earned_usd, 0) + $2)::numeric, 2),
+           updated_at = $3::timestamptz
+       WHERE telegram_user_id = $1`,
+      [safePublisherId, netAmountUsd, nowIso],
+      txClient
+    );
+
     return {
       ok: true,
-      transactionId: res.transactionId,
+      transactionId: txId,
       grossAmountUsd,
       platformFeeUsd,
-      netAmountUsd,
-      previousBalanceUsd: res.previousBalanceUsd,
-      newBalanceUsd: res.newBalanceUsd
+      netAmountUsd
     };
   };
 
@@ -833,7 +695,6 @@ export async function releaseMatureEarningsForUser(uid) {
     }
 
     let totalToRelease = 0;
-    let totalCommissionReleased = 0;
     let releasedReferralFromHolds = 0;
     const validHolds = [];
 
@@ -842,9 +703,6 @@ export async function releaseMatureEarningsForUser(uid) {
       if (!hold.released && toTimeMs(hold.releaseAt) > 0 && toTimeMs(hold.releaseAt) <= nowMs) {
         const netAmt = roundMoney(Number(hold.netAmountUsd || 0));
         totalToRelease = roundMoney(totalToRelease + netAmt);
-        totalCommissionReleased = roundMoney(
-          totalCommissionReleased + Number(hold.platformFeeUsd || 0)
-        );
         if (hold.sourceType === "referral_commission") {
           releasedReferralFromHolds = roundMoney(releasedReferralFromHolds + netAmt);
         }
@@ -873,9 +731,11 @@ export async function releaseMatureEarningsForUser(uid) {
 
     const userData = mapUserRow(userRes.rows[0]);
     const currentPending = roundMoney(userData.pendingEarningsUsd || 0);
-    const balanceBefore = getUnifiedBalanceFromRow(userRes.rows[0]);
+    const currentAvailable = roundMoney(
+      userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
+    );
     const newPending = roundMoney(Math.max(0, currentPending - nonReferralReleased));
-    const newUnifiedBalance = roundMoney(balanceBefore + totalToRelease);
+    const newAvailable = roundMoney(currentAvailable + totalToRelease);
 
     await query(
       `UPDATE ${Tables.EARNING_HOLDS}
@@ -894,7 +754,7 @@ export async function releaseMatureEarningsForUser(uid) {
             id: refTxId,
             userId: safeUid,
             userTelegramId: safeUid,
-            walletType: "unified",
+            walletType: "publisher",
             type: TRANSACTION_TYPES.REFERRAL_COMMISSION,
             status: TRANSACTION_STATUS.COMPLETED,
             amountUsd: netAmt,
@@ -943,34 +803,33 @@ export async function releaseMatureEarningsForUser(uid) {
     await query(
       `UPDATE ${Tables.USERS}
        SET pending_earnings_usd = $2,
-           wallet_balance = $3,
-           balance_usd = $3,
            available_earnings_usd = $3,
-           wallet_unified_at = COALESCE(wallet_unified_at, $4::timestamptz),
            updated_at = $4::timestamptz
        WHERE telegram_user_id = $1`,
-      [safeUid, newPending, newUnifiedBalance, nowIso],
+      [safeUid, newPending, newAvailable, nowIso],
       client
     );
 
-    await appendWalletAuditLog(client, {
-      userId: safeUid,
-      sourceType: "release_earnings_hold",
-      amount: totalToRelease,
-      commissionAmount: totalCommissionReleased,
-      balanceBefore,
-      balanceAfter: newUnifiedBalance,
-      referenceId: `release_${safeUid}_${nowMs}`,
-      metadata: {
-        releasedHoldsCount: validIds.length,
-        referralCommissionUsd: releasedReferralFromHolds
-      }
+    const unifiedBalance = calculateUnifiedBalance({
+      balanceUsd: userData.balanceUsd ?? 0,
+      availableEarningsUsd: newAvailable
     });
+    const pendingReleaseBreakdown = await calculatePendingReleaseBreakdown(
+      safeUid,
+      {
+        ...userData,
+        pendingEarningsUsd: newPending,
+        availableEarningsUsd: newAvailable
+      },
+      client
+    );
 
     return {
       releasedAmountUsd: totalToRelease,
       releasedHoldsCount: validIds.length,
-      referralCommissionUsd: releasedReferralFromHolds
+      referralCommissionUsd: releasedReferralFromHolds,
+      unifiedBalance,
+      pendingReleaseBreakdown
     };
   });
 }
@@ -1108,7 +967,7 @@ export async function claimBudgetReward(advertiserId, campaignId) {
     const txId = generateId("tx");
 
     const userData = mapUserRow(userRes.rows[0]);
-    const currentBalance = getUnifiedBalanceFromRow(userRes.rows[0]);
+    const currentBalance = roundMoney(userData.balanceUsd ?? 0);
     const nextBalance = roundMoney(currentBalance + rewardAmountUsd);
 
     const currentClaimable = roundMoney(userData.claimableBudgetRewardsUsd ?? 0);
@@ -1133,7 +992,7 @@ export async function claimBudgetReward(advertiserId, campaignId) {
       rewardAmountUsd,
       amountUsd: rewardAmountUsd,
       status: BUDGET_REWARD_STATUS.CLAIMED,
-      creditedToWallet: "unified",
+      creditedToWallet: "advertiser",
       transactionId: txId,
       notes: `مطالبة بمكافأة استهلاك ميزانية الحملة (${rewardPercentage}%)`,
       createdAt: nowIso,
@@ -1145,7 +1004,7 @@ export async function claimBudgetReward(advertiserId, campaignId) {
       id: txId,
       userId: safeAdvertiserId,
       userTelegramId: safeAdvertiserId,
-      walletType: "unified",
+      walletType: "advertiser",
       type: TRANSACTION_TYPES.BUDGET_REWARD,
       status: TRANSACTION_STATUS.COMPLETED,
       amountUsd: rewardAmountUsd,
@@ -1250,28 +1109,27 @@ export async function claimBudgetReward(advertiserId, campaignId) {
 
     await query(
       `UPDATE ${Tables.USERS}
-       SET wallet_balance = $2,
-           balance_usd = $2,
-           available_earnings_usd = $2,
+       SET balance_usd = $2,
            claimable_budget_rewards_usd = $3,
            claimed_budget_rewards_usd = $4,
-           wallet_unified_at = COALESCE(wallet_unified_at, $5::timestamptz),
            updated_at = $5::timestamptz
        WHERE telegram_user_id = $1`,
       [safeAdvertiserId, nextBalance, nextClaimable, nextClaimedTotal, nowIso],
       client
     );
 
-    await appendWalletAuditLog(client, {
-      userId: safeAdvertiserId,
-      sourceType: TRANSACTION_TYPES.BUDGET_REWARD,
-      amount: rewardAmountUsd,
-      commissionAmount: 0,
-      balanceBefore: currentBalance,
-      balanceAfter: nextBalance,
-      referenceId: claimId,
-      metadata: { transactionId: txId, campaignId: safeCampaignId, rewardPercentage }
+    const unifiedBalance = calculateUnifiedBalance({
+      balanceUsd: nextBalance,
+      availableEarningsUsd: userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
     });
+    const pendingReleaseBreakdown = await calculatePendingReleaseBreakdown(
+      safeAdvertiserId,
+      {
+        ...userData,
+        balanceUsd: nextBalance
+      },
+      client
+    );
 
     return {
       ok: true,
@@ -1283,6 +1141,8 @@ export async function claimBudgetReward(advertiserId, campaignId) {
       rewardAmountUsd,
       previousBalanceUsd: currentBalance,
       newBalanceUsd: nextBalance,
+      unifiedBalance,
+      pendingReleaseBreakdown,
       status: BUDGET_REWARD_STATUS.CLAIMED,
       claimedAt: nowIso
     };
