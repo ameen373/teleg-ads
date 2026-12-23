@@ -424,12 +424,21 @@ small[dir="ltr"],
    ========================================================= */
 .hidden,
 .collapsible-panel.hidden,
+.collapsible-body.hidden,
 .wallet-history-panel.hidden,
 .wallet-operation-panel.hidden,
 .channel-step-box.hidden,
 .campaign-step-box.hidden,
 .modal.hidden,
 .modal-backdrop.hidden {
+  display: none !important;
+}
+
+/* Targeted UI Header & Wallet Top Refresh Hide Rules */
+#channels-section-header.ui-hidden-header,
+#referral-section-header.ui-hidden-header,
+#wallet-section-header.ui-hidden-header,
+#refreshWalletBtn.ui-hidden-header {
   display: none !important;
 }
 
@@ -492,6 +501,8 @@ small[dir="ltr"],
 .tab-section.active > *,
 .collapsible-panel:not(.hidden),
 .collapsible-panel:not(.hidden) > *,
+.collapsible-body:not(.hidden),
+.collapsible-body:not(.hidden) > *,
 .wallet-history-panel:not(.hidden),
 .wallet-history-panel:not(.hidden) > *,
 .wallet-operation-panel:not(.hidden),
@@ -938,6 +949,94 @@ small[dir="ltr"],
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+/* =========================================================
+   7B. BUDGET REWARD COLLAPSIBLE CARD (COLLAPSED BY DEFAULT)
+   ========================================================= */
+.budget-reward-collapsible {
+  padding: 0;
+  overflow: hidden;
+  border-color: var(--border);
+  transition: border-color 0.16s var(--transition-smooth), box-shadow 0.16s var(--transition-smooth);
+}
+
+.budget-reward-collapsible.is-open {
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-md);
+}
+
+.budget-reward-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 0;
+  border-bottom: 0;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  background: transparent;
+  transition: background 0.15s var(--transition-smooth);
+}
+
+.budget-reward-toggle:hover {
+  background: var(--surface-hover);
+}
+
+.budget-reward-toggle:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.budget-reward-collapsible.is-open .budget-reward-toggle {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.budget-reward-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.budget-reward-heading .card-title {
+  margin-bottom: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.budget-reward-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+  transition: transform 0.2s var(--transition-smooth), color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.budget-reward-collapsible.is-open .budget-reward-chevron,
+.budget-reward-toggle[aria-expanded="true"] .budget-reward-chevron {
+  transform: rotate(180deg);
+  color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.collapsible-body {
+  padding: 14px 16px 16px;
+  animation: fadeSlideIn 0.16s var(--transition-smooth) both;
 }
 
 /* =========================================================
@@ -1420,6 +1519,10 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   color: var(--text-main);
   box-shadow: var(--shadow-sm);
   contain: layout style;
+}
+
+.budget-reward-collapsible.card {
+  padding: 0;
 }
 
 .card h2,
