@@ -29,7 +29,6 @@ export const NOTIFICATION_TYPES = Object.freeze({
   WARNING: "warning",
   ADMIN: "admin",
   REFERRAL: "referral",
-  AD_PURCHASED: "ad_purchased",
   BUDGET_REWARD_CLAIMABLE: "budget_reward_claimable",
   BUDGET_REWARD_CLAIMED: "budget_reward_claimed",
   CHANNEL_TITLE_CHANGED: "channel_title_changed",
@@ -41,26 +40,6 @@ export const NOTIFICATION_TYPES = Object.freeze({
 });
 
 const NOTIFICATION_MESSAGES = Object.freeze({
-  ad_purchased: {
-    ar: {
-      title: "تم تأكيد شراء الحملة الإعلانية",
-      body: (campaignId, amountFormatted, balanceFormatted, transferLine) =>
-        `تم تفعيل حملتك في TG Ads بنجاح.\n` +
-        `• رقم الحملة: ${campaignId}\n` +
-        `• المبلغ المخصوم: $${amountFormatted}\n` +
-        transferLine +
-        `• الرصيد الحالي: $${balanceFormatted}`
-    },
-    en: {
-      title: "Ad Campaign Purchase Confirmed",
-      body: (campaignId, amountFormatted, balanceFormatted, transferLine) =>
-        `Your campaign is now active in TG Ads.\n` +
-        `• Campaign ID: ${campaignId}\n` +
-        `• Amount spent: $${amountFormatted}\n` +
-        transferLine +
-        `• Current balance: $${balanceFormatted}`
-    }
-  },
   quick_ad_created: {
     ar: {
       defaultTitle: "إعلان سريع",
@@ -1606,8 +1585,8 @@ async function deliverTelegramMessage(
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
-  } catch (err) {
-    console.warn("[TG Ads Telegram Delivery Warning]:", err?.message || err);
+  } catch {
+    // Ignore direct delivery errors (blocked bot, unstarted chat, or transient API limits)
   }
 }
 
@@ -1670,12 +1649,12 @@ export async function sendSystemNotification(
   type = NOTIFICATION_TYPES.INFO,
   options = {}
 ) {
-  if (!userId) return { ok: false, skipped: true };
+  if (!userId) return;
   try {
     const targetStr = String(userId).trim();
-    if (!targetStr) return { ok: false, skipped: true };
+    if (!targetStr) return;
 
-    const notificationId = await insertNotificationRecord({
+    await insertNotificationRecord({
       userId: targetStr,
       targetTelegramId: targetStr,
       title,
@@ -1697,74 +1676,8 @@ export async function sendSystemNotification(
         customDelivery
       )
     );
-
-    return { ok: true, id: notificationId };
   } catch (err) {
     console.error("[TG Ads sendSystemNotification Error]:", err?.message || err);
-    return { ok: false, error: err?.message || String(err) };
-  }
-}
-
-export async function sendNotificationToUser(userId, message, options = {}) {
-  const targetStr = String(userId ?? "").trim();
-  const text = String(message ?? "").trim();
-  if (!targetStr || !text) {
-    return { ok: false, skipped: true };
-  }
-
-  const title = String(options?.title || "TG Ads").trim();
-  const type = options?.type || NOTIFICATION_TYPES.INFO;
-
-  return sendSystemNotification(targetStr, title, text, type, options);
-}
-
-export async function notifyAdPurchase(details = {}) {
-  const userId = String(details?.userId ?? "").trim();
-  if (!userId) {
-    return { ok: false, skipped: true };
-  }
-
-  try {
-    const lang = await resolveUserLanguage(userId, details.lang);
-    const bundle = getMessageBundle("ad_purchased", lang);
-    const campaignId = String(details.campaignId || "").trim() || "-";
-    const amountFormatted = formatUsd(details.amountUsd ?? 0);
-    const balanceFormatted = formatUsd(details.balanceAfterUsd ?? 0);
-    const transferUsd = Number(details.internalTransferUsd ?? 0);
-    const transferLine =
-      Number.isFinite(transferUsd) && transferUsd > 0
-        ? lang === "ar"
-          ? `• تحويل داخلي من الأرباح: $${formatUsd(transferUsd)}\n`
-          : `• Internal earnings transfer: $${formatUsd(transferUsd)}\n`
-        : "";
-
-    const title = bundle.title;
-    const message = bundle.body(
-      campaignId,
-      amountFormatted,
-      balanceFormatted,
-      transferLine
-    );
-
-    return await sendSystemNotification(
-      userId,
-      title,
-      message,
-      NOTIFICATION_TYPES.AD_PURCHASED,
-      {
-        extraPayload: {
-          campaignId: details.campaignId || null,
-          transactionId: details.transactionId || null,
-          internalTransferId: details.internalTransferId || null,
-          internalTransferUsd: Number.isFinite(transferUsd) ? transferUsd : 0,
-          amountUsd: Number(details.amountUsd ?? 0),
-          balanceAfterUsd: Number(details.balanceAfterUsd ?? 0)
-        }
-      }
-    );
-  } catch (err) {
-    console.error("[TG Ads notifyAdPurchase Error]:", err?.message || err);
-    return { ok: false, error: err?.message || String(err) };
   }
 }
 
