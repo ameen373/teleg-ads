@@ -28,7 +28,6 @@ router.get(
 
     return res.json({
       success: true,
-      walletMode: "unified",
       ...buildReferralInvitePayload(refCode, lang)
     });
   })
@@ -66,15 +65,9 @@ router.get(
     const refCode = userData.referralCode || req.uid;
     const lang = req.query?.lang || req.tgUser?.language_code || "ar";
     const invitePayload = buildReferralInvitePayload(refCode, lang);
-    const unifiedBalanceUsd = roundMoney(
-      userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-    );
 
     return res.json({
       ...invitePayload,
-      walletMode: "unified",
-      unifiedBalanceUsd,
-      balanceUsd: unifiedBalanceUsd,
       buttonText: "Open",
       commissionRate: config.referralCommissionRate,
       referralEarningsUsd: roundMoney(userData.referralEarningsUsd || 0),
