@@ -1,3 +1,4 @@
+// public/js/modules/campaigns.js
 import { t, getLang, formatNumberEn, normalizeLatinDigits } from "/js/language/i18n.js";
 import { showToast, showOnlyPanel } from "/js/modules/ui.js";
 import {
@@ -23,6 +24,7 @@ let campaignStatusFilter = "all";
 let selectedChannelIdsForCampaign = new Set();
 let currentCampaignStep = 1;
 let advertiserBalanceUsd = 0;
+let walletUpdateEventBound = false;
 
 // Isolated state for Quick Ad flow to avoid interfering with standard campaign state
 let quickAdState = {
@@ -405,10 +407,28 @@ function mergeCampaignsWithLiveStats(currentCampaigns = [], liveStatsPayload = {
 }
 
 function extractBalanceFromPayload(payload = {}) {
+  const wallet = payload?.wallet && typeof payload.wallet === "object" ? payload.wallet : null;
+
+  const unifiedCandidate = wallet?.unifiedBalance ?? payload?.unifiedBalance;
+  if (unifiedCandidate !== undefined && unifiedCandidate !== null && Number.isFinite(Number(unifiedCandidate))) {
+    return Number(unifiedCandidate);
+  }
+
+  const rawBalance = wallet?.balanceUsd ?? payload?.balanceUsd;
+  const rawEarnings = wallet?.availableEarningsUsd ?? payload?.availableEarningsUsd;
+  const hasBalance = rawBalance !== undefined && rawBalance !== null && Number.isFinite(Number(rawBalance));
+  const hasEarnings =
+    rawEarnings !== undefined && rawEarnings !== null && Number.isFinite(Number(rawEarnings));
+
+  if (hasBalance && hasEarnings) {
+    return Number((Number(rawBalance) + Number(rawEarnings)).toFixed(2));
+  }
+
   const candidate =
-    payload?.wallet?.balanceUsd ??
-    payload?.wallet?.advertiserBalance ??
+    wallet?.balanceUsd ??
+    wallet?.advertiserBalance ??
     payload?.advertiserBalanceUsd ??
+    payload?.advertiserBalance ??
     payload?.balanceUsd;
   if (candidate !== undefined && candidate !== null && Number.isFinite(Number(candidate))) {
     return Number(candidate);
@@ -810,6 +830,20 @@ export function initCampaignsModule(apiServiceOrCtx) {
       walletBalanceDisplayEl.textContent = `$${advertiserBalanceUsd.toFixed(2)} USDT`;
     }
     syncBudgetAndBalanceState();
+  }
+
+  function bindWalletUpdateEventListener() {
+    if (walletUpdateEventBound || typeof window === "undefined") return;
+    walletUpdateEventBound = true;
+
+    window.addEventListener("tgads:wallet-updated", (event) => {
+      const detail = event?.detail;
+      if (!detail || typeof detail !== "object") return;
+      const nextBalance = extractBalanceFromPayload(detail);
+      if (nextBalance !== null && Math.abs(nextBalance - advertiserBalanceUsd) > 1e-9) {
+        applyAdvertiserBalance(nextBalance);
+      }
+    });
   }
 
   function highlightTopNavButton(activeBtn) {
@@ -2080,6 +2114,7 @@ export function initCampaignsModule(apiServiceOrCtx) {
     }, LIVE_STATS_INTERVAL_MS);
   }
 
+  bindWalletUpdateEventListener();
   bindSelectChannelEventListener();
   startLiveCampaignStatsPolling();
 
