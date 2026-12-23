@@ -1,6 +1,5 @@
 // server.js
 import crypto from "crypto";
-import { createRequire } from "module";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -23,14 +22,12 @@ import {
 import appRoutes from "./routes/appRoutes.js";
 import walletRoutes from "./routes/walletRoutes.js";
 import channelRoutes from "./routes/channelRoutes.js";
+import publisherAdRoutes from "./routes/publisherAdRoutes.js";
 import campaignRoutes from "./routes/campaignRoutes.js";
 import quickAdRoutes from "./routes/quickAdRoutes.js";
 import referralRoutes from "./routes/referralRoutes.js";
 import supportRoutes from "./routes/supportRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
-
-const require = createRequire(import.meta.url);
-const publisherAdRoutes = require("./routes/publisherAdRoutes.js");
 
 const globalForServer = globalThis;
 
@@ -205,6 +202,6 @@ if (!config.isVercel && !globalForServer.__tgAdsHttpServerStarted) {
 export default app;
 
 // روابط الملف:
-// يستورد من: express وcors وhelmet و./config/envConfig.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js (بما فيها routes/publisherAdRoutes.js عبر createRequire).
+// يستورد من: express وcors وhelmet و./config/envConfig.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js (بما فيها routes/publisherAdRoutes.js عبر ESM import).
 // يصدّر: app الافتراضي لـ Express (لتوافقه مع Vercel وapi/dex.js)، ويشغّل الخادم محلياً عند عدم وجود بيئة Vercel.
 // يرتبط بـ: جميع وحدات المشروع (config وmiddlewares وservices وbot وjobs وroutes) وملفات الواجهة في public/.
