@@ -149,6 +149,23 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
   }
 
   const telegramUserId = String(verifiedUser.id).trim();
+  const spoofedHeaderUserId = String(req.headers["x-user-id"] || "").trim();
+
+  // initData الموثّقة هي المرجع الوحيد للهوية؛ رفض أي x-user-id مخالفة لها بوضوح
+  if (spoofedHeaderUserId && spoofedHeaderUserId !== telegramUserId) {
+    await logSecurityEvent("USER_ID_SPOOF_ATTEMPT", {
+      verifiedUserId: telegramUserId,
+      spoofedHeaderUserId,
+      ip: req.ip,
+      path: req.originalUrl || req.path,
+      method: req.method
+    });
+    return res.status(403).json({
+      error: "Forbidden: x-user-id does not match verified Telegram session",
+      code: "USER_ID_MISMATCH"
+    });
+  }
+
   const isEnvAdmin = isUserAdmin(telegramUserId);
   const rawLanguage = verifiedUser.language_code || "en";
 
