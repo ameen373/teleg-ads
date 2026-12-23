@@ -434,12 +434,26 @@ small[dir="ltr"],
   display: none !important;
 }
 
-/* Targeted UI Header & Wallet Top Refresh Hide Rules */
+/* Targeted UI Header & Wallet Top Refresh Hide Rules (keep action buttons visible) */
 #channels-section-header.ui-hidden-header,
 #referral-section-header.ui-hidden-header,
 #wallet-section-header.ui-hidden-header,
 #refreshWalletBtn.ui-hidden-header {
   display: none !important;
+}
+
+#channels-section-header.ui-hidden-header > :not(h1):not(h2):not(h3):not(.section-title):not(.section-heading),
+#section-channels .action-grid,
+#section-channels .action-bar,
+#section-channels .channel-actions,
+#section-channels .channels-actions,
+#section-channels #btn-add-channel,
+#section-channels #btn-my-channels,
+#section-channels [data-action="add-channel"],
+#section-channels [data-action="my-channels"] {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
 
 /* Base inactive state for all main view sections & tabs */
