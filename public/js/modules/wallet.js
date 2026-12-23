@@ -51,7 +51,8 @@ const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 let activeUserId = null;
 let activeBotUsername = DEFAULT_BOT_USERNAME;
 let latestInvitePayload = null;
-let latestUnifiedBalance = 0;
+let latestAdvertiserBalance = 0;
+let latestWalletSnapshot = null;
 let activeWalletRules = {
   withdrawalFeeUsd: DEFAULT_WITHDRAWAL_FEE_USD,
   minWithdrawalUsd: DEFAULT_MIN_WITHDRAWAL_USD
@@ -59,6 +60,7 @@ let activeWalletRules = {
 let liveStatsIntervalId = null;
 let liveStatsVisibilityBound = false;
 let externalWalletEventBound = false;
+let pendingReleaseModalBound = false;
 
 // حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
 let activeHistoryTab = null; // null | "deposits" | "withdrawals"
@@ -73,12 +75,8 @@ let latestBudgetRewardsPayload = null;
 let claimingCampaignIds = new Set();
 
 export function getAdvertiserAvailableBalance() {
-  const num = Number(latestUnifiedBalance);
+  const num = Number(latestAdvertiserBalance);
   return Number.isFinite(num) ? Math.max(0, num) : 0;
-}
-
-export function getUnifiedBalance() {
-  return getAdvertiserAvailableBalance();
 }
 
 export function checkCampaignBudgetAvailability(budgetUsd) {
@@ -96,18 +94,6 @@ export function checkCampaignBudgetAvailability(budgetUsd) {
     };
   }
   return { ok: true, available, required: budget, shortfall: 0 };
-}
-
-function resolveUnifiedBalanceValue(wallet) {
-  if (!wallet || typeof wallet !== "object") return 0;
-  const raw =
-    wallet.unifiedBalanceUsd ??
-    wallet.walletBalanceUsd ??
-    wallet.balanceUsd ??
-    wallet.advertiserBalance ??
-    0;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function resolveWithdrawalFeeUsd(rules = activeWalletRules) {
@@ -395,6 +381,114 @@ function bindDelegatedToggleButtons(selector, getTargetValue, onTrigger) {
       onTrigger(target);
     });
   });
+}
+
+function toFiniteNumber(val, fallback = 0) {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function computeWalletBreakdown(wallet = {}) {
+  const w = wallet && typeof wallet === "object" ? wallet : {};
+
+  const adBalance = toFiniteNumber(
+    w.advertiserBalance ?? w.balanceUsd ?? w.adBalanceUsd ?? 0,
+    0
+  );
+  const availableEarnings = toFiniteNumber(
+    w.availableEarningsUsd ?? w.publisherBalance ?? 0,
+    0
+  );
+
+  const rawUnified = Number(w.unifiedBalance);
+  const unifiedBalance = Number.isFinite(rawUnified)
+    ? rawUnified
+    : Number((adBalance + availableEarnings).toFixed(2));
+
+  const pendingReferralEarnings = toFiniteNumber(
+    w.pendingReferralEarningsUsd ?? w.pendingReferralUsd ?? w.referralPendingUsd ?? 0,
+    0
+  );
+  const pendingChannelEarnings = toFiniteNumber(
+    w.pendingChannelEarningsUsd ??
+      w.pendingEarningsUsd ??
+      w.channelPendingEarningsUsd ??
+      0,
+    0
+  );
+
+  const rawPendingTotal = Number(
+    w.pendingReleaseTotalUsd ?? w.pendingReleaseUsd ?? w.totalPendingUsd
+  );
+  const pendingReleaseTotal = Number.isFinite(rawPendingTotal)
+    ? rawPendingTotal
+    : Number((pendingReferralEarnings + pendingChannelEarnings).toFixed(2));
+
+  return {
+    adBalance,
+    availableEarnings,
+    unifiedBalance,
+    pendingReferralEarnings,
+    pendingChannelEarnings,
+    pendingReleaseTotal
+  };
+}
+
+function syncPendingReleaseModalValues(wallet = latestWalletSnapshot) {
+  const breakdown = computeWalletBreakdown(wallet);
+  const refEl = document.getElementById("pendingReleaseReferralAmount");
+  const chEl = document.getElementById("pendingReleaseChannelAmount");
+  const totalEl = document.getElementById("pendingReleaseTotalAmount");
+
+  if (refEl) refEl.textContent = formatMoney(breakdown.pendingReferralEarnings);
+  if (chEl) chEl.textContent = formatMoney(breakdown.pendingChannelEarnings);
+  if (totalEl) totalEl.textContent = formatMoney(breakdown.pendingReleaseTotal);
+}
+
+export function openPendingReleaseModal() {
+  const modal = document.getElementById("pending-release-modal");
+  if (!modal) return;
+  syncPendingReleaseModalValues(latestWalletSnapshot);
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+}
+
+export function closePendingReleaseModal() {
+  const modal = document.getElementById("pending-release-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.setAttribute("aria-hidden", "true");
+}
+
+function bindPendingReleaseModalEvents() {
+  if (pendingReleaseModalBound || typeof document === "undefined") return;
+  pendingReleaseModalBound = true;
+
+  const openBtn = document.getElementById("btn-open-pending-release-modal");
+  const modal = document.getElementById("pending-release-modal");
+  const closeBtn = document.getElementById("btn-close-pending-release-modal");
+
+  if (openBtn) {
+    openBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      openPendingReleaseModal();
+    });
+  }
+
+  if (closeBtn) {
+    closeBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      closePendingReleaseModal();
+    });
+  }
+
+  if (modal) {
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) {
+        closePendingReleaseModal();
+      }
+    });
+  }
 }
 
 function getRewardStatusMeta(status) {
@@ -715,15 +809,10 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
 
     if (response?.wallet) {
       renderBalances(response.wallet);
-    } else if (typeof response?.unifiedBalanceUsd === "number") {
-      renderBalances({
-        unifiedBalanceUsd: response.unifiedBalanceUsd,
-        balanceUsd: response.unifiedBalanceUsd
-      });
     } else if (typeof response?.newBalanceUsd === "number") {
       renderBalances({
-        unifiedBalanceUsd: response.newBalanceUsd,
-        balanceUsd: response.newBalanceUsd
+        balanceUsd: response.newBalanceUsd,
+        advertiserBalance: response.newBalanceUsd
       });
     }
 
@@ -1109,45 +1198,40 @@ function bindFormSubmit(formId, handler) {
 }
 
 function renderBalances(wallet, { emitEvent = true } = {}) {
-  if (!wallet) return;
+  if (!wallet || typeof wallet !== "object") return;
 
-  const unifiedValue = resolveUnifiedBalanceValue(wallet);
-  const balanceChanged = Math.abs(unifiedValue - latestUnifiedBalance) > 1e-9;
-  latestUnifiedBalance = unifiedValue;
-  const formattedUnified = formatMoney(unifiedValue);
+  latestWalletSnapshot = {
+    ...(latestWalletSnapshot && typeof latestWalletSnapshot === "object"
+      ? latestWalletSnapshot
+      : {}),
+    ...wallet
+  };
 
-  const unifiedCardEl = document.getElementById("unified-balance");
-  const advEl = document.getElementById("advertiser-balance");
-  const pubEl = document.getElementById("publisher-balance");
-  if (unifiedCardEl) unifiedCardEl.textContent = formattedUnified;
-  if (advEl) advEl.textContent = formattedUnified;
-  if (pubEl) pubEl.textContent = formattedUnified;
+  const breakdown = computeWalletBreakdown(latestWalletSnapshot);
+  const balanceChanged = Math.abs(breakdown.adBalance - latestAdvertiserBalance) > 1e-9;
+  latestAdvertiserBalance = breakdown.adBalance;
+
+  const unifiedBalanceEl = document.getElementById("walletUnifiedBalanceAmount");
+  if (unifiedBalanceEl) {
+    unifiedBalanceEl.textContent = formatMoney(breakdown.unifiedBalance);
+  }
+
+  const pendingReleaseEl = document.getElementById("walletPendingReleaseAmount");
+  if (pendingReleaseEl) {
+    pendingReleaseEl.textContent = formatMoney(breakdown.pendingReleaseTotal);
+  }
+
+  syncPendingReleaseModalValues(latestWalletSnapshot);
 
   const wizardAdvBalanceEl = document.getElementById("wizard-advertiser-balance");
   if (wizardAdvBalanceEl) {
-    wizardAdvBalanceEl.textContent = formattedUnified;
+    wizardAdvBalanceEl.textContent = formatMoney(breakdown.adBalance);
   }
 
   const campaignWalletDisplay = document.getElementById("campaign-wallet-balance-display");
   if (campaignWalletDisplay) {
-    campaignWalletDisplay.textContent = `${formattedUnified} USDT`;
+    campaignWalletDisplay.textContent = `${formatMoney(breakdown.adBalance)} USDT`;
   }
-
-  const balanceMap = {
-    statBalanceUsd: unifiedValue,
-    statAvailableEarningsUsd: wallet.availableEarningsUsd ?? unifiedValue,
-    statPendingEarningsUsd: wallet.pendingEarningsUsd ?? 0,
-    statTotalEarnedUsd: wallet.totalEarnedUsd ?? 0,
-    statTotalSpentUsd: wallet.totalSpentUsd ?? 0,
-    statReferralEarningsUsd: wallet.referralEarningsUsd ?? wallet.totalReferralEarnings ?? 0
-  };
-
-  Object.entries(balanceMap).forEach(([elementId, amount]) => {
-    const el = document.getElementById(elementId);
-    if (el) {
-      el.textContent = formatMoney(amount ?? 0);
-    }
-  });
 
   const trcInput = document.getElementById("trc20AddressInput");
   if (trcInput && document.activeElement !== trcInput && wallet.trc20WalletAddress) {
@@ -1159,11 +1243,9 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
       window.dispatchEvent(
         new CustomEvent("tgads:wallet-updated", {
           detail: {
-            walletMode: "unified",
-            unifiedBalanceUsd: latestUnifiedBalance,
-            advertiserBalance: latestUnifiedBalance,
-            balanceUsd: latestUnifiedBalance,
-            wallet,
+            advertiserBalance: latestAdvertiserBalance,
+            unifiedBalance: breakdown.unifiedBalance,
+            wallet: latestWalletSnapshot,
             source: "wallet"
           }
         })
@@ -1195,16 +1277,13 @@ function bindExternalWalletUpdateListener() {
       return;
     }
 
-    const externalBalance =
-      detail.unifiedBalanceUsd ?? detail.balanceUsd ?? detail.advertiserBalance;
-    if (typeof externalBalance === "number" && Number.isFinite(externalBalance)) {
-      renderBalances(
-        {
-          unifiedBalanceUsd: externalBalance,
-          balanceUsd: externalBalance
-        },
-        { emitEvent: false }
-      );
+    if (typeof detail.advertiserBalance === "number" && Number.isFinite(detail.advertiserBalance)) {
+      renderBalances({ advertiserBalance: detail.advertiserBalance }, { emitEvent: false });
+      return;
+    }
+
+    if (typeof detail.balanceUsd === "number" && Number.isFinite(detail.balanceUsd)) {
+      renderBalances({ balanceUsd: detail.balanceUsd }, { emitEvent: false });
     }
   });
 }
@@ -1224,11 +1303,6 @@ export async function syncLiveWalletStats(userId = "") {
 
     if (stats.wallet) {
       renderBalances(stats.wallet);
-    } else if (typeof stats.unifiedBalanceUsd === "number") {
-      renderBalances({
-        unifiedBalanceUsd: stats.unifiedBalanceUsd,
-        balanceUsd: stats.unifiedBalanceUsd
-      });
     }
 
     try {
@@ -1293,7 +1367,7 @@ function renderTransactionsList(transactions) {
       (tx) => `
       <div class="list-item">
         <div class="item-top">
-          <strong>${escapeHtml(getTxLabel(tx?.type))} (${escapeHtml(tx.walletType || "unified")})</strong>
+          <strong>${escapeHtml(getTxLabel(tx?.type))} (${escapeHtml(tx.walletType || "")})</strong>
           <span class="pill">${escapeHtml(formatMoney(tx.amount ?? tx.amountUsd ?? 0))}</span>
         </div>
         <div class="muted-label" style="font-size:0.8rem;margin-top:4px;">
@@ -1446,7 +1520,7 @@ export async function refreshWallet(userId, referredBy = "") {
       latestBudgetRewardsPayload = data.budgetRewards;
     }
 
-    renderBalances(data.wallet || data);
+    renderBalances(data.wallet);
     renderBudgetRewardsSection(latestBudgetRewardsPayload, data.wallet || null);
     renderTransactionsList(data.recentTransactions || data.transactions || []);
     renderRecentTransactions(data.recentTransactions || []);
@@ -1514,6 +1588,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   };
 
   bindExternalWalletUpdateListener();
+  bindPendingReleaseModalEvents();
   bindWalletActionPanels();
   bindWalletHistoryButtons();
   bindBudgetRewardsEvents(triggerRefresh);
@@ -1660,6 +1735,8 @@ export function initWalletModule(ctx) {
     openPanel: openWalletActionPanel,
     openHistory: toggleWalletHistory,
     hideHistory: hideWalletHistoryPanels,
+    openPendingReleaseModal,
+    closePendingReleaseModal,
     claimBudgetReward: claimBudgetRewardForCampaign,
     syncLiveStats: () =>
       activeUserId || uid ? syncLiveWalletStats(activeUserId || uid) : Promise.resolve(null),
