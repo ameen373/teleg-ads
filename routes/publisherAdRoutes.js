@@ -11,7 +11,18 @@ const router = express.Router();
  */
 router.post("/publisher-ads/purchase", telegramAuthMiddleware, async (req, res, next) => {
   try {
-    const userId = req.uid || req.telegramUserId || req.tgUser?.id;
+    const authenticatedUserId = String(
+      req.uid || req.telegramUserId || req.tgUser?.id || ""
+    ).trim();
+
+    if (!authenticatedUserId) {
+      return res.status(401).json({
+        ok: false,
+        code: "UNAUTHORIZED_USER",
+        error: "Authenticated Telegram user identity is required"
+      });
+    }
+
     const idempotencyKey = String(
       req.header("Idempotency-Key") ||
         req.header("x-idempotency-key") ||
@@ -19,10 +30,15 @@ router.post("/publisher-ads/purchase", telegramAuthMiddleware, async (req, res, 
         ""
     ).trim();
 
+    const sanitizedPayload = { ...(req.body || {}) };
+    delete sanitizedPayload.userId;
+    delete sanitizedPayload.telegramUserId;
+    delete sanitizedPayload.advertiserId;
+
     const result = await purchasePublisherAd({
-      userId,
+      userId: authenticatedUserId,
       idempotencyKey,
-      payload: req.body || {}
+      payload: sanitizedPayload
     });
 
     return res.status(result.idempotentReplay ? 200 : 201).json(result);
@@ -33,7 +49,13 @@ router.post("/publisher-ads/purchase", telegramAuthMiddleware, async (req, res, 
         code: err.code || "PURCHASE_ERROR",
         error: err.message,
         ...(err.requiredUsd !== undefined ? { requiredUsd: err.requiredUsd } : {}),
-        ...(err.availableUsd !== undefined ? { availableUsd: err.availableUsd } : {})
+        ...(err.availableUsd !== undefined ? { availableUsd: err.availableUsd } : {}),
+        ...(err.availableBalanceUsd !== undefined
+          ? { availableBalanceUsd: err.availableBalanceUsd }
+          : {}),
+        ...(err.availableEarningsUsd !== undefined
+          ? { availableEarningsUsd: err.availableEarningsUsd }
+          : {})
       });
     }
     return next(err);
