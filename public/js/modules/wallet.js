@@ -75,6 +75,11 @@ let latestBudgetRewardsPayload = null;
 let claimingCampaignIds = new Set();
 
 export function getAdvertiserAvailableBalance() {
+  if (latestWalletSnapshot && typeof latestWalletSnapshot === "object") {
+    const breakdown = computeWalletBreakdown(latestWalletSnapshot);
+    const num = Number(breakdown.unifiedBalance);
+    return Number.isFinite(num) ? Math.max(0, num) : 0;
+  }
   const num = Number(latestAdvertiserBalance);
   return Number.isFinite(num) ? Math.max(0, num) : 0;
 }
@@ -1226,8 +1231,8 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
   };
 
   const breakdown = computeWalletBreakdown(latestWalletSnapshot);
-  const balanceChanged = Math.abs(breakdown.adBalance - latestAdvertiserBalance) > 1e-9;
-  latestAdvertiserBalance = breakdown.adBalance;
+  const balanceChanged = Math.abs(breakdown.unifiedBalance - latestAdvertiserBalance) > 1e-9;
+  latestAdvertiserBalance = breakdown.unifiedBalance;
 
   const unifiedBalanceEl =
     document.getElementById("statBalanceUsd") ||
@@ -1247,12 +1252,12 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
 
   const wizardAdvBalanceEl = document.getElementById("wizard-advertiser-balance");
   if (wizardAdvBalanceEl) {
-    wizardAdvBalanceEl.textContent = formatMoney(breakdown.adBalance);
+    wizardAdvBalanceEl.textContent = formatMoney(breakdown.unifiedBalance);
   }
 
   const campaignWalletDisplay = document.getElementById("campaign-wallet-balance-display");
   if (campaignWalletDisplay) {
-    campaignWalletDisplay.textContent = `${formatMoney(breakdown.adBalance)} USDT`;
+    campaignWalletDisplay.textContent = `${formatMoney(breakdown.unifiedBalance)} USDT`;
   }
 
   const trcInput = document.getElementById("trc20AddressInput");
@@ -1265,7 +1270,7 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
       window.dispatchEvent(
         new CustomEvent("tgads:wallet-updated", {
           detail: {
-            advertiserBalance: latestAdvertiserBalance,
+            advertiserBalance: breakdown.unifiedBalance,
             unifiedBalance: breakdown.unifiedBalance,
             wallet: latestWalletSnapshot,
             source: "wallet"
@@ -1299,13 +1304,28 @@ function bindExternalWalletUpdateListener() {
       return;
     }
 
+    const preservedSnapshot =
+      latestWalletSnapshot && typeof latestWalletSnapshot === "object"
+        ? latestWalletSnapshot
+        : {};
+    const preservedEarnings =
+      preservedSnapshot.availableEarningsUsd ?? preservedSnapshot.publisherBalance;
+
     if (typeof detail.advertiserBalance === "number" && Number.isFinite(detail.advertiserBalance)) {
-      renderBalances({ advertiserBalance: detail.advertiserBalance }, { emitEvent: false });
+      const nextPatch = { advertiserBalance: detail.advertiserBalance };
+      if (preservedEarnings !== undefined) {
+        nextPatch.availableEarningsUsd = preservedEarnings;
+      }
+      renderBalances(nextPatch, { emitEvent: false });
       return;
     }
 
     if (typeof detail.balanceUsd === "number" && Number.isFinite(detail.balanceUsd)) {
-      renderBalances({ balanceUsd: detail.balanceUsd }, { emitEvent: false });
+      const nextPatch = { balanceUsd: detail.balanceUsd };
+      if (preservedEarnings !== undefined) {
+        nextPatch.availableEarningsUsd = preservedEarnings;
+      }
+      renderBalances(nextPatch, { emitEvent: false });
     }
   });
 }
