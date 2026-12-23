@@ -390,6 +390,10 @@ function toFiniteNumber(val, fallback = 0) {
 
 function computeWalletBreakdown(wallet = {}) {
   const w = wallet && typeof wallet === "object" ? wallet : {};
+  const breakdownObj =
+    w.pendingReleaseBreakdown && typeof w.pendingReleaseBreakdown === "object"
+      ? w.pendingReleaseBreakdown
+      : null;
 
   const adBalance = toFiniteNumber(
     w.advertiserBalance ?? w.balanceUsd ?? w.adBalanceUsd ?? 0,
@@ -406,11 +410,16 @@ function computeWalletBreakdown(wallet = {}) {
     : Number((adBalance + availableEarnings).toFixed(2));
 
   const pendingReferralEarnings = toFiniteNumber(
-    w.pendingReferralEarningsUsd ?? w.pendingReferralUsd ?? w.referralPendingUsd ?? 0,
+    breakdownObj?.referralEarnings ??
+      w.pendingReferralEarningsUsd ??
+      w.pendingReferralUsd ??
+      w.referralPendingUsd ??
+      0,
     0
   );
   const pendingChannelEarnings = toFiniteNumber(
-    w.pendingChannelEarningsUsd ??
+    breakdownObj?.channelsEarnings ??
+      w.pendingChannelEarningsUsd ??
       w.pendingEarningsUsd ??
       w.channelPendingEarningsUsd ??
       0,
@@ -418,7 +427,10 @@ function computeWalletBreakdown(wallet = {}) {
   );
 
   const rawPendingTotal = Number(
-    w.pendingReleaseTotalUsd ?? w.pendingReleaseUsd ?? w.totalPendingUsd
+    breakdownObj?.total ??
+      w.pendingReleaseTotalUsd ??
+      w.pendingReleaseUsd ??
+      w.totalPendingUsd
   );
   const pendingReleaseTotal = Number.isFinite(rawPendingTotal)
     ? rawPendingTotal
@@ -436,9 +448,15 @@ function computeWalletBreakdown(wallet = {}) {
 
 function syncPendingReleaseModalValues(wallet = latestWalletSnapshot) {
   const breakdown = computeWalletBreakdown(wallet);
-  const refEl = document.getElementById("pendingReleaseReferralAmount");
-  const chEl = document.getElementById("pendingReleaseChannelAmount");
-  const totalEl = document.getElementById("pendingReleaseTotalAmount");
+  const refEl =
+    document.getElementById("pendingReferralEarningsUsd") ||
+    document.getElementById("pendingReleaseReferralAmount");
+  const chEl =
+    document.getElementById("pendingChannelsEarningsUsd") ||
+    document.getElementById("pendingReleaseChannelAmount");
+  const totalEl =
+    document.getElementById("pendingReleaseTotalUsd") ||
+    document.getElementById("pendingReleaseTotalAmount");
 
   if (refEl) refEl.textContent = formatMoney(breakdown.pendingReferralEarnings);
   if (chEl) chEl.textContent = formatMoney(breakdown.pendingChannelEarnings);
@@ -1211,12 +1229,16 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
   const balanceChanged = Math.abs(breakdown.adBalance - latestAdvertiserBalance) > 1e-9;
   latestAdvertiserBalance = breakdown.adBalance;
 
-  const unifiedBalanceEl = document.getElementById("walletUnifiedBalanceAmount");
+  const unifiedBalanceEl =
+    document.getElementById("statBalanceUsd") ||
+    document.getElementById("walletUnifiedBalanceAmount");
   if (unifiedBalanceEl) {
     unifiedBalanceEl.textContent = formatMoney(breakdown.unifiedBalance);
   }
 
-  const pendingReleaseEl = document.getElementById("walletPendingReleaseAmount");
+  const pendingReleaseEl =
+    document.getElementById("statPendingEarningsUsd") ||
+    document.getElementById("walletPendingReleaseAmount");
   if (pendingReleaseEl) {
     pendingReleaseEl.textContent = formatMoney(breakdown.pendingReleaseTotal);
   }
