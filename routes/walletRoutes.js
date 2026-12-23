@@ -37,7 +37,8 @@ import {
   sortByCreatedAtDesc,
   ensureUserDoc,
   releaseMatureEarningsForUser,
-  claimBudgetReward
+  claimBudgetReward,
+  buildWalletSummary
 } from "../services/walletService.js";
 import { getAdvertiserBudgetRewards } from "../services/campaignService.js";
 import { buildReferralInvitePayload } from "../services/referralService.js";
@@ -55,36 +56,6 @@ const STATS_COLLECTION_LIMIT = 100;
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-function buildUnifiedWalletPayload(user) {
-  const unifiedBalanceUsd = roundMoney(
-    user?.walletBalanceUsd ?? user?.balanceUsd ?? 0
-  );
-  const availableEarningsUsd = roundMoney(user?.availableEarningsUsd ?? 0);
-  const pendingEarningsUsd = roundMoney(user?.pendingEarningsUsd ?? 0);
-  const referralEarningsUsd = roundMoney(user?.referralEarningsUsd ?? 0);
-  const claimableBudgetRewardsUsd = roundMoney(user?.claimableBudgetRewardsUsd ?? 0);
-  const claimedBudgetRewardsUsd = roundMoney(user?.claimedBudgetRewardsUsd ?? 0);
-  const totalSpentUsd = roundMoney(user?.totalSpentUsd ?? 0);
-  const totalEarnedUsd = roundMoney(user?.totalEarnedUsd ?? 0);
-
-  return {
-    // الحقول الأساسية للرصيد الموحّد
-    walletMode: "unified",
-    unifiedBalanceUsd,
-    walletBalanceUsd: unifiedBalanceUsd,
-    // aliases مؤقتة للتوافق الخلفي مع الواجهة والبوت
-    balanceUsd: unifiedBalanceUsd,
-    availableEarningsUsd,
-    pendingEarningsUsd,
-    totalSpentUsd,
-    totalEarnedUsd,
-    referralEarningsUsd,
-    claimableBudgetRewardsUsd,
-    claimedBudgetRewardsUsd,
-    trc20WalletAddress: user?.trc20WalletAddress || ""
-  };
-}
-
 async function insertTransactionInClient(txRec, nowIso, client) {
   await query(
     `INSERT INTO ${Tables.TRANSACTIONS} (
@@ -95,7 +66,7 @@ async function insertTransactionInClient(txRec, nowIso, client) {
     [
       txRec.id,
       txRec.userId,
-      txRec.walletType || "unified",
+      txRec.walletType,
       txRec.type,
       txRec.status,
       txRec.amountUsd,
@@ -207,14 +178,24 @@ router.get(
     }
 
     const walletTotalEarnedUsd = roundMoney(user.totalEarnedUsd ?? 0);
-    const walletPayload = buildUnifiedWalletPayload(user);
+    const walletSummary = await buildWalletSummary(req.uid, user);
 
     return res.json({
       success: true,
       timestamp: Date.now(),
-      walletMode: "unified",
-      unifiedBalanceUsd: walletPayload.unifiedBalanceUsd,
-      wallet: walletPayload,
+      wallet: {
+        balanceUsd: walletSummary.balanceUsd,
+        pendingEarningsUsd: walletSummary.pendingEarningsUsd,
+        availableEarningsUsd: walletSummary.availableEarningsUsd,
+        unifiedBalance: walletSummary.unifiedBalance,
+        pendingReleaseBreakdown: walletSummary.pendingReleaseBreakdown,
+        totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
+        totalEarnedUsd: walletTotalEarnedUsd,
+        referralEarningsUsd: walletSummary.referralEarningsUsd,
+        claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
+        claimedBudgetRewardsUsd: roundMoney(user.claimedBudgetRewardsUsd ?? 0),
+        trc20WalletAddress: user.trc20WalletAddress || ""
+      },
       advertiserStats: {
         totalCampaigns: campRes.rows.length,
         activeCampaigns: activeCampaignsCount,
@@ -232,10 +213,10 @@ router.get(
         channelEarningsUsd,
         walletTotalEarnedUsd,
         totalEarnedUsd: channelEarningsUsd,
-        unifiedBalanceUsd: walletPayload.unifiedBalanceUsd,
-        pendingEarningsUsd: walletPayload.pendingEarningsUsd,
-        availableEarningsUsd: walletPayload.availableEarningsUsd,
-        referralEarningsUsd: walletPayload.referralEarningsUsd,
+        pendingEarningsUsd: walletSummary.pendingEarningsUsd,
+        availableEarningsUsd: walletSummary.availableEarningsUsd,
+        referralEarningsUsd: walletSummary.referralEarningsUsd,
+        pendingReleaseBreakdown: walletSummary.pendingReleaseBreakdown,
         activePublishedPosts: activePublishedPostsCount
       }
     });
@@ -281,6 +262,7 @@ router.get(
     ]);
 
     const user = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : userDocData || createUserRecord(req.uid);
+    const walletSummary = await buildWalletSummary(req.uid, user);
 
     const recentTransactions = sortByCreatedAtDesc(
       txRes.rows.map((r) => mapTransactionRow(r))
@@ -301,12 +283,21 @@ router.get(
 
     const lang = req.query?.lang || req.tgUser?.language_code || "ar";
     const referralInvite = buildReferralInvitePayload(user.referralCode || req.uid, lang);
-    const walletPayload = buildUnifiedWalletPayload(user);
 
     return res.json({
-      walletMode: "unified",
-      unifiedBalanceUsd: walletPayload.unifiedBalanceUsd,
-      wallet: walletPayload,
+      wallet: {
+        balanceUsd: walletSummary.balanceUsd,
+        pendingEarningsUsd: walletSummary.pendingEarningsUsd,
+        availableEarningsUsd: walletSummary.availableEarningsUsd,
+        unifiedBalance: walletSummary.unifiedBalance,
+        pendingReleaseBreakdown: walletSummary.pendingReleaseBreakdown,
+        totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
+        totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
+        referralEarningsUsd: walletSummary.referralEarningsUsd,
+        claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
+        claimedBudgetRewardsUsd: roundMoney(user.claimedBudgetRewardsUsd ?? 0),
+        trc20WalletAddress: user.trc20WalletAddress || ""
+      },
       rules: {
         depositAddress: config.depositAddress,
         depositNetwork: WALLET_CONSTANTS.DEPOSIT_NETWORK,
@@ -348,14 +339,24 @@ router.post(
         [req.uid]
       );
       const user = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : createUserRecord(req.uid);
-      const walletPayload = buildUnifiedWalletPayload(user);
+      const walletSummary = await buildWalletSummary(req.uid, user);
 
       return res.json({
         success: true,
-        walletMode: "unified",
-        unifiedBalanceUsd: walletPayload.unifiedBalanceUsd,
         ...claimResult,
-        wallet: walletPayload
+        wallet: {
+          balanceUsd: walletSummary.balanceUsd,
+          pendingEarningsUsd: walletSummary.pendingEarningsUsd,
+          availableEarningsUsd: walletSummary.availableEarningsUsd,
+          unifiedBalance: walletSummary.unifiedBalance,
+          pendingReleaseBreakdown: walletSummary.pendingReleaseBreakdown,
+          totalSpentUsd: roundMoney(user.totalSpentUsd ?? 0),
+          totalEarnedUsd: roundMoney(user.totalEarnedUsd ?? 0),
+          referralEarningsUsd: walletSummary.referralEarningsUsd,
+          claimableBudgetRewardsUsd: roundMoney(user.claimableBudgetRewardsUsd ?? 0),
+          claimedBudgetRewardsUsd: roundMoney(user.claimedBudgetRewardsUsd ?? 0),
+          trc20WalletAddress: user.trc20WalletAddress || ""
+        }
       });
     } catch (err) {
       const statusCode =
@@ -444,7 +445,7 @@ router.post(
       id: transactionId,
       userId: req.uid,
       userTelegramId: req.uid,
-      walletType: "unified",
+      walletType: "advertiser",
       type: TRANSACTION_TYPES.DEPOSIT,
       status: TRANSACTION_STATUS.PENDING,
       amountUsd,
@@ -453,7 +454,7 @@ router.post(
       network: WALLET_CONSTANTS.DEPOSIT_NETWORK,
       address: config.depositAddress,
       txid,
-      notes: "طلب شحن رصيد موحّد عبر USDT - BEP20 بانتظار المراجعة الإدارية",
+      notes: "طلب شحن رصيد عبر USDT - BEP20 بانتظار المراجعة الإدارية",
       createdAt: nowIso,
       updatedAt: nowIso
     });
@@ -507,7 +508,6 @@ router.post(
 
     return res.status(201).json({
       success: true,
-      walletMode: "unified",
       deposit: depositRecord,
       transaction: txRecord
     });
@@ -555,11 +555,8 @@ router.post(
         }
 
         const availableEarnings = roundMoney(userData.availableEarningsUsd ?? 0);
-        const unifiedBalance = roundMoney(
-          userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-        );
-        if (availableEarnings < amountUsd || unifiedBalance < amountUsd) {
-          throw new Error("الرصيد الموحّد المتاح للسحب غير كافٍ");
+        if (availableEarnings < amountUsd) {
+          throw new Error("الرصيد المتاح للسحب من الأرباح المحررة غير كافٍ");
         }
 
         const feeUsd = roundMoney(config.withdrawalFeeUsd);
@@ -571,7 +568,6 @@ router.post(
 
         const netAmountUsd = roundMoney(amountUsd - feeUsd);
         const nextAvailable = roundMoney(availableEarnings - amountUsd);
-        const nextUnifiedBalance = roundMoney(unifiedBalance - amountUsd);
 
         const withdrawalRecord = createWithdrawalRequestRecord({
           id: withdrawalId,
@@ -585,7 +581,7 @@ router.post(
           stepHistory: [
             {
               step: "submitted",
-              label: "تم إرسال طلب السحب وخصم المبلغ من الرصيد الموحّد",
+              label: "تم إرسال طلب السحب وخصم المبلغ من الأرباح المتاحة",
               timestamp: nowIso
             }
           ],
@@ -597,7 +593,7 @@ router.post(
           id: withdrawalTxId,
           userId: req.uid,
           userTelegramId: req.uid,
-          walletType: "unified",
+          walletType: "publisher",
           type: TRANSACTION_TYPES.WITHDRAWAL,
           status: TRANSACTION_STATUS.PENDING,
           amountUsd,
@@ -614,7 +610,7 @@ router.post(
           id: feeTxId,
           userId: req.uid,
           userTelegramId: req.uid,
-          walletType: "unified",
+          walletType: "publisher",
           type: TRANSACTION_TYPES.WITHDRAWAL_FEE,
           status: TRANSACTION_STATUS.COMPLETED,
           amountUsd: feeUsd,
@@ -629,13 +625,11 @@ router.post(
 
         await query(
           `UPDATE ${Tables.USERS}
-           SET wallet_balance = $2,
-               balance_usd = $2,
-               available_earnings_usd = $3,
-               trc20_wallet_address = $4,
-               updated_at = $5::timestamptz
+           SET available_earnings_usd = $2,
+               trc20_wallet_address = $3,
+               updated_at = $4::timestamptz
            WHERE telegram_user_id = $1`,
-          [req.uid, nextUnifiedBalance, nextAvailable, targetAddress, nowIso],
+          [req.uid, nextAvailable, targetAddress, nowIso],
           client
         );
 
@@ -666,11 +660,7 @@ router.post(
         await insertTransactionInClient(withdrawalTx, nowIso, client);
         await insertTransactionInClient(feeTx, nowIso, client);
 
-        return {
-          withdrawal: withdrawalRecord,
-          transaction: withdrawalTx,
-          unifiedBalanceUsd: nextUnifiedBalance
-        };
+        return { withdrawal: withdrawalRecord, transaction: withdrawalTx };
       });
 
       await notifyAdmins(
@@ -680,8 +670,6 @@ router.post(
 
       return res.status(201).json({
         success: true,
-        walletMode: "unified",
-        unifiedBalanceUsd: result.unifiedBalanceUsd,
         withdrawal: result.withdrawal,
         transaction: result.transaction
       });
@@ -770,13 +758,13 @@ router.post(
           id: userTxId,
           userId: targetUserId,
           userTelegramId: targetUserId,
-          walletType: "unified",
+          walletType: "publisher",
           type: TRANSACTION_TYPES.EARNING,
           status: TRANSACTION_STATUS.COMPLETED,
           amountUsd: userNetEarning,
           feeUsd: commissionAmount,
           netAmountUsd: userNetEarning,
-          notes: `ربح مكتسب (يُضاف إلى الرصيد الموحّد تلقائياً بعد ${config.earningsHoldHours} ساعة)`,
+          notes: `ربح مكتسب (يُتاح للسحب تلقائياً بعد ${config.earningsHoldHours} ساعة)`,
           createdAt: nowIso,
           updatedAt: nowIso
         });
@@ -839,7 +827,7 @@ router.post(
             id: refTxId,
             userId: referrerId,
             userTelegramId: referrerId,
-            walletType: "unified",
+            walletType: "publisher",
             type: TRANSACTION_TYPES.REFERRAL_COMMISSION,
             status: TRANSACTION_STATUS.COMPLETED,
             amountUsd: commissionAmount,
@@ -908,7 +896,6 @@ router.post(
 
       return res.status(201).json({
         success: true,
-        walletMode: "unified",
         ...result
       });
     } catch (err) {
