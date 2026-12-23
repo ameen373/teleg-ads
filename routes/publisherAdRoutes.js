@@ -1,32 +1,15 @@
 // routes/publisherAdRoutes.js
-"use strict";
-
-const express = require("express");
-const { purchasePublisherAd } = require("../services/publisherAdPurchaseService");
+import express from "express";
+import { purchasePublisherAd } from "../services/publisherAdPurchaseService.js";
+import { telegramAuthMiddleware } from "../middlewares/authMiddleware.js";
 
 const router = express.Router();
-
-let authMiddlewarePromise = null;
-function getTelegramAuthMiddleware() {
-  if (!authMiddlewarePromise) {
-    authMiddlewarePromise = import("../middlewares/authMiddleware.js").then(
-      (mod) => mod.telegramAuthMiddleware
-    );
-  }
-  return authMiddlewarePromise;
-}
-
-function requireTelegramAuth(req, res, next) {
-  getTelegramAuthMiddleware()
-    .then((mw) => mw(req, res, next))
-    .catch(next);
-}
 
 /**
  * POST /api/publisher-ads/purchase
  * يتطلب X-Telegram-Init-Data (عبر telegramAuthMiddleware) و Idempotency-Key
  */
-router.post("/publisher-ads/purchase", requireTelegramAuth, async (req, res, next) => {
+router.post("/publisher-ads/purchase", telegramAuthMiddleware, async (req, res, next) => {
   try {
     const userId = req.uid || req.telegramUserId || req.tgUser?.id;
     const idempotencyKey = String(
@@ -57,4 +40,4 @@ router.post("/publisher-ads/purchase", requireTelegramAuth, async (req, res, nex
   }
 });
 
-module.exports = router;
+export default router;
