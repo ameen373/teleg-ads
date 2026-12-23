@@ -454,23 +454,6 @@ export async function saveBufferToStorage(buffer, filePath, contentType) {
   };
 }
 
-export function getCampaignPurchaseEligibility(campaign, channel) {
-  const c = toPlainCampaign(campaign);
-  const ch = toPlainChannel(channel);
-  if (!c?.id || !ch?.id) {
-    return { eligible: false, reason: "invalid_entities" };
-  }
-  const statusLower = String(c.status || "").toLowerCase();
-  if (statusLower !== "active") {
-    return { eligible: false, reason: "campaign_not_active" };
-  }
-  const hasAdmin = Boolean(ch.botHasAdmin ?? ch.botIsAdmin);
-  if (!hasAdmin || ch.status !== "approved") {
-    return { eligible: false, reason: "channel_not_eligible" };
-  }
-  return { eligible: true, reason: "ok" };
-}
-
 export async function initializeCampaignBudgetReward(campaignId, budgetUsdInput = null) {
   const safeCampaignId = String(campaignId || "").trim();
   if (!safeCampaignId) {
@@ -1578,9 +1561,6 @@ export async function fetchForwardedMessageViews(
       Number.isSafeInteger(normalizedMessageId) &&
       normalizedMessageId > 0;
 
-    let lastUnavailableSourceKind = "unknown";
-    let lastUnavailableResponseKeys = [];
-    let lastUnavailableRawViews = "undefined";
     let lastTransientError = null;
 
     for (let attempt = 0; attempt <= MAX_FORWARD_VIEW_RETRIES; attempt += 1) {
@@ -1603,11 +1583,6 @@ export async function fetchForwardedMessageViews(
           setCachedViewResult(cacheKey, result);
           return result;
         }
-
-        lastUnavailableSourceKind = detectForwardedSourceKind(forwarded);
-        lastUnavailableResponseKeys =
-          forwarded && typeof forwarded === "object" ? Object.keys(forwarded) : [];
-        lastUnavailableRawViews = String(forwarded?.views);
 
         if (attempt < MAX_FORWARD_VIEW_RETRIES) {
           await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
@@ -2393,14 +2368,14 @@ export async function syncViewsAndSettle() {
               id: pubTxId,
               userId: txPublisherId,
               userTelegramId: txPublisherId,
-              walletType: "publisher",
+              walletType: "unified",
               type: TRANSACTION_TYPES.EARNING,
               status: TRANSACTION_STATUS.COMPLETED,
               amountUsd: netPublisherEarnings,
-              feeUsd: 0,
+              feeUsd: publisherCommission.platformFeeUsd,
               netAmountUsd: netPublisherEarnings,
               campaignId: log.campaignId,
-              notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُتاح للسحب بعد ${config.earningsHoldHours} ساعة`,
+              notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُضاف إلى الرصيد الموحّد بعد ${config.earningsHoldHours} ساعة`,
               createdAt: nowIso,
               updatedAt: nowIso
             });
@@ -2485,6 +2460,28 @@ export async function syncViewsAndSettle() {
             ],
             client
           );
+
+          await query(
+            `INSERT INTO wallet_audit_log (
+              user_id, source_type, amount, commission_amount,
+              balance_before, balance_after, reference_id, metadata, created_at
+            ) VALUES (
+              $1::bigint, $2, $3, 0, $4, $4, $5, $6::jsonb, NOW()
+            )
+            ON CONFLICT (source_type, reference_id) WHERE reference_id IS NOT NULL
+            DO NOTHING`,
+            [
+              referrerId,
+              "hold_referral_commission",
+              referralCommission,
+              roundMoney(Number(referrerData.walletBalanceUsd ?? referrerData.balanceUsd ?? 0)),
+              refHoldId,
+              JSON.stringify({ campaignId: log.campaignId, logId: log.id })
+            ],
+            client
+          ).catch((auditErr) => {
+            if (auditErr?.code !== "42P01") throw auditErr;
+          });
         }
 
         if (shouldUnlockReward && advertiserId) {
@@ -2556,7 +2553,7 @@ export async function syncViewsAndSettle() {
       await sendSystemNotification(
         rewardInfo.advertiserId,
         "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉",
-        `تهانينا! تم استهلاك ميزانية حملتك "${rewardInfo.campaignTitle}" ($${rewardInfo.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${rewardInfo.rewardPercentage}% وقيمتها $${rewardInfo.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
+        `تهانينا! تم استهلاك ميزانية حملتك "${rewardInfo.campaignTitle}" ($${rewardInfo.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${rewardInfo.rewardPercentage}% وقيمتها $${rewardInfo.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الموحّد.`,
         "reward"
       );
     } catch (notifyErr) {
