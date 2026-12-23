@@ -61,6 +61,7 @@ let liveStatsIntervalId = null;
 let liveStatsVisibilityBound = false;
 let externalWalletEventBound = false;
 let pendingReleaseModalBound = false;
+let budgetRewardCardBound = false;
 
 // حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
 let activeHistoryTab = null; // null | "deposits" | "withdrawals"
@@ -514,6 +515,63 @@ function bindPendingReleaseModalEvents() {
   }
 }
 
+export function toggleBudgetRewardCard(forceState = null) {
+  const card = document.getElementById("wallet-budget-rewards-card");
+  const toggleBtn = document.getElementById("btn-toggle-budget-rewards-card");
+  const body = document.getElementById("wallet-budget-rewards-body");
+  if (!card || !body) return false;
+
+  const isCurrentlyOpen = !body.classList.contains("hidden") && card.classList.contains("is-open");
+  const nextOpen = typeof forceState === "boolean" ? forceState : !isCurrentlyOpen;
+
+  body.classList.toggle("hidden", !nextOpen);
+  card.classList.toggle("is-open", nextOpen);
+
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", String(nextOpen));
+  }
+
+  return nextOpen;
+}
+
+function bindBudgetRewardCardToggle(triggerRefresh) {
+  if (budgetRewardCardBound || typeof document === "undefined") return;
+  budgetRewardCardBound = true;
+
+  const toggleBtn = document.getElementById("btn-toggle-budget-rewards-card");
+  const refreshBtn = document.getElementById("refreshBudgetRewardsBtn");
+
+  toggleBudgetRewardCard(false);
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", (event) => {
+      if (refreshBtn && (event.target === refreshBtn || refreshBtn.contains(event.target))) {
+        return;
+      }
+      toggleBudgetRewardCard();
+    });
+
+    toggleBtn.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (refreshBtn && (event.target === refreshBtn || refreshBtn.contains(event.target))) {
+        return;
+      }
+      event.preventDefault();
+      toggleBudgetRewardCard();
+    });
+  }
+
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleBudgetRewardCard(true);
+      if (typeof triggerRefresh === "function") {
+        triggerRefresh().catch(() => {});
+      }
+    });
+  }
+}
+
 function getRewardStatusMeta(status) {
   const normalized = String(status || "pending").toLowerCase();
   if (normalized === "claimed") {
@@ -919,6 +977,8 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
 }
 
 function bindBudgetRewardsEvents(triggerRefresh) {
+  bindBudgetRewardCardToggle(triggerRefresh);
+
   const container = document.getElementById("budgetRewardsContainer");
   if (!container || container.dataset.bound) return;
   container.dataset.bound = "true";
@@ -1747,6 +1807,7 @@ export function initWalletModule(ctx) {
   }
 
   hideWalletHistoryPanels();
+  toggleBudgetRewardCard(false);
   bindWalletEvents(
     () => activeUserId || uid,
     () => (activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)),
@@ -1777,6 +1838,7 @@ export function initWalletModule(ctx) {
     openPanel: openWalletActionPanel,
     openHistory: toggleWalletHistory,
     hideHistory: hideWalletHistoryPanels,
+    toggleBudgetRewardCard,
     openPendingReleaseModal,
     closePendingReleaseModal,
     claimBudgetReward: claimBudgetRewardForCampaign,
@@ -1796,6 +1858,7 @@ export async function initWalletAndReferralModule(userInternalId, botUsername, r
   const doRefresh = () => refreshWallet(getUid(), referredBy);
 
   hideWalletHistoryPanels();
+  toggleBudgetRewardCard(false);
   bindWalletEvents(getUid, doRefresh, () => activeBotUsername);
 
   if (!userInternalId) {
