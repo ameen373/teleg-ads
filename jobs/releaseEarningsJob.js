@@ -28,10 +28,7 @@ import {
   dispatchCampaign,
   syncViewsAndSettle
 } from "../services/campaignService.js";
-import {
-  releaseMatureEarningsForUser,
-  getUnifiedWalletBalance
-} from "../services/walletService.js";
+import { releaseMatureEarningsForUser } from "../services/walletService.js";
 import { runChannelsSyncJob } from "./syncChannelsJob.js";
 
 const asyncHandler = (fn) => (req, res, next) =>
@@ -457,9 +454,7 @@ export async function releaseAllDueMatureEarnings() {
     [nowIso]
   );
 
-  if (dueRes.rows.length === 0) {
-    return { releasedUsersCount: 0, releasedHoldsCount: 0, releasedAmountUsd: 0 };
-  }
+  if (dueRes.rows.length === 0) return { releasedUsersCount: 0, releasedHoldsCount: 0 };
 
   const usersToRelease = new Map();
 
@@ -496,41 +491,25 @@ export async function releaseAllDueMatureEarnings() {
 
   let releasedUsersCount = 0;
   let releasedHoldsCount = 0;
-  let releasedAmountUsd = 0;
 
-  for (let i = 0; i < Array.from(usersToRelease.entries()).length; i += CHANNEL_BATCH_SIZE) {
-    const batch = Array.from(usersToRelease.entries()).slice(i, i + CHANNEL_BATCH_SIZE);
-
-    for (const [uid, breakdown] of batch) {
-      if (breakdown.netAmountUsd <= 0) continue;
-      try {
-        const res = await releaseMatureEarningsForUser(uid);
-        const count = Number(res?.releasedHoldsCount || 0);
-        if (count > 0) {
-          releasedUsersCount += 1;
-          releasedHoldsCount += count;
-          releasedAmountUsd = roundMoney(
-            releasedAmountUsd + Number(res?.releasedAmountUsd || 0)
-          );
-          const unifiedBalance = await getUnifiedWalletBalance(uid);
-          console.info(
-            `[TG Ads releaseAllDueMatureEarnings] Released $${roundMoney(res?.releasedAmountUsd || 0).toFixed(2)} into unified wallet for user ${uid} (balance=$${unifiedBalance.toFixed(2)})`
-          );
-        }
-      } catch (err) {
-        console.error(
-          `[TG Ads releaseAllDueMatureEarnings Error] (${uid}):`,
-          err?.message || err
-        );
+  for (const [uid, breakdown] of usersToRelease.entries()) {
+    if (breakdown.netAmountUsd <= 0) continue;
+    try {
+      const res = await releaseMatureEarningsForUser(uid);
+      const count = Number(res?.releasedHoldsCount || 0);
+      if (count > 0) {
+        releasedUsersCount += 1;
+        releasedHoldsCount += count;
       }
-    }
-
-    if (i + CHANNEL_BATCH_SIZE < usersToRelease.size && CHANNEL_BATCH_DELAY_MS > 0) {
-      await sleepMs(CHANNEL_BATCH_DELAY_MS);
+    } catch (err) {
+      console.error(
+        `[TG Ads releaseAllDueMatureEarnings Error] (${uid}):`,
+        err?.message || err
+      );
     }
   }
 
-  return { releasedUsersCount, releasedHoldsCount, releasedAmountUsd };
+  return { releasedUsersCount, releasedHoldsCount };
 }
 
 export async function unlockExhaustedCampaignBudgetRewards() {
@@ -682,7 +661,7 @@ export async function unlockExhaustedCampaignBudgetRewards() {
         await sendSystemNotification(
           notificationPayload.advertiserId,
           "مكافأة استهلاك الميزانية جاهزة للمطالبة! 🎉",
-          `تهانينا! تم استهلاك ميزانية حملتك "${notificationPayload.campaignTitle}" ($${notificationPayload.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${notificationPayload.rewardPercentage}% وقيمتها $${notificationPayload.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الموحّد.`,
+          `تهانينا! تم استهلاك ميزانية حملتك "${notificationPayload.campaignTitle}" ($${notificationPayload.budgetUsd.toFixed(2)}) في TG Ads بالكامل. أصبحت مكافأتك بنسبة ${notificationPayload.rewardPercentage}% وقيمتها $${notificationPayload.rewardAmountUsd.toFixed(2)} جاهزة للمطالبة وإضافتها إلى رصيدك الإعلاني.`,
           "reward"
         );
       }
@@ -761,6 +740,7 @@ async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
     }
   }
 
+  // إذا فشلت جميع الاستعلامات الفرعية، نُرجع true للحفاظ على سلوك الاحتياط السابق
   return !anyCheckSucceeded;
 }
 
@@ -796,7 +776,6 @@ export async function runFullMonitoringCycle() {
       syncStatus: settleResult?.status || "ok",
       releasedUsersCount: releaseResult?.releasedUsersCount || 0,
       releasedHoldsCount: releaseResult?.releasedHoldsCount || 0,
-      releasedAmountUsd: releaseResult?.releasedAmountUsd || 0,
       unlockedRewardsCount: rewardResult?.unlockedCount || 0
     };
   })().finally(() => {
@@ -856,7 +835,6 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
       syncedLogs: settleResult?.syncedLogs || 0,
       unavailableViewLogs: settleResult?.unavailableViewLogs || 0,
       releasedUsersCount: releaseResult?.releasedUsersCount || 0,
-      releasedAmountUsd: releaseResult?.releasedAmountUsd || 0,
       unlockedRewardsCount: rewardResult?.unlockedCount || 0
     };
   } catch (err) {
@@ -990,7 +968,6 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
     syncedLogs: viewSync.syncedLogs,
     unavailableViewLogs: viewSync.unavailableViewLogs,
     releasedUsersCount: viewSync.releasedUsersCount,
-    releasedAmountUsd: viewSync.releasedAmountUsd,
     unlockedRewardsCount: viewSync.unlockedRewardsCount,
     timestamp: Date.now()
   });
