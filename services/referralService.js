@@ -1,4 +1,7 @@
+// services/referralService.js
 import { BOT_USERNAME } from "../config/envConfig.js";
+import { creditUnifiedWallet } from "./walletService.js";
+import { TRANSACTION_TYPES, TRANSACTION_STATUS, roundMoney } from "../models.js";
 
 const PLATFORM_BRAND_NAME = "TG-Ads";
 
@@ -107,4 +110,25 @@ export function formatAdvertiserPost(campaign, publisherId) {
   }
 
   return `${postContent}\n\n—\nPowered by <a href="${refLink}">${PLATFORM_BRAND_NAME}</a>`;
+}
+
+export async function creditReferralRewardToUnifiedWallet(
+  referrerId,
+  amountUsd,
+  { fromUserId = null, referenceId = null, notes = "مكافأة إحالة موحّدة", client = null } = {}
+) {
+  const safeReferrerId = normalizeReferralCode(referrerId);
+  const safeAmount = roundMoney(Number(amountUsd) || 0);
+  if (!safeReferrerId || safeAmount <= 0) {
+    return { ok: false, reason: "invalid_referral_reward" };
+  }
+  return creditUnifiedWallet(safeReferrerId, safeAmount, {
+    sourceType: TRANSACTION_TYPES.REFERRAL_COMMISSION,
+    status: TRANSACTION_STATUS.COMPLETED,
+    fromUserId: fromUserId ? normalizeReferralCode(fromUserId) : null,
+    referenceId,
+    notes,
+    incrementTotalEarned: true,
+    client
+  });
 }
