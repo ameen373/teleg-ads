@@ -51,8 +51,7 @@ const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
 let activeUserId = null;
 let activeBotUsername = DEFAULT_BOT_USERNAME;
 let latestInvitePayload = null;
-let latestAdvertiserBalance = 0;
-let latestAvailableEarnings = 0;
+let latestUnifiedBalance = 0;
 let activeWalletRules = {
   withdrawalFeeUsd: DEFAULT_WITHDRAWAL_FEE_USD,
   minWithdrawalUsd: DEFAULT_MIN_WITHDRAWAL_USD
@@ -72,70 +71,43 @@ let hasLoadedWithdrawals = false;
 let activeBudgetRewardFilter = "all"; // "all" | "pending" | "claimable" | "claimed"
 let latestBudgetRewardsPayload = null;
 let claimingCampaignIds = new Set();
-let isTransferringEarnings = false;
 
 export function getAdvertiserAvailableBalance() {
-  const num = Number(latestAdvertiserBalance);
+  const num = Number(latestUnifiedBalance);
   return Number.isFinite(num) ? Math.max(0, num) : 0;
 }
 
-export function getPublisherAvailableEarnings() {
-  const num = Number(latestAvailableEarnings);
-  return Number.isFinite(num) ? Math.max(0, num) : 0;
-}
-
-export function getTotalPurchasableBalance() {
-  return Number((getAdvertiserAvailableBalance() + getPublisherAvailableEarnings()).toFixed(2));
+export function getUnifiedBalance() {
+  return getAdvertiserAvailableBalance();
 }
 
 export function checkCampaignBudgetAvailability(budgetUsd) {
   const budget = Number(budgetUsd);
   const available = getAdvertiserAvailableBalance();
-  const earningsAvailable = getPublisherAvailableEarnings();
-  const totalPurchasable = Number((available + earningsAvailable).toFixed(2));
-
   if (!Number.isFinite(budget) || budget <= 0) {
+    return { ok: false, available, required: 0, shortfall: 0 };
+  }
+  if (available + 1e-9 < budget) {
     return {
       ok: false,
       available,
-      earningsAvailable,
-      totalPurchasable,
-      required: 0,
-      shortfall: 0,
-      requiresInternalTransfer: false
-    };
-  }
-  if (available + 1e-9 >= budget) {
-    return {
-      ok: true,
-      available,
-      earningsAvailable,
-      totalPurchasable,
       required: budget,
-      shortfall: 0,
-      requiresInternalTransfer: false
+      shortfall: Number((budget - available).toFixed(2))
     };
   }
-  if (totalPurchasable + 1e-9 >= budget) {
-    return {
-      ok: true,
-      available,
-      earningsAvailable,
-      totalPurchasable,
-      required: budget,
-      shortfall: Number((budget - available).toFixed(2)),
-      requiresInternalTransfer: true
-    };
-  }
-  return {
-    ok: false,
-    available,
-    earningsAvailable,
-    totalPurchasable,
-    required: budget,
-    shortfall: Number((budget - totalPurchasable).toFixed(2)),
-    requiresInternalTransfer: false
-  };
+  return { ok: true, available, required: budget, shortfall: 0 };
+}
+
+function resolveUnifiedBalanceValue(wallet) {
+  if (!wallet || typeof wallet !== "object") return 0;
+  const raw =
+    wallet.unifiedBalanceUsd ??
+    wallet.walletBalanceUsd ??
+    wallet.balanceUsd ??
+    wallet.advertiserBalance ??
+    0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function resolveWithdrawalFeeUsd(rules = activeWalletRules) {
@@ -222,7 +194,6 @@ function getTxIcon(type) {
   }
   if (type === "deposit") return "⬇️";
   if (type === "withdrawal") return "⬆️";
-  if (type === "internal_transfer") return "🔁";
   if (type === "earning" || type === "referral_commission") return "💰";
   if (type === "campaign_refund") return "↩️";
   if (type === "budget_reward") return "🎁";
@@ -232,9 +203,6 @@ function getTxIcon(type) {
 function getTxLabel(type) {
   if (type === "budget_reward") {
     return safeTranslate("budgetRewardTxLabel", "Budget Consumption Reward");
-  }
-  if (type === "internal_transfer") {
-    return safeTranslate("internalTransferTxLabel", "Internal Earnings Transfer");
   }
   if (typeof getTransactionTypeLabel === "function") {
     return getTransactionTypeLabel(type);
@@ -747,10 +715,15 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
 
     if (response?.wallet) {
       renderBalances(response.wallet);
+    } else if (typeof response?.unifiedBalanceUsd === "number") {
+      renderBalances({
+        unifiedBalanceUsd: response.unifiedBalanceUsd,
+        balanceUsd: response.unifiedBalanceUsd
+      });
     } else if (typeof response?.newBalanceUsd === "number") {
       renderBalances({
-        balanceUsd: response.newBalanceUsd,
-        advertiserBalance: response.newBalanceUsd
+        unifiedBalanceUsd: response.newBalanceUsd,
+        balanceUsd: response.newBalanceUsd
       });
     }
 
@@ -833,96 +806,6 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
   }
 }
 
-export async function transferEarningsToAdBalance(amountUsd, onRefresh = null) {
-  if (isTransferringEarnings) return null;
-
-  const parsedAmount = Number(amountUsd);
-  const availableEarnings = getPublisherAvailableEarnings();
-
-  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-    notify(
-      safeTranslate("invalidTransferAmount", "Enter a valid transfer amount greater than 0"),
-      "error"
-    );
-    return null;
-  }
-
-  if (parsedAmount - 1e-9 > availableEarnings) {
-    notify(
-      safeTranslate(
-        "insufficientEarningsForTransfer",
-        `Available earnings (${formatMoney(availableEarnings)}) are insufficient`,
-        { available: formatMoney(availableEarnings) }
-      ),
-      "error"
-    );
-    return null;
-  }
-
-  isTransferringEarnings = true;
-  const transferBtn = document.getElementById("btn-transfer-earnings-to-balance");
-  if (transferBtn) transferBtn.disabled = true;
-
-  try {
-    const uid = activeUserId || "";
-    const response = await requestApi("/wallet/transfer-earnings", {
-      method: "POST",
-      headers: uid ? { "x-user-id": String(uid) } : {},
-      body: JSON.stringify({ amountUsd: Number(parsedAmount.toFixed(2)) })
-    });
-
-    if (response?.wallet) {
-      renderBalances(response.wallet);
-    } else {
-      const nextBalance =
-        typeof response?.newBalanceUsd === "number"
-          ? response.newBalanceUsd
-          : Number((latestAdvertiserBalance + parsedAmount).toFixed(2));
-      const nextEarnings =
-        typeof response?.newEarningsUsd === "number"
-          ? response.newEarningsUsd
-          : Math.max(0, Number((latestAvailableEarnings - parsedAmount).toFixed(2)));
-      renderBalances({
-        balanceUsd: nextBalance,
-        advertiserBalance: nextBalance,
-        availableEarningsUsd: nextEarnings,
-        publisherBalance: nextEarnings
-      });
-    }
-
-    const transferInput = document.getElementById("transferEarningsAmountInput");
-    if (transferInput) transferInput.value = "";
-    openWalletActionPanel(null);
-
-    if (typeof onRefresh === "function") {
-      await onRefresh().catch(() => {});
-    } else if (uid) {
-      await refreshWallet(uid).catch(() => {});
-    }
-
-    const transferredStr = formatMoney(response?.amountUsd ?? parsedAmount);
-    notify(
-      safeTranslate(
-        "earningsTransferredSuccess",
-        `Transferred ${transferredStr} from earnings to ad balance`,
-        { amount: transferredStr }
-      ),
-      "success"
-    );
-
-    return response;
-  } catch (err) {
-    notify(
-      err?.message || safeTranslate("earningsTransferFailed", "Unable to transfer earnings"),
-      "error"
-    );
-    return null;
-  } finally {
-    isTransferringEarnings = false;
-    if (transferBtn) transferBtn.disabled = false;
-  }
-}
-
 function bindBudgetRewardsEvents(triggerRefresh) {
   const container = document.getElementById("budgetRewardsContainer");
   if (!container || container.dataset.bound) return;
@@ -948,52 +831,41 @@ function bindBudgetRewardsEvents(triggerRefresh) {
 }
 
 /**
- * التحكم المنظم في فتح/إغلاق لوحات الشحن والسحب والتحويل الداخلي دون تداخل بصري
- * @param {"deposit" | "withdraw" | "transfer" | null} targetPanel
+ * التحكم المنظم في فتح/إغلاق لوحتي الشحن والسحب دون تداخل بصري
+ * @param {"deposit" | "withdraw" | null} targetPanel
  */
 export function openWalletActionPanel(targetPanel = null) {
   const depositPanel = document.getElementById("wallet-deposit-panel");
   const withdrawPanel = document.getElementById("wallet-withdraw-panel");
-  const transferPanel = document.getElementById("wallet-transfer-panel");
   const depositBtn = document.getElementById("btn-toggle-deposit-panel");
   const withdrawBtn = document.getElementById("btn-toggle-withdraw-panel");
-  const transferBtn = document.getElementById("btn-toggle-transfer-panel");
 
   if (!depositPanel || !withdrawPanel) return;
 
   const isDepositCurrentlyOpen = !depositPanel.classList.contains("hidden");
   const isWithdrawCurrentlyOpen = !withdrawPanel.classList.contains("hidden");
-  const isTransferCurrentlyOpen = transferPanel ? !transferPanel.classList.contains("hidden") : false;
 
   let nextState = targetPanel;
   if (
     (targetPanel === "deposit" && isDepositCurrentlyOpen) ||
-    (targetPanel === "withdraw" && isWithdrawCurrentlyOpen) ||
-    (targetPanel === "transfer" && isTransferCurrentlyOpen)
+    (targetPanel === "withdraw" && isWithdrawCurrentlyOpen)
   ) {
     nextState = null;
   }
 
   const showDeposit = nextState === "deposit";
   const showWithdraw = nextState === "withdraw";
-  const showTransfer = nextState === "transfer";
 
   depositPanel.classList.toggle("hidden", !showDeposit);
   withdrawPanel.classList.toggle("hidden", !showWithdraw);
-  if (transferPanel) {
-    transferPanel.classList.toggle("hidden", !showTransfer);
-  }
 
   setToggleButtonState(depositBtn, showDeposit);
   setToggleButtonState(withdrawBtn, showWithdraw);
-  setToggleButtonState(transferBtn, showTransfer);
 
   if (showDeposit) {
     depositPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   } else if (showWithdraw) {
     withdrawPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  } else if (showTransfer && transferPanel) {
-    transferPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 }
 
@@ -1239,40 +1111,31 @@ function bindFormSubmit(formId, handler) {
 function renderBalances(wallet, { emitEvent = true } = {}) {
   if (!wallet) return;
 
-  const advBalance = wallet.advertiserBalance ?? wallet.balanceUsd ?? 0;
-  const pubBalance = wallet.publisherBalance ?? wallet.availableEarningsUsd ?? 0;
-  const parsedAdvBalance = Number.isFinite(Number(advBalance)) ? Number(advBalance) : 0;
-  const parsedPubBalance = Number.isFinite(Number(pubBalance)) ? Number(pubBalance) : 0;
-  const balanceChanged =
-    Math.abs(parsedAdvBalance - latestAdvertiserBalance) > 1e-9 ||
-    Math.abs(parsedPubBalance - latestAvailableEarnings) > 1e-9;
+  const unifiedValue = resolveUnifiedBalanceValue(wallet);
+  const balanceChanged = Math.abs(unifiedValue - latestUnifiedBalance) > 1e-9;
+  latestUnifiedBalance = unifiedValue;
+  const formattedUnified = formatMoney(unifiedValue);
 
-  latestAdvertiserBalance = parsedAdvBalance;
-  latestAvailableEarnings = parsedPubBalance;
-
+  const unifiedCardEl = document.getElementById("unified-balance");
   const advEl = document.getElementById("advertiser-balance");
   const pubEl = document.getElementById("publisher-balance");
-  if (advEl) advEl.textContent = formatMoney(advBalance);
-  if (pubEl) pubEl.textContent = formatMoney(pubBalance);
+  if (unifiedCardEl) unifiedCardEl.textContent = formattedUnified;
+  if (advEl) advEl.textContent = formattedUnified;
+  if (pubEl) pubEl.textContent = formattedUnified;
 
   const wizardAdvBalanceEl = document.getElementById("wizard-advertiser-balance");
   if (wizardAdvBalanceEl) {
-    wizardAdvBalanceEl.textContent = formatMoney(advBalance);
+    wizardAdvBalanceEl.textContent = formattedUnified;
   }
 
   const campaignWalletDisplay = document.getElementById("campaign-wallet-balance-display");
   if (campaignWalletDisplay) {
-    campaignWalletDisplay.textContent = `${formatMoney(advBalance)} USDT`;
-  }
-
-  const transferAvailableEl = document.getElementById("transferAvailableEarningsDisplay");
-  if (transferAvailableEl) {
-    transferAvailableEl.textContent = formatMoney(parsedPubBalance);
+    campaignWalletDisplay.textContent = `${formattedUnified} USDT`;
   }
 
   const balanceMap = {
-    statBalanceUsd: wallet.balanceUsd ?? advBalance,
-    statAvailableEarningsUsd: wallet.availableEarningsUsd ?? pubBalance,
+    statBalanceUsd: unifiedValue,
+    statAvailableEarningsUsd: wallet.availableEarningsUsd ?? unifiedValue,
     statPendingEarningsUsd: wallet.pendingEarningsUsd ?? 0,
     statTotalEarnedUsd: wallet.totalEarnedUsd ?? 0,
     statTotalSpentUsd: wallet.totalSpentUsd ?? 0,
@@ -1296,9 +1159,10 @@ function renderBalances(wallet, { emitEvent = true } = {}) {
       window.dispatchEvent(
         new CustomEvent("tgads:wallet-updated", {
           detail: {
-            advertiserBalance: latestAdvertiserBalance,
-            availableEarningsUsd: latestAvailableEarnings,
-            purchasableBalanceUsd: getTotalPurchasableBalance(),
+            walletMode: "unified",
+            unifiedBalanceUsd: latestUnifiedBalance,
+            advertiserBalance: latestUnifiedBalance,
+            balanceUsd: latestUnifiedBalance,
             wallet,
             source: "wallet"
           }
@@ -1331,22 +1195,16 @@ function bindExternalWalletUpdateListener() {
       return;
     }
 
-    if (typeof detail.advertiserBalance === "number" && Number.isFinite(detail.advertiserBalance)) {
+    const externalBalance =
+      detail.unifiedBalanceUsd ?? detail.balanceUsd ?? detail.advertiserBalance;
+    if (typeof externalBalance === "number" && Number.isFinite(externalBalance)) {
       renderBalances(
         {
-          advertiserBalance: detail.advertiserBalance,
-          availableEarningsUsd:
-            typeof detail.availableEarningsUsd === "number"
-              ? detail.availableEarningsUsd
-              : latestAvailableEarnings
+          unifiedBalanceUsd: externalBalance,
+          balanceUsd: externalBalance
         },
         { emitEvent: false }
       );
-      return;
-    }
-
-    if (typeof detail.balanceUsd === "number" && Number.isFinite(detail.balanceUsd)) {
-      renderBalances({ balanceUsd: detail.balanceUsd }, { emitEvent: false });
     }
   });
 }
@@ -1366,6 +1224,11 @@ export async function syncLiveWalletStats(userId = "") {
 
     if (stats.wallet) {
       renderBalances(stats.wallet);
+    } else if (typeof stats.unifiedBalanceUsd === "number") {
+      renderBalances({
+        unifiedBalanceUsd: stats.unifiedBalanceUsd,
+        balanceUsd: stats.unifiedBalanceUsd
+      });
     }
 
     try {
@@ -1430,7 +1293,7 @@ function renderTransactionsList(transactions) {
       (tx) => `
       <div class="list-item">
         <div class="item-top">
-          <strong>${escapeHtml(getTxLabel(tx?.type))} (${escapeHtml(tx.walletType || "")})</strong>
+          <strong>${escapeHtml(getTxLabel(tx?.type))} (${escapeHtml(tx.walletType || "unified")})</strong>
           <span class="pill">${escapeHtml(formatMoney(tx.amount ?? tx.amountUsd ?? 0))}</span>
         </div>
         <div class="muted-label" style="font-size:0.8rem;margin-top:4px;">
@@ -1583,7 +1446,7 @@ export async function refreshWallet(userId, referredBy = "") {
       latestBudgetRewardsPayload = data.budgetRewards;
     }
 
-    renderBalances(data.wallet);
+    renderBalances(data.wallet || data);
     renderBudgetRewardsSection(latestBudgetRewardsPayload, data.wallet || null);
     renderTransactionsList(data.recentTransactions || data.transactions || []);
     renderRecentTransactions(data.recentTransactions || []);
@@ -1658,20 +1521,6 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
 
   bindOnceClick(document.getElementById("refreshWalletBtn"), () => {
     triggerRefresh().catch(() => {});
-  });
-
-  bindOnceClick(document.getElementById("btn-transfer-earnings-to-balance"), async () => {
-    const input = document.getElementById("transferEarningsAmountInput");
-    const rawAmount = input?.value?.trim();
-    const amountUsd = rawAmount ? Number(rawAmount) : getPublisherAvailableEarnings();
-    await transferEarningsToAdBalance(amountUsd, triggerRefresh);
-  });
-
-  bindFormSubmit("transferEarningsForm", async () => {
-    const input = document.getElementById("transferEarningsAmountInput");
-    const rawAmount = input?.value?.trim();
-    const amountUsd = rawAmount ? Number(rawAmount) : getPublisherAvailableEarnings();
-    await transferEarningsToAdBalance(amountUsd, triggerRefresh);
   });
 
   bindOnceClick(document.getElementById("copyDepositAddressBtn"), async () => {
@@ -1812,7 +1661,6 @@ export function initWalletModule(ctx) {
     openHistory: toggleWalletHistory,
     hideHistory: hideWalletHistoryPanels,
     claimBudgetReward: claimBudgetRewardForCampaign,
-    transferEarningsToAdBalance,
     syncLiveStats: () =>
       activeUserId || uid ? syncLiveWalletStats(activeUserId || uid) : Promise.resolve(null),
     renderWallet: () =>
