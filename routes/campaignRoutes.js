@@ -542,7 +542,7 @@ router.post(
 
         if (!isDraft && budgetUsd > 0) {
           const uRes = await query(
-            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, available_earnings_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [req.uid],
             client
           );
@@ -550,13 +550,18 @@ router.post(
             throw createHttpError(400, "حساب المعلن غير موجود");
           }
           const userData = mapUserRow(uRes.rows[0]);
-          const currentBalance = roundMoney(userData.balanceUsd ?? 0);
+          const balance = Math.max(0, roundMoney(userData.balanceUsd ?? 0));
+          const earnings = Math.max(0, roundMoney(userData.availableEarningsUsd ?? 0));
+          const unifiedBalance = roundMoney(balance + earnings);
 
-          if (currentBalance < budgetUsd) {
+          if (unifiedBalance < budgetUsd) {
             throw createHttpError(400, "رصيد المحفظة غير كافٍ لتغطية ميزانية الحملة");
           }
 
-          const nextBalance = roundMoney(currentBalance - budgetUsd);
+          const fromBalance = Math.min(balance, budgetUsd);
+          const fromEarnings = roundMoney(Math.max(0, budgetUsd - fromBalance));
+          const nextBalance = Math.max(0, roundMoney(balance - fromBalance));
+          const nextEarnings = Math.max(0, roundMoney(earnings - fromEarnings));
           spendTx = createTransactionRecord({
             id: txId,
             userId: req.uid,
@@ -576,12 +581,14 @@ router.post(
           await query(
             `UPDATE ${Tables.USERS}
              SET balance_usd = $2,
-                 total_spent_usd = $3,
-                 updated_at = $4::timestamptz
+                 available_earnings_usd = $3,
+                 total_spent_usd = $4,
+                 updated_at = $5::timestamptz
              WHERE telegram_user_id = $1`,
             [
               req.uid,
               nextBalance,
+              nextEarnings,
               roundMoney((userData.totalSpentUsd || 0) + budgetUsd),
               nowIso
             ],
@@ -805,7 +812,7 @@ router.patch(
 
         const targetOwnerId = String(curr.advertiserId || req.uid);
         const uRes = await query(
-          `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          `SELECT telegram_user_id, balance_usd, available_earnings_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
           [targetOwnerId],
           client
         );
@@ -819,20 +826,27 @@ router.patch(
               if (!userData) {
                 throw createHttpError(400, "حساب المعلن غير موجود");
               }
-              const currentBalance = roundMoney(userData.balanceUsd ?? 0);
-              if (currentBalance < diff) {
+              const balance = Math.max(0, roundMoney(userData.balanceUsd ?? 0));
+              const earnings = Math.max(0, roundMoney(userData.availableEarningsUsd ?? 0));
+              const unifiedBalance = roundMoney(balance + earnings);
+              if (unifiedBalance < diff) {
                 throw createHttpError(400, "رصيد المحفظة غير كافٍ لتغطية الزيادة في ميزانية الحملة");
               }
-              const nextBalance = roundMoney(currentBalance - diff);
+              const fromBalance = Math.min(balance, diff);
+              const fromEarnings = roundMoney(Math.max(0, diff - fromBalance));
+              const nextBalance = Math.max(0, roundMoney(balance - fromBalance));
+              const nextEarnings = Math.max(0, roundMoney(earnings - fromEarnings));
               await query(
                 `UPDATE ${Tables.USERS}
                  SET balance_usd = $2,
-                     total_spent_usd = $3,
-                     updated_at = $4::timestamptz
+                     available_earnings_usd = $3,
+                     total_spent_usd = $4,
+                     updated_at = $5::timestamptz
                  WHERE telegram_user_id = $1`,
                 [
                   targetOwnerId,
                   nextBalance,
+                  nextEarnings,
                   roundMoney((userData.totalSpentUsd || 0) + diff),
                   nowIso
                 ],
@@ -1128,7 +1142,7 @@ router.post(
 
         if (addBudget > 0) {
           const uRes = await query(
-            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, available_earnings_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [targetOwnerId],
             client
           );
@@ -1136,11 +1150,16 @@ router.post(
             throw createHttpError(400, "حساب المعلن غير موجود");
           }
           const userData = mapUserRow(uRes.rows[0]);
-          const currentBal = roundMoney(userData.balanceUsd ?? 0);
-          if (currentBal < addBudget) {
+          const balance = Math.max(0, roundMoney(userData.balanceUsd ?? 0));
+          const earnings = Math.max(0, roundMoney(userData.availableEarningsUsd ?? 0));
+          const unifiedBalance = roundMoney(balance + earnings);
+          if (unifiedBalance < addBudget) {
             throw createHttpError(400, "رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
           }
-          const nextBal = roundMoney(currentBal - addBudget);
+          const fromBalance = Math.min(balance, addBudget);
+          const fromEarnings = roundMoney(Math.max(0, addBudget - fromBalance));
+          const nextBal = Math.max(0, roundMoney(balance - fromBalance));
+          const nextEarnings = Math.max(0, roundMoney(earnings - fromEarnings));
           const nextBudget = roundMoney(currBudget + addBudget);
           const nextRemaining = roundMoney(currRemaining + addBudget);
           const campaignTitle = camp.title || campaignId;
@@ -1164,12 +1183,14 @@ router.post(
           await query(
             `UPDATE ${Tables.USERS}
              SET balance_usd = $2,
-                 total_spent_usd = $3,
-                 updated_at = $4::timestamptz
+                 available_earnings_usd = $3,
+                 total_spent_usd = $4,
+                 updated_at = $5::timestamptz
              WHERE telegram_user_id = $1`,
             [
               targetOwnerId,
               nextBal,
+              nextEarnings,
               roundMoney((userData.totalSpentUsd || 0) + addBudget),
               nowIso
             ],
