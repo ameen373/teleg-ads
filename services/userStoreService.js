@@ -14,11 +14,10 @@ const USER_CACHE_MAX_ENTRIES = Math.min(
 
 const USER_SELECT_COLUMNS = `
   telegram_user_id, username, first_name, last_name, name, language_code, email,
-  role, is_admin, wallet_balance, wallet_unified_at, balance_usd, available_earnings_usd,
-  pending_earnings_usd, referral_earnings_usd, claimable_budget_rewards_usd,
-  claimed_budget_rewards_usd, total_spent_usd, total_earned_usd,
-  referred_by_publisher_id, trc20_wallet_address, referral_code,
-  favorite_channels, created_at, updated_at
+  role, is_admin, balance_usd, available_earnings_usd, pending_earnings_usd,
+  referral_earnings_usd, claimable_budget_rewards_usd, claimed_budget_rewards_usd,
+  total_spent_usd, total_earned_usd, referred_by_publisher_id, trc20_wallet_address,
+  referral_code, favorite_channels, created_at, updated_at
 `;
 
 const userCache = new Map();
@@ -152,16 +151,16 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
         const insertRes = await query(
           `INSERT INTO ${Tables.USERS} (
             telegram_user_id, username, first_name, last_name, name, language_code, email,
-            role, is_admin, wallet_balance, balance_usd, available_earnings_usd, pending_earnings_usd,
+            role, is_admin, balance_usd, available_earnings_usd, pending_earnings_usd,
             referral_earnings_usd, claimable_budget_rewards_usd, claimed_budget_rewards_usd,
             total_spent_usd, total_earned_usd, referred_by_publisher_id, trc20_wallet_address,
-            referral_code, favorite_channels, wallet_unified_at, created_at, updated_at
+            referral_code, favorite_channels, created_at, updated_at
           ) VALUES (
             $1, $2, $3, $4, $5, $6, $7,
-            $8, $9, $10, $10, $10, $11,
-            $12, $13, $14,
-            $15, $16, $17, $18,
-            $19, $20::jsonb, $21::timestamptz, $21::timestamptz, $22::timestamptz
+            $8, $9, $10, $11, $12,
+            $13, $14, $15,
+            $16, $17, $18, $19,
+            $20, $21::jsonb, $22::timestamptz, $23::timestamptz
           ) RETURNING ${USER_SELECT_COLUMNS}`,
           [
             baseRecord.telegram_user_id,
@@ -173,7 +172,8 @@ export async function upsertTelegramUser(tgUser, extraData = {}) {
             baseRecord.email,
             baseRecord.role,
             baseRecord.isAdmin,
-            baseRecord.walletBalanceUsd,
+            baseRecord.balanceUsd,
+            baseRecord.availableEarningsUsd,
             baseRecord.pendingEarningsUsd,
             baseRecord.referralEarningsUsd,
             baseRecord.claimableBudgetRewardsUsd,
