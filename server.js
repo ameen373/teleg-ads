@@ -22,7 +22,6 @@ import {
 import appRoutes from "./routes/appRoutes.js";
 import walletRoutes from "./routes/walletRoutes.js";
 import channelRoutes from "./routes/channelRoutes.js";
-import publisherAdRoutes from "./routes/publisherAdRoutes.js";
 import campaignRoutes from "./routes/campaignRoutes.js";
 import quickAdRoutes from "./routes/quickAdRoutes.js";
 import referralRoutes from "./routes/referralRoutes.js";
@@ -161,11 +160,10 @@ function createTgAdsApp() {
     app.post("/api/cron/channels-sync", authorizeCronRequest, invokeCronSyncRoute);
   }
 
-  // مسارات التطبيق الرئيسية لمنصة TG Ads (ترتيب دقيق لتجنب التضارب)
+  // مسارات التطبيق الرئيسية لمنصة TG Ads
   app.use("/api", appRoutes);
   app.use("/api", walletRoutes);
   app.use("/api", channelRoutes);
-  app.use("/api", publisherAdRoutes);
   app.use("/api", campaignRoutes);
   app.use("/api/quick-ad", quickAdRoutes);
   app.use("/api/quick-ads", quickAdRoutes);
@@ -202,6 +200,6 @@ if (!config.isVercel && !globalForServer.__tgAdsHttpServerStarted) {
 export default app;
 
 // روابط الملف:
-// يستورد من: express وcors وhelmet و./config/envConfig.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js (بما فيها routes/publisherAdRoutes.js عبر ESM import).
+// يستورد من: express وcors وhelmet و./config/envConfig.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js.
 // يصدّر: app الافتراضي لـ Express (لتوافقه مع Vercel وapi/dex.js)، ويشغّل الخادم محلياً عند عدم وجود بيئة Vercel.
 // يرتبط بـ: جميع وحدات المشروع (config وmiddlewares وservices وbot وjobs وroutes) وملفات الواجهة في public/.
