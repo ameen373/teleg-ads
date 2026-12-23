@@ -1077,6 +1077,29 @@
       }
     }
 
+    function readSelectedChannelIds() {
+      const container = document.getElementById("wizard-selectable-channels");
+      if (!container) return [];
+      const seen = new Set();
+      const result = [];
+      const pushId = (raw) => {
+        const val = String(raw || "").trim();
+        if (!val || seen.has(val)) return;
+        seen.add(val);
+        result.push(val);
+      };
+
+      container.querySelectorAll('input[type="checkbox"]:checked').forEach((el) => {
+        pushId(el.dataset?.channelId || el.getAttribute("data-channel-id") || el.value);
+      });
+
+      container.querySelectorAll(".selected, [aria-selected='true'], [aria-checked='true']").forEach((el) => {
+        pushId(el.dataset?.channelId || el.getAttribute("data-channel-id") || el.value);
+      });
+
+      return result;
+    }
+
     function readPurchasePayload() {
       const adFormat = document.getElementById("campaign-ad-format")?.value || "standard";
       const budgetRaw = Number(document.getElementById("ad-budget-input")?.value || 0);
@@ -1085,6 +1108,7 @@
       const openTargeting = Boolean(document.getElementById("campaign-open-targeting")?.checked);
       const quickAdRaw = document.getElementById("campaign-quick-ad-payload")?.value || "";
       const parsedPreviewPayload = parseQuickAdPayload(quickAdRaw);
+      const selectedChannelIds = readSelectedChannelIds();
 
       let title = document.getElementById("ad-title-input")?.value?.trim() || "";
       let content = document.getElementById("ad-content-input")?.value?.trim() || "";
@@ -1124,7 +1148,7 @@
 
       const resolvedScheduledAt = schedule === "custom_date" ? scheduleAt : "";
 
-      return {
+      const payload = {
         adFormat,
         title,
         content,
@@ -1136,6 +1160,8 @@
         previewPayload: parsedPreviewPayload || quickAdRaw || null,
         budgetUsd: Number.isFinite(budgetRaw) ? budgetRaw : 0,
         openTargeting,
+        specificChannelIds: selectedChannelIds,
+        selectedChannelIds,
         minCpm: Number(document.getElementById("target-min-price")?.value || 1),
         maxCpm: Number(document.getElementById("target-max-price")?.value || 3),
         targetLanguage: document.getElementById("target-language")?.value || "",
@@ -1145,6 +1171,12 @@
         scheduleAt: resolvedScheduledAt,
         scheduledAt: resolvedScheduledAt
       };
+
+      if (selectedChannelIds.length > 0) {
+        payload.channelId = selectedChannelIds[0];
+      }
+
+      return payload;
     }
 
     function resolveIdempotencyKeyForPayload(payload) {
