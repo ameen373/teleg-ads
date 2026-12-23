@@ -523,27 +523,24 @@
           <button id="refreshWalletBtn" class="secondary-btn btn-sm" type="button" data-i18n="refreshNow">Refresh</button>
         </div>
 
-        <!-- 1. بطاقات الأرصدة اللحظية -->
-        <div class="stats-grid">
-          <div class="stat-card glass-panel">
-            <span class="stat-label" data-i18n="unifiedBalance">Unified Balance</span>
-            <strong class="stat-value" id="statBalanceUsd">$0.00</strong>
-          </div>
-          <div class="stat-card glass-panel">
+        <!-- 1. بطاقتا الأرصدة اللحظية فقط: قيد التحرير (قابلة للنقر) + الرصيد الموحد -->
+        <div class="stats-grid compact-grid two-col-grid" id="wallet-summary-grid">
+          <button
+            id="btn-open-pending-release-modal"
+            class="stat-card glass-panel ripple"
+            type="button"
+            data-action="open-pending-release-modal"
+            aria-haspopup="dialog"
+            aria-controls="pending-release-modal"
+            style="text-align:inherit; cursor:pointer;"
+          >
             <span class="stat-label" data-i18n="pendingEarnings">Pending Release (Within 24h)</span>
             <strong class="stat-value highlight-warning" id="statPendingEarningsUsd">$0.00</strong>
-          </div>
+          </button>
+
           <div class="stat-card glass-panel">
-            <span class="stat-label" data-i18n="totalEarned">Total Earned</span>
-            <strong class="stat-value" id="statTotalEarnedUsd">$0.00</strong>
-          </div>
-          <div class="stat-card glass-panel">
-            <span class="stat-label" data-i18n="totalSpent">Total Spent</span>
-            <strong class="stat-value" id="statTotalSpentUsd">$0.00</strong>
-          </div>
-          <div class="stat-card glass-panel">
-            <span class="stat-label" data-i18n="referralEarnings">Referral Earnings (10%)</span>
-            <strong class="stat-value" id="statReferralEarningsUsd">$0.00</strong>
+            <span class="stat-label" data-i18n="unifiedBalance">Balance</span>
+            <strong class="stat-value highlight-success" id="statBalanceUsd">$0.00</strong>
           </div>
         </div>
 
@@ -969,6 +966,30 @@
           <span class="nav-text" data-i18n="nav_admin">Admin</span>
         </button>
       </nav>
+    </div>
+  </div>
+
+  <!-- نافذة تفاصيل الأرباح قيد التحرير (مخفية افتراضياً) -->
+  <div id="pending-release-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pending-release-modal-title">
+    <div class="modal-sheet glass-panel">
+      <div class="modal-header">
+        <h3 id="pending-release-modal-title" data-i18n="pendingReleaseBreakdownTitle">Pending Release Details</h3>
+        <button id="btn-close-pending-release-modal" class="close-btn" type="button" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body cards-stack">
+        <div class="stat-card glass-panel">
+          <span class="stat-label" data-i18n="channelsEarningsPendingLabel">Channels Earnings</span>
+          <strong class="stat-value highlight-warning" id="pendingChannelsEarningsUsd">$0.00</strong>
+        </div>
+        <div class="stat-card glass-panel">
+          <span class="stat-label" data-i18n="referralEarningsPendingLabel">Referral Earnings</span>
+          <strong class="stat-value highlight-warning" id="pendingReferralEarningsUsd">$0.00</strong>
+        </div>
+        <div class="stat-card glass-panel">
+          <span class="stat-label" data-i18n="pendingTotalLabel">Total Pending Release</span>
+          <strong class="stat-value" id="pendingReleaseTotalUsd">$0.00</strong>
+        </div>
+      </div>
     </div>
   </div>
 
