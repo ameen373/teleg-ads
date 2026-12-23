@@ -29,7 +29,8 @@ export const WALLET_CONSTANTS = {
   REFERRAL_COMMISSION_RATE: CONFIG.REFERRAL_COMMISSION_RATE,
   PLATFORM_FEE_PERCENT: config.platformFeePercent,
   PLATFORM_FEE_RATE: config.platformFeeRate,
-  RECENT_TRANSACTIONS_LIMIT: 10
+  RECENT_TRANSACTIONS_LIMIT: 10,
+  WALLET_MODE: "unified"
 };
 
 export const BUDGET_REWARD_TIERS = [
@@ -359,10 +360,24 @@ export function createUserRecord(uid, data = {}) {
   const isAdmin = Boolean(data.isAdmin === true || data.role === USER_ROLES.ADMIN);
   const role = isAdmin ? USER_ROLES.ADMIN : USER_ROLES.USER;
 
-  const balanceUsd = roundMoney(data.balanceUsd ?? data.advertiserBalance ?? 0);
-  const availableEarningsUsd = roundMoney(
-    data.availableEarningsUsd ?? data.publisherBalance ?? 0
+  const hasExplicitUnified =
+    data.walletBalanceUsd !== undefined ||
+    data.wallet_balance !== undefined ||
+    data.unifiedBalanceUsd !== undefined;
+
+  const legacyDepositBalance = roundMoney(
+    data.balanceUsd ?? data.advertiserBalance ?? data.balance ?? 0
   );
+  const legacyAvailableEarnings = roundMoney(
+    data.availableEarningsUsd ?? data.publisherBalance ?? data.earnings_balance ?? 0
+  );
+
+  const walletBalanceUsd = hasExplicitUnified
+    ? roundMoney(
+        data.walletBalanceUsd ?? data.wallet_balance ?? data.unifiedBalanceUsd ?? 0
+      )
+    : roundMoney(legacyDepositBalance + legacyAvailableEarnings);
+
   const pendingEarningsUsd = roundMoney(
     data.pendingEarningsUsd ?? data.pendingEarnings ?? 0
   );
@@ -394,11 +409,14 @@ export function createUserRecord(uid, data = {}) {
     name: String(data.name || fullName || data.firstName || "مستخدم").trim(),
     role,
     isAdmin,
-    balanceUsd,
-    advertiserBalance: balanceUsd,
+    walletBalanceUsd,
+    wallet_balance: walletBalanceUsd,
+    balanceUsd: walletBalanceUsd,
+    advertiserBalance: walletBalanceUsd,
     pendingEarningsUsd,
-    availableEarningsUsd,
-    publisherBalance: availableEarningsUsd,
+    availableEarningsUsd: walletBalanceUsd,
+    publisherBalance: walletBalanceUsd,
+    walletUnifiedAt: toIsoOrNull(data.walletUnifiedAt ?? data.wallet_unified_at ?? null),
     totalSpentUsd: roundMoney(data.totalSpentUsd ?? 0),
     totalEarnedUsd: roundMoney(data.totalEarnedUsd ?? 0),
     referralEarningsUsd,
@@ -427,6 +445,17 @@ export function mapUserRow(row) {
     : Array.isArray(parsedFavs)
       ? parsedFavs
       : [];
+
+  const hasUnifiedColumn =
+    row.wallet_balance !== undefined && row.wallet_balance !== null;
+  const legacyBalance = Number(row.balance_usd ?? row.balance ?? 0);
+  const legacyEarnings = Number(
+    row.available_earnings_usd ?? row.earnings_balance ?? 0
+  );
+  const unifiedWalletBalance = hasUnifiedColumn
+    ? Number(row.wallet_balance)
+    : roundMoney(legacyBalance + legacyEarnings);
+
   return createUserRecord(uid, {
     telegram_user_id: uid,
     telegramId: uid,
@@ -438,9 +467,12 @@ export function mapUserRow(row) {
     email: row.email || "",
     role: row.role || USER_ROLES.USER,
     isAdmin: Boolean(row.is_admin),
-    balanceUsd: Number(row.balance_usd ?? 0),
+    walletBalanceUsd: unifiedWalletBalance,
+    wallet_balance: unifiedWalletBalance,
+    balanceUsd: unifiedWalletBalance,
     pendingEarningsUsd: Number(row.pending_earnings_usd ?? 0),
-    availableEarningsUsd: Number(row.available_earnings_usd ?? 0),
+    availableEarningsUsd: unifiedWalletBalance,
+    walletUnifiedAt: row.wallet_unified_at || null,
     totalSpentUsd: Number(row.total_spent_usd ?? 0),
     totalEarnedUsd: Number(row.total_earned_usd ?? 0),
     referralEarningsUsd: Number(row.referral_earnings_usd ?? 0),
@@ -818,7 +850,7 @@ export function createCampaignSchema(input = {}) {
     remainingBudgetUsd: remainingBudget,
     spentBudget,
     spentUsd: spentBudget,
-    spentAmount: spentBudget,
+    spentAmount: spentUsd,
     settled: Boolean(input.settled ?? false),
     settledRefundUsd: roundMoney(input.settledRefundUsd ?? 0),
     endedAt: input.endedAt ?? null,
@@ -1037,7 +1069,7 @@ export function createBudgetRewardClaimRecord(data = {}) {
     rewardAmountUsd,
     amountUsd: rewardAmountUsd,
     status,
-    creditedToWallet: String(data.creditedToWallet || "advertiser").trim(),
+    creditedToWallet: String(data.creditedToWallet || "unified").trim(),
     transactionId: data.transactionId ? String(data.transactionId).trim() : null,
     notes: String(data.notes || ""),
     createdAt: data.createdAt || nowIso,
@@ -1167,7 +1199,7 @@ export function createTransactionRecord(data = {}) {
     id: String(data.id || ""),
     userId: uid,
     userTelegramId: uid,
-    walletType: String(data.walletType || "publisher"),
+    walletType: "unified",
     type: String(data.type || TRANSACTION_TYPES.EARNING),
     status: String(data.status || TRANSACTION_STATUS.PENDING),
     amountUsd,
@@ -1190,7 +1222,7 @@ export function mapTransactionRow(row) {
   return createTransactionRecord({
     id: row.id,
     userId: row.user_id,
-    walletType: row.wallet_type,
+    walletType: "unified",
     type: row.type,
     status: row.status,
     amountUsd: row.amount_usd,
