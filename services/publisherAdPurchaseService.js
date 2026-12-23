@@ -1,40 +1,24 @@
 // services/publisherAdPurchaseService.js
-"use strict";
+import crypto from "crypto";
+import {
+  pool,
+  getPool,
+  Tables,
+  sanitizeDbError
+} from "../config/neonConfig.js";
+import {
+  TRANSACTION_TYPES,
+  TRANSACTION_STATUS,
+  CAMPAIGN_STATUS
+} from "../models.js";
+import * as notifMod from "../bot/botNotifications.js";
 
-const crypto = require("crypto");
-
-/**
- * ملاحظة توافق ESM/CJS:
- * الملفات المرفقة (config/neonConfig.js, models.js, bot/botNotifications.js) تستخدم ESM.
- * نستخدم دالة تحميل كسولة عبر dynamic import() داخل CommonJS لتفادي ERR_REQUIRE_ESM
- * مع الحفاظ على واجهة CommonJS بالكامل (require / module.exports).
- */
-let depsPromise = null;
-function loadDeps() {
-  if (!depsPromise) {
-    depsPromise = Promise.all([
-      import("../config/neonConfig.js"),
-      import("../models.js"),
-      import("../bot/botNotifications.js").catch(() => ({}))
-    ]).then(([neonMod, modelsMod, notifMod]) => ({
-      pool: neonMod.pool,
-      getPool: neonMod.getPool,
-      Tables: neonMod.Tables,
-      sanitizeDbError: neonMod.sanitizeDbError,
-      TRANSACTION_TYPES: modelsMod.TRANSACTION_TYPES,
-      TRANSACTION_STATUS: modelsMod.TRANSACTION_STATUS,
-      CAMPAIGN_STATUS: modelsMod.CAMPAIGN_STATUS,
-      roundMoney: modelsMod.roundMoney,
-      notifyAdPurchase:
-        typeof notifMod.notifyAdPurchase === "function"
-          ? notifMod.notifyAdPurchase
-          : typeof notifMod.sendNotificationToUser === "function"
-            ? notifMod.sendNotificationToUser
-            : null
-    }));
-  }
-  return depsPromise;
-}
+const notifyAdPurchase =
+  typeof notifMod.notifyAdPurchase === "function"
+    ? notifMod.notifyAdPurchase
+    : typeof notifMod.sendNotificationToUser === "function"
+      ? notifMod.sendNotificationToUser
+      : null;
 
 function toCents(amountUsd) {
   const num = Number(amountUsd);
@@ -77,7 +61,7 @@ function generateId(prefix) {
  * تنفيذ شراء/نشر إعلان من الرصيد الداخلي داخل معاملة ذرية واحدة (BEGIN/COMMIT/ROLLBACK)
  * مع منع التكرار عبر Idempotency-Key وإرسال الإشعارات بعد COMMIT فقط.
  */
-async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
+export async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
   const cleanUserId = String(userId || "").trim();
   const cleanKey = String(idempotencyKey || "").trim();
 
@@ -97,8 +81,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
     throw createHttpError(400, "INVALID_BUDGET", "budgetUsd must be a positive number");
   }
 
-  const deps = await loadDeps();
-  const activePool = typeof deps.getPool === "function" ? deps.getPool() : deps.pool;
+  const activePool = typeof getPool === "function" ? getPool() : pool;
   const requestHash = buildRequestHash(cleanUserId, payload);
   const amountUsd = centsToUsd(budgetCents);
 
@@ -147,7 +130,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
     // 2. قفل سجل المستخدم والتحقق من الرصيد الداخلي (balance_usd)
     const userRes = await client.query(
       `SELECT telegram_user_id, balance_usd, total_spent_usd
-       FROM ${deps.Tables.USERS}
+       FROM ${Tables.USERS}
        WHERE telegram_user_id = $1
        FOR UPDATE`,
       [cleanUserId]
@@ -177,7 +160,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
 
     // 3. خصم ذري من balance_usd وتحديث total_spent_usd
     const deductRes = await client.query(
-      `UPDATE ${deps.Tables.USERS}
+      `UPDATE ${Tables.USERS}
        SET balance_usd = $2,
            total_spent_usd = COALESCE(total_spent_usd, 0) + $3,
            updated_at = NOW()
@@ -216,7 +199,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
 
     if (payload.campaignId) {
       const campRes = await client.query(
-        `UPDATE ${deps.Tables.CAMPAIGNS}
+        `UPDATE ${Tables.CAMPAIGNS}
          SET budget_usd = COALESCE(budget_usd, 0) + $2,
              remaining_budget_usd = COALESCE(remaining_budget_usd, 0) + $2,
              status = $3,
@@ -226,7 +209,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
         [
           campaignId,
           amountUsd,
-          deps.CAMPAIGN_STATUS.ACTIVE,
+          CAMPAIGN_STATUS.ACTIVE,
           nowMs,
           cleanUserId
         ]
@@ -236,7 +219,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
       }
     } else {
       await client.query(
-        `INSERT INTO ${deps.Tables.CAMPAIGNS} (
+        `INSERT INTO ${Tables.CAMPAIGNS} (
            id, advertiser_id, title, ad_text, media_url, media_type,
            button_text, button_url, budget_usd, remaining_budget_usd,
            spent_budget_usd, targeting, status, created_at, updated_at
@@ -256,7 +239,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
           buttonUrl,
           amountUsd,
           targetingJson,
-          deps.CAMPAIGN_STATUS.ACTIVE,
+          CAMPAIGN_STATUS.ACTIVE,
           nowMs
         ]
       );
@@ -265,7 +248,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
     // 5. تسجيل المعاملة المالية في transactions
     const transactionId = generateId("tx");
     await client.query(
-      `INSERT INTO ${deps.Tables.TRANSACTIONS} (
+      `INSERT INTO ${Tables.TRANSACTIONS} (
          id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
          campaign_id, notes, created_at, updated_at
        ) VALUES (
@@ -275,8 +258,8 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
       [
         transactionId,
         cleanUserId,
-        deps.TRANSACTION_TYPES.CAMPAIGN_SPEND,
-        deps.TRANSACTION_STATUS.COMPLETED,
+        TRANSACTION_TYPES.CAMPAIGN_SPEND,
+        TRANSACTION_STATUS.COMPLETED,
         amountUsd,
         campaignId,
         `Publisher ad purchase (key=${cleanKey})`
@@ -292,7 +275,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
       amountUsd,
       balanceBeforeUsd,
       balanceAfterUsd,
-      status: deps.CAMPAIGN_STATUS.ACTIVE
+      status: CAMPAIGN_STATUS.ACTIVE
     };
 
     // 6. تسجيل عملية الشراء في جدول Idempotency
@@ -332,6 +315,14 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
       balanceAfterUsd
     };
 
+    if (postCommitNotification && notifyAdPurchase) {
+      setImmediate(() => {
+        Promise.resolve(notifyAdPurchase(postCommitNotification)).catch((notifErr) => {
+          console.warn("[TG Ads Notification Warning]:", notifErr?.message || notifErr);
+        });
+      });
+    }
+
     return {
       idempotentReplay: false,
       ...responsePayload
@@ -341,7 +332,7 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
       await client.query("ROLLBACK").catch(() => {});
     }
     const sanitized =
-      typeof deps.sanitizeDbError === "function" ? deps.sanitizeDbError(err) : err;
+      typeof sanitizeDbError === "function" ? sanitizeDbError(err) : err;
     if (sanitized && sanitized.code === "23505") {
       throw createHttpError(
         409,
@@ -353,19 +344,6 @@ async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
   } finally {
     client.release();
   }
-
-  // إرسال إشعار البوت بعد COMMIT فقط (خارج المعاملة)
-  if (postCommitNotification && deps.notifyAdPurchase) {
-    setImmediate(() => {
-      Promise.resolve(deps.notifyAdPurchase(postCommitNotification)).catch((notifErr) => {
-        console.warn("[TG Ads Notification Warning]:", notifErr?.message || notifErr);
-      });
-    });
-  }
 }
 
-module.exports = {
-  purchasePublisherAd,
-  toCents,
-  centsToUsd
-};
+export { toCents, centsToUsd };
