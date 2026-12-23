@@ -1066,24 +1066,74 @@
       return `adp_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
     }
 
+    function parseQuickAdPayload(raw) {
+      if (!raw || typeof raw !== "string") return null;
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    }
+
     function readPurchasePayload() {
       const adFormat = document.getElementById("campaign-ad-format")?.value || "standard";
       const budgetRaw = Number(document.getElementById("ad-budget-input")?.value || 0);
-      const btnPreset = document.getElementById("campaign-btn-preset")?.value || "Open";
-      const customBtn = document.getElementById("campaign-btn-custom")?.value?.trim() || "";
-      const buttonText = btnPreset === "custom" ? customBtn : btnPreset;
       const schedule = document.getElementById("campaign-schedule")?.value || "immediate";
       const scheduleAt = document.getElementById("campaign-schedule-at")?.value || "";
       const openTargeting = Boolean(document.getElementById("campaign-open-targeting")?.checked);
       const quickAdRaw = document.getElementById("campaign-quick-ad-payload")?.value || "";
+      const parsedPreviewPayload = parseQuickAdPayload(quickAdRaw);
+
+      let title = document.getElementById("ad-title-input")?.value?.trim() || "";
+      let content = document.getElementById("ad-content-input")?.value?.trim() || "";
+
+      const standardBtnPreset = document.getElementById("campaign-btn-preset")?.value || "Open";
+      const standardCustomBtn = document.getElementById("campaign-btn-custom")?.value?.trim() || "";
+      const standardButtonText = standardBtnPreset === "custom" ? standardCustomBtn : standardBtnPreset;
+      const standardButtonUrl = document.getElementById("campaign-btn-url")?.value?.trim() || "";
+
+      const quickTargetUrl = document.getElementById("quick-ad-target-url")?.value?.trim() || "";
+      const quickCtaSelect = document.getElementById("quick-ad-cta-select")?.value?.trim() || "";
+      const quickCustomCta = document.getElementById("quick-ad-custom-cta-input")?.value?.trim() || "";
+      const quickButtonText = quickCustomCta || quickCtaSelect || "Open";
+
+      const isQuickAd = adFormat === "quick_ad";
+      const targetUrl = isQuickAd
+        ? (quickTargetUrl || standardButtonUrl)
+        : (standardButtonUrl || quickTargetUrl);
+      const buttonText = isQuickAd ? quickButtonText : standardButtonText;
+
+      if (isQuickAd) {
+        if (!title) {
+          title =
+            parsedPreviewPayload?.title ||
+            parsedPreviewPayload?.headline ||
+            (targetUrl ? `Quick Ad - ${targetUrl}` : "Quick Ad");
+        }
+        if (!content) {
+          content =
+            parsedPreviewPayload?.adText ||
+            parsedPreviewPayload?.content ||
+            parsedPreviewPayload?.text ||
+            parsedPreviewPayload?.description ||
+            (targetUrl ? `Sponsored link: ${targetUrl}` : "Sponsored quick ad");
+        }
+      }
+
+      const resolvedScheduledAt = schedule === "custom_date" ? scheduleAt : "";
 
       return {
         adFormat,
-        title: document.getElementById("ad-title-input")?.value?.trim() || "",
-        content: document.getElementById("ad-content-input")?.value?.trim() || "",
+        title,
+        content,
+        adText: content,
         buttonText,
-        buttonUrl: document.getElementById("campaign-btn-url")?.value?.trim() || "",
+        buttonUrl: targetUrl,
+        targetUrl,
         quickAdPayload: quickAdRaw,
+        previewPayload: parsedPreviewPayload || quickAdRaw || null,
         budgetUsd: Number.isFinite(budgetRaw) ? budgetRaw : 0,
         openTargeting,
         minCpm: Number(document.getElementById("target-min-price")?.value || 1),
@@ -1091,7 +1141,9 @@
         targetLanguage: document.getElementById("target-language")?.value || "",
         targetCategory: document.getElementById("target-category")?.value || "",
         schedule,
-        scheduleAt: schedule === "custom_date" ? scheduleAt : ""
+        scheduleType: schedule,
+        scheduleAt: resolvedScheduledAt,
+        scheduledAt: resolvedScheduledAt
       };
     }
 
@@ -1136,15 +1188,15 @@
       submitCampaignBtn.addEventListener(
         "click",
         async (event) => {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-
-          if (isSubmittingPurchase) return;
-
           const editingId = document.getElementById("campaign-editing-id")?.value?.trim() || "";
           if (editingId) {
             return;
           }
+
+          event.preventDefault();
+          event.stopImmediatePropagation();
+
+          if (isSubmittingPurchase) return;
 
           const payload = readPurchasePayload();
           const idempotencyKey = resolveIdempotencyKeyForPayload(payload);
