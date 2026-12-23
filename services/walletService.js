@@ -532,6 +532,181 @@ export async function creditPublisherNetEarning(
   return withTransaction(runInTx);
 }
 
+export async function transferEarningsToAdBalance(
+  userId,
+  amountUsd,
+  {
+    notes = "تحويل داخلي من الأرباح المتاحة إلى رصيد الإعلانات",
+    referenceId = null,
+    client = null
+  } = {}
+) {
+  const safeUserId = String(userId || "").trim();
+  const transferAmount = roundMoney(Number(amountUsd));
+
+  if (!safeUserId) {
+    const err = new Error("معرّف المستخدم مطلوب للتحويل الداخلي");
+    err.statusCode = 401;
+    err.code = "UNAUTHORIZED_USER";
+    throw err;
+  }
+
+  if (!Number.isFinite(transferAmount) || transferAmount <= 0) {
+    const err = new Error("قيمة التحويل الداخلي يجب أن تكون أكبر من 0");
+    err.statusCode = 400;
+    err.code = "INVALID_TRANSFER_AMOUNT";
+    throw err;
+  }
+
+  const runInTx = async (txClient) => {
+    const userRes = await query(
+      `SELECT telegram_user_id, balance_usd, available_earnings_usd
+       FROM ${Tables.USERS}
+       WHERE telegram_user_id = $1
+       FOR UPDATE`,
+      [safeUserId],
+      txClient
+    );
+
+    if (userRes.rows.length === 0) {
+      const err = new Error("حساب المستخدم غير موجود");
+      err.statusCode = 404;
+      err.code = "USER_NOT_FOUND";
+      throw err;
+    }
+
+    const row = userRes.rows[0];
+    const currentEarnings = roundMoney(row.available_earnings_usd ?? 0);
+    const currentBalance = roundMoney(row.balance_usd ?? 0);
+
+    if (currentEarnings < transferAmount) {
+      const err = new Error("الرصيد المتاح في الأرباح غير كافٍ للتحويل الداخلي");
+      err.statusCode = 400;
+      err.code = "INSUFFICIENT_EARNINGS";
+      err.availableEarningsUsd = currentEarnings;
+      err.requestedAmountUsd = transferAmount;
+      throw err;
+    }
+
+    const nextEarnings = roundMoney(currentEarnings - transferAmount);
+    const nextBalance = roundMoney(currentBalance + transferAmount);
+    const nowIso = new Date().toISOString();
+    const txId = generateId("trf");
+    const auditId = generateId("aud");
+
+    const updRes = await query(
+      `UPDATE ${Tables.USERS}
+       SET available_earnings_usd = $2,
+           balance_usd = $3,
+           updated_at = $4::timestamptz
+       WHERE telegram_user_id = $1
+         AND COALESCE(available_earnings_usd, 0) >= $5
+       RETURNING balance_usd, available_earnings_usd`,
+      [safeUserId, nextEarnings, nextBalance, nowIso, transferAmount],
+      txClient
+    );
+
+    if (updRes.rows.length === 0) {
+      const err = new Error("تعذر تنفيذ التحويل الداخلي الذري بسبب تعارض تحديث");
+      err.statusCode = 409;
+      err.code = "INTERNAL_TRANSFER_RACE_CONDITION";
+      throw err;
+    }
+
+    const txRecord = createTransactionRecord({
+      id: txId,
+      userId: safeUserId,
+      userTelegramId: safeUserId,
+      walletType: "internal_transfer",
+      type: TRANSACTION_TYPES.INTERNAL_TRANSFER || "internal_transfer",
+      status: TRANSACTION_STATUS.COMPLETED,
+      amountUsd: transferAmount,
+      feeUsd: 0,
+      netAmountUsd: transferAmount,
+      notes: String(notes || "تحويل داخلي من الأرباح المتاحة إلى رصيد الإعلانات"),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    await query(
+      `INSERT INTO ${Tables.TRANSACTIONS} (
+        id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+        network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+        created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10, $11, $12, $13, $14, $15,
+        $16::timestamptz, $17::timestamptz
+      )`,
+      [
+        txRecord.id,
+        txRecord.userId,
+        txRecord.walletType,
+        txRecord.type,
+        txRecord.status,
+        txRecord.amountUsd,
+        txRecord.feeUsd,
+        txRecord.netAmountUsd,
+        txRecord.network,
+        txRecord.address,
+        txRecord.txid,
+        txRecord.campaignId,
+        txRecord.rewardClaimId,
+        txRecord.fromUserId,
+        txRecord.notes,
+        nowIso,
+        nowIso
+      ],
+      txClient
+    );
+
+    const auditTable = Tables.AUDIT_LOGS || "audit_logs";
+    await query(
+      `INSERT INTO ${auditTable} (
+        id, actor_user_id, target_user_id, action, entity_type, entity_id,
+        metadata, created_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6,
+        $7::jsonb, $8::timestamptz
+      )`,
+      [
+        auditId,
+        safeUserId,
+        safeUserId,
+        "internal_earnings_to_balance_transfer",
+        "wallet",
+        txId,
+        JSON.stringify({
+          amountUsd: transferAmount,
+          previousEarningsUsd: currentEarnings,
+          newEarningsUsd: nextEarnings,
+          previousBalanceUsd: currentBalance,
+          newBalanceUsd: nextBalance,
+          referenceId: referenceId || null
+        }),
+        nowIso
+      ],
+      txClient
+    );
+
+    return {
+      ok: true,
+      transactionId: txId,
+      auditId,
+      amountUsd: transferAmount,
+      previousEarningsUsd: currentEarnings,
+      newEarningsUsd: nextEarnings,
+      previousBalanceUsd: currentBalance,
+      newBalanceUsd: nextBalance
+    };
+  };
+
+  if (client) {
+    return runInTx(client);
+  }
+  return withTransaction(runInTx);
+}
+
 export async function releaseMatureEarningsForUser(uid) {
   const safeUid = String(uid || "").trim();
   if (!safeUid) {
