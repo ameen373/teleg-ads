@@ -166,7 +166,7 @@ async function insertTransactionInClient(txRec, nowIso, client) {
     [
       txRec.id,
       txRec.userId,
-      txRec.walletType || "unified",
+      txRec.walletType,
       txRec.type,
       txRec.status,
       txRec.amountUsd,
@@ -186,6 +186,7 @@ async function insertTransactionInClient(txRec, nowIso, client) {
   );
 }
 
+// رفع وسائط الحملات الإعلانية في TG Ads
 router.post(
   "/media/upload",
   telegramAuthMiddleware,
@@ -225,6 +226,7 @@ router.post(
   })
 );
 
+// جلب مكافآت الميزانية للمعلن (اعتماداً على البيانات المخزنة مسبقاً)
 router.get(
   "/campaigns/budget-rewards",
   telegramAuthMiddleware,
@@ -254,7 +256,6 @@ router.get(
     return res.json({
       success: true,
       platform: "TG Ads",
-      walletMode: "unified",
       advertiserId: data.advertiserId,
       filterStatus: requestedStatus || "all",
       summary: data.summary,
@@ -303,7 +304,6 @@ router.get(
     return res.json({
       success: true,
       platform: "TG Ads",
-      walletMode: "unified",
       campaignId,
       reward: rewardItem,
       claimsHistory: campaignClaims
@@ -311,6 +311,7 @@ router.get(
   })
 );
 
+// قائمة الحملات السريعة (بدون تشغيل مزامنة ثقيلة عند فتح الواجهة)
 router.get(
   "/campaigns",
   telegramAuthMiddleware,
@@ -333,7 +334,7 @@ router.get(
     );
 
     if (campRes.rows.length === 0) {
-      return res.json({ campaigns: [], platform: "TG Ads", walletMode: "unified" });
+      return res.json({ campaigns: [], platform: "TG Ads" });
     }
 
     const campaigns = await Promise.all(
@@ -387,14 +388,11 @@ router.get(
       })
     );
 
-    res.json({
-      campaigns: sortByCreatedAtDesc(campaigns),
-      platform: "TG Ads",
-      walletMode: "unified"
-    });
+    res.json({ campaigns: sortByCreatedAtDesc(campaigns), platform: "TG Ads" });
   })
 );
 
+// إنشاء حملة إعلانية جديدة في TG Ads (يدعم standard و quick_ad)
 router.post(
   "/campaigns",
   telegramAuthMiddleware,
@@ -541,11 +539,10 @@ router.post(
     try {
       const created = await withTransaction(async (client) => {
         let spendTx = null;
-        let nextUnifiedBalance = null;
 
         if (!isDraft && budgetUsd > 0) {
           const uRes = await query(
-            `SELECT telegram_user_id, wallet_balance, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [req.uid],
             client
           );
@@ -553,41 +550,38 @@ router.post(
             throw createHttpError(400, "حساب المعلن غير موجود");
           }
           const userData = mapUserRow(uRes.rows[0]);
-          const currentBalance = roundMoney(
-            userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-          );
+          const currentBalance = roundMoney(userData.balanceUsd ?? 0);
 
           if (currentBalance < budgetUsd) {
-            throw createHttpError(400, "الرصيد الموحّد غير كافٍ لتغطية ميزانية الحملة");
+            throw createHttpError(400, "رصيد المحفظة غير كافٍ لتغطية ميزانية الحملة");
           }
 
-          nextUnifiedBalance = roundMoney(currentBalance - budgetUsd);
+          const nextBalance = roundMoney(currentBalance - budgetUsd);
           spendTx = createTransactionRecord({
             id: txId,
             userId: req.uid,
             userTelegramId: req.uid,
-            walletType: "unified",
+            walletType: "advertiser",
             type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
             status: TRANSACTION_STATUS.COMPLETED,
             amountUsd: budgetUsd,
             feeUsd: 0,
             netAmountUsd: budgetUsd,
             campaignId,
-            notes: `حجز ميزانية الحملة الإعلانية من الرصيد الموحّد في TG Ads: ${campaignRecord.title}`,
+            notes: `حجز ميزانية الحملة الإعلانية في TG Ads: ${campaignRecord.title}`,
             createdAt: nowIso,
             updatedAt: nowIso
           });
 
           await query(
             `UPDATE ${Tables.USERS}
-             SET wallet_balance = $2,
-                 balance_usd = $2,
+             SET balance_usd = $2,
                  total_spent_usd = $3,
                  updated_at = $4::timestamptz
              WHERE telegram_user_id = $1`,
             [
               req.uid,
-              nextUnifiedBalance,
+              nextBalance,
               roundMoney((userData.totalSpentUsd || 0) + budgetUsd),
               nowIso
             ],
@@ -645,6 +639,7 @@ router.post(
           client
         );
 
+        // تحديث حقول quick_ad الاختيارية إن كانت موجودة في الجدول بعد الترحيل
         if (adFormat === "quick_ad") {
           await query(
             `UPDATE ${Tables.CAMPAIGNS}
@@ -664,12 +659,7 @@ router.post(
           ).catch(() => {});
         }
 
-        return {
-          id: campaignId,
-          campaign: campaignRecord,
-          transaction: spendTx,
-          unifiedBalanceUsd: nextUnifiedBalance
-        };
+        return { id: campaignId, campaign: campaignRecord, transaction: spendTx };
       });
 
       if (budgetUsd > 0) {
@@ -703,13 +693,6 @@ router.post(
       return res.status(201).json({
         success: true,
         platform: "TG Ads",
-        walletMode: "unified",
-        ...(created.unifiedBalanceUsd !== null
-          ? {
-              unifiedBalanceUsd: created.unifiedBalanceUsd,
-              balanceUsd: created.unifiedBalanceUsd
-            }
-          : {}),
         id: created.id,
         campaign: {
           ...latestCampaign,
@@ -793,7 +776,6 @@ router.patch(
     }
 
     const budgetTxId = generateId("tx");
-    let updatedUnifiedBalance = null;
 
     try {
       await withTransaction(async (client) => {
@@ -823,16 +805,11 @@ router.patch(
 
         const targetOwnerId = String(curr.advertiserId || req.uid);
         const uRes = await query(
-          `SELECT telegram_user_id, wallet_balance, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
           [targetOwnerId],
           client
         );
         const userData = uRes.rows[0] ? mapUserRow(uRes.rows[0]) : null;
-        if (userData) {
-          updatedUnifiedBalance = roundMoney(
-            userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-          );
-        }
 
         if (hasBudgetUpdate && requestedBudget !== currBudget) {
           const diff = roundMoney(requestedBudget - currBudget);
@@ -842,18 +819,14 @@ router.patch(
               if (!userData) {
                 throw createHttpError(400, "حساب المعلن غير موجود");
               }
-              const currentBalance = roundMoney(
-                userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-              );
+              const currentBalance = roundMoney(userData.balanceUsd ?? 0);
               if (currentBalance < diff) {
-                throw createHttpError(400, "الرصيد الموحّد غير كافٍ لتغطية الزيادة في ميزانية الحملة");
+                throw createHttpError(400, "رصيد المحفظة غير كافٍ لتغطية الزيادة في ميزانية الحملة");
               }
               const nextBalance = roundMoney(currentBalance - diff);
-              updatedUnifiedBalance = nextBalance;
               await query(
                 `UPDATE ${Tables.USERS}
-                 SET wallet_balance = $2,
-                     balance_usd = $2,
+                 SET balance_usd = $2,
                      total_spent_usd = $3,
                      updated_at = $4::timestamptz
                  WHERE telegram_user_id = $1`,
@@ -870,14 +843,14 @@ router.patch(
                   id: budgetTxId,
                   userId: targetOwnerId,
                   userTelegramId: targetOwnerId,
-                  walletType: "unified",
+                  walletType: "advertiser",
                   type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
                   status: TRANSACTION_STATUS.COMPLETED,
                   amountUsd: diff,
                   feeUsd: 0,
                   netAmountUsd: diff,
                   campaignId,
-                  notes: `زيادة ميزانية الحملة الإعلانية من الرصيد الموحّد في TG Ads: ${curr.title || campaignId}`,
+                  notes: `زيادة ميزانية الحملة الإعلانية في TG Ads: ${curr.title || campaignId}`,
                   createdAt: nowIso,
                   updatedAt: nowIso
                 }),
@@ -898,15 +871,11 @@ router.patch(
               (currStatusLower === "draft" || currStatusLower === "paused") &&
               userData
             ) {
-              const currentBalance = roundMoney(
-                userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-              );
+              const currentBalance = roundMoney(userData.balanceUsd ?? 0);
               const nextBalance = roundMoney(currentBalance + maxReducible);
-              updatedUnifiedBalance = nextBalance;
               await query(
                 `UPDATE ${Tables.USERS}
-                 SET wallet_balance = $2,
-                     balance_usd = $2,
+                 SET balance_usd = $2,
                      total_spent_usd = $3,
                      updated_at = $4::timestamptz
                  WHERE telegram_user_id = $1`,
@@ -923,14 +892,14 @@ router.patch(
                   id: budgetTxId,
                   userId: targetOwnerId,
                   userTelegramId: targetOwnerId,
-                  walletType: "unified",
+                  walletType: "advertiser",
                   type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
                   status: TRANSACTION_STATUS.COMPLETED,
                   amountUsd: maxReducible,
                   feeUsd: 0,
                   netAmountUsd: maxReducible,
                   campaignId,
-                  notes: `استرداد فرق تقليل ميزانية الحملة إلى الرصيد الموحّد في TG Ads: ${curr.title || campaignId}`,
+                  notes: `استرداد فرق تقليل ميزانية الحملة في TG Ads: ${curr.title || campaignId}`,
                   createdAt: nowIso,
                   updatedAt: nowIso
                 }),
@@ -1088,13 +1057,6 @@ router.patch(
       return res.json({
         success: true,
         platform: "TG Ads",
-        walletMode: "unified",
-        ...(updatedUnifiedBalance !== null
-          ? {
-              unifiedBalanceUsd: updatedUnifiedBalance,
-              balanceUsd: updatedUnifiedBalance
-            }
-          : {}),
         id: campaignId,
         campaign: {
           ...finalData,
@@ -1166,7 +1128,7 @@ router.post(
 
         if (addBudget > 0) {
           const uRes = await query(
-            `SELECT telegram_user_id, wallet_balance, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [targetOwnerId],
             client
           );
@@ -1174,11 +1136,9 @@ router.post(
             throw createHttpError(400, "حساب المعلن غير موجود");
           }
           const userData = mapUserRow(uRes.rows[0]);
-          const currentBal = roundMoney(
-            userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-          );
+          const currentBal = roundMoney(userData.balanceUsd ?? 0);
           if (currentBal < addBudget) {
-            throw createHttpError(400, "الرصيد الموحّد غير كافٍ لشحن ميزانية الحملة");
+            throw createHttpError(400, "رصيد المحفظة غير كافٍ لشحن ميزانية الحملة");
           }
           const nextBal = roundMoney(currentBal - addBudget);
           const nextBudget = roundMoney(currBudget + addBudget);
@@ -1189,22 +1149,21 @@ router.post(
             id: txId,
             userId: targetOwnerId,
             userTelegramId: targetOwnerId,
-            walletType: "unified",
+            walletType: "advertiser",
             type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
             status: TRANSACTION_STATUS.COMPLETED,
             amountUsd: addBudget,
             feeUsd: 0,
             netAmountUsd: addBudget,
             campaignId,
-            notes: `إضافة ميزانية للحملة الإعلانية من الرصيد الموحّد عند الاستئناف: ${campaignTitle}`,
+            notes: `إضافة ميزانية للحملة الإعلانية في TG Ads عند الاستئناف: ${campaignTitle}`,
             createdAt: nowIso,
             updatedAt: nowIso
           });
 
           await query(
             `UPDATE ${Tables.USERS}
-             SET wallet_balance = $2,
-                 balance_usd = $2,
+             SET balance_usd = $2,
                  total_spent_usd = $3,
                  updated_at = $4::timestamptz
              WHERE telegram_user_id = $1`,
@@ -1228,7 +1187,7 @@ router.post(
             client
           );
 
-          return { nextTotalBudget: nextBudget, unifiedBalanceUsd: nextBal };
+          return { nextTotalBudget: nextBudget };
         }
 
         if (currRemaining <= 0) {
@@ -1240,7 +1199,7 @@ router.post(
           [campaignId, Date.now()],
           client
         );
-        return { nextTotalBudget: currBudget, unifiedBalanceUsd: null };
+        return { nextTotalBudget: currBudget };
       });
 
       if (addBudget > 0) {
@@ -1271,13 +1230,6 @@ router.post(
       res.json({
         success: true,
         platform: "TG Ads",
-        walletMode: "unified",
-        ...(resumeResult.unifiedBalanceUsd !== null
-          ? {
-              unifiedBalanceUsd: resumeResult.unifiedBalanceUsd,
-              balanceUsd: resumeResult.unifiedBalanceUsd
-            }
-          : {}),
         id: campaignId,
         campaign: {
           ...updatedData,
@@ -1361,7 +1313,7 @@ router.post(
 
         const refundAmount = roundMoney(Math.max(0, budgetUsd - spentUsd));
         const uRes = await query(
-          `SELECT telegram_user_id, wallet_balance, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
           [campaignData.advertiserId],
           client
         );
@@ -1371,9 +1323,7 @@ router.post(
         }
 
         const advertiserData = mapUserRow(uRes.rows[0]);
-        const currentBal = roundMoney(
-          advertiserData.walletBalanceUsd ?? advertiserData.balanceUsd ?? 0
-        );
+        const currentBal = roundMoney(advertiserData.balanceUsd ?? 0);
         const nextBalance = roundMoney(currentBal + refundAmount);
         const nextTotalSpent = roundMoney(
           Math.max(0, (advertiserData.totalSpentUsd || 0) - refundAmount)
@@ -1395,8 +1345,7 @@ router.post(
 
         await query(
           `UPDATE ${Tables.USERS}
-           SET wallet_balance = $2,
-               balance_usd = $2,
+           SET balance_usd = $2,
                total_spent_usd = $3,
                updated_at = $4::timestamptz
            WHERE telegram_user_id = $1`,
@@ -1410,14 +1359,14 @@ router.post(
             id: refundTxId,
             userId: campaignData.advertiserId,
             userTelegramId: campaignData.advertiserId,
-            walletType: "unified",
+            walletType: "advertiser",
             type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
             status: TRANSACTION_STATUS.COMPLETED,
             amountUsd: refundAmount,
             feeUsd: 0,
             netAmountUsd: refundAmount,
             campaignId,
-            notes: `إعادة الميزانية المتبقية إلى الرصيد الموحّد في TG Ads بعد انتهاء الحملة: ${campaignData.title || campaignId}`,
+            notes: `إعادة الميزانية المتبقية تلقائياً في TG Ads بعد انتهاء الحملة: ${campaignData.title || campaignId}`,
             createdAt: nowIso,
             updatedAt: nowIso
           });
@@ -1437,8 +1386,6 @@ router.post(
             settledRefundUsd: refundAmount,
             endedAt: nowIso
           },
-          unifiedBalanceUsd: nextBalance,
-          balanceUsd: nextBalance,
           refundAmountUsd: refundAmount,
           refundTransaction: refundTx
         };
@@ -1447,7 +1394,6 @@ router.post(
       return res.json({
         success: true,
         platform: "TG Ads",
-        walletMode: "unified",
         ...settlementResult
       });
     } catch (err) {
@@ -1505,31 +1451,26 @@ router.delete(
 
         let refundedAmountUsd = 0;
         let refundTransaction = null;
-        let unifiedBalanceUsd = null;
 
         if (!freshIsDraft && notSettled && remainingBudgetUsd > 0) {
           const targetOwnerId = String(freshCampaign.advertiserId || req.uid);
           const uRes = await query(
-            `SELECT telegram_user_id, wallet_balance, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            `SELECT telegram_user_id, balance_usd, total_spent_usd FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
             [targetOwnerId],
             client
           );
 
           if (uRes.rows.length > 0) {
             const userData = mapUserRow(uRes.rows[0]);
-            const currentBal = roundMoney(
-              userData.walletBalanceUsd ?? userData.balanceUsd ?? 0
-            );
+            const currentBal = roundMoney(userData.balanceUsd ?? 0);
             const nextBal = roundMoney(currentBal + remainingBudgetUsd);
-            unifiedBalanceUsd = nextBal;
             const nextTotalSpent = roundMoney(
               Math.max(0, (userData.totalSpentUsd || 0) - remainingBudgetUsd)
             );
 
             await query(
               `UPDATE ${Tables.USERS}
-               SET wallet_balance = $2,
-                   balance_usd = $2,
+               SET balance_usd = $2,
                    total_spent_usd = $3,
                    updated_at = $4::timestamptz
                WHERE telegram_user_id = $1`,
@@ -1542,14 +1483,14 @@ router.delete(
               id: refundTxId,
               userId: targetOwnerId,
               userTelegramId: targetOwnerId,
-              walletType: "unified",
+              walletType: "advertiser",
               type: TRANSACTION_TYPES.CAMPAIGN_REFUND,
               status: TRANSACTION_STATUS.COMPLETED,
               amountUsd: refundedAmountUsd,
               feeUsd: 0,
               netAmountUsd: refundedAmountUsd,
               campaignId,
-              notes: `إعادة الميزانية المتبقية إلى الرصيد الموحّد في TG Ads عند حذف الحملة: ${freshCampaign.title || campaignId}`,
+              notes: `إعادة الميزانية المتبقية في TG Ads عند حذف الحملة: ${freshCampaign.title || campaignId}`,
               createdAt: nowIso,
               updatedAt: nowIso
             });
@@ -1559,23 +1500,15 @@ router.delete(
         }
 
         await query(`DELETE FROM ${Tables.CAMPAIGNS} WHERE id = $1`, [campaignId], client);
-        return { refundedAmountUsd, refundTransaction, unifiedBalanceUsd };
+        return { refundedAmountUsd, refundTransaction };
       });
 
       return res.json({
         success: true,
         platform: "TG Ads",
-        walletMode: "unified",
-        ...(deleteResult.unifiedBalanceUsd !== null
-          ? {
-              unifiedBalanceUsd: deleteResult.unifiedBalanceUsd,
-              balanceUsd: deleteResult.unifiedBalanceUsd
-            }
-          : {}),
         id: campaignId,
         deleted: true,
-        refundedAmountUsd: deleteResult.refundedAmountUsd,
-        refundTransaction: deleteResult.refundTransaction
+        ...deleteResult
       });
     } catch (err) {
       if (err?.statusCode) {
