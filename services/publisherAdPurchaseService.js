@@ -47,12 +47,129 @@ function sanitizeIdempotencyKey(rawKey) {
   return key;
 }
 
-function computeRequestHash(payload = {}) {
+function parsePreviewPayload(rawPreview) {
+  if (rawPreview == null || rawPreview === "") return null;
+  if (typeof rawPreview === "object") return rawPreview;
+  if (typeof rawPreview === "string") {
+    const trimmed = rawPreview.trim();
+    if (!trimmed) return null;
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isValidTargetUrl(value) {
+  const str = String(value || "").trim();
+  if (!str) return false;
+  try {
+    const parsed = new URL(str);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "tg:";
+  } catch {
+    return false;
+  }
+}
+
+function normalizePurchasePayload(payload = {}) {
+  const adFormat = normalizeCampaignFormat(
+    payload.adFormat || CAMPAIGN_FORMATS.STANDARD
+  );
+  const rawAdText = payload.adText ?? payload.content ?? "";
+  const rawTargetUrl = payload.targetUrl ?? payload.buttonUrl ?? "";
+  const scheduleType = String(
+    payload.scheduleType ?? payload.schedule ?? "immediate"
+  ).trim();
+  const scheduledAt = payload.scheduledAt ?? payload.scheduleAt ?? null;
+  const previewPayload = parsePreviewPayload(
+    payload.previewPayload ?? payload.quickAdPayload ?? null
+  );
+  const buttonText = String(payload.buttonText || "Open").trim().slice(0, 64);
+
+  let title = String(payload.title || "").trim().slice(0, 160);
+  let adText = String(rawAdText || "").trim().slice(0, 4000);
+  const targetUrl = String(rawTargetUrl || "").trim();
+
+  const hasValidTargetUrl = isValidTargetUrl(targetUrl);
+  const hasValidPreviewPayload =
+    previewPayload !== null && typeof previewPayload === "object";
+
+  if (adFormat === "quick_ad") {
+    if (!title && hasValidPreviewPayload) {
+      const previewTitle = String(
+        previewPayload.title || previewPayload.headline || ""
+      )
+        .trim()
+        .slice(0, 160);
+      if (previewTitle) title = previewTitle;
+    }
+
+    if (!adText && hasValidPreviewPayload) {
+      const previewText = String(
+        previewPayload.adText ||
+          previewPayload.content ||
+          previewPayload.text ||
+          previewPayload.description ||
+          ""
+      )
+        .trim()
+        .slice(0, 4000);
+      if (previewText) adText = previewText;
+    }
+
+    if (hasValidTargetUrl || hasValidPreviewPayload) {
+      if (!title) {
+        if (hasValidTargetUrl) {
+          try {
+            const parsed = new URL(targetUrl);
+            title = `Quick Ad - ${parsed.hostname}`.slice(0, 160);
+          } catch {
+            title = "Quick Ad".slice(0, 160);
+          }
+        } else {
+          title = "Quick Ad".slice(0, 160);
+        }
+      }
+
+      if (!adText) {
+        adText = hasValidTargetUrl
+          ? `Sponsored link: ${targetUrl}`.slice(0, 4000)
+          : "Sponsored quick ad".slice(0, 4000);
+      }
+    }
+  }
+
+  return {
+    channelId: payload.channelId ? String(payload.channelId).trim() : null,
+    adFormat,
+    title,
+    adText,
+    targetUrl,
+    buttonText,
+    mediaUrl: String(payload.mediaUrl || "").trim(),
+    mediaType: String(payload.mediaType || "none").trim(),
+    ctaKey: String(payload.ctaKey || "").trim(),
+    scheduleType,
+    scheduledAt,
+    previewPayload,
+    budgetUsd: payload.budgetUsd,
+    languages: Array.isArray(payload.languages) ? payload.languages : [],
+    categories: Array.isArray(payload.categories) ? payload.categories : [],
+    openTargeting: Boolean(payload.openTargeting)
+  };
+}
+
+function computeRequestHash(normalized = {}) {
   const canonical = JSON.stringify({
-    channelId: String(payload.channelId || "").trim(),
-    title: String(payload.title || "").trim(),
-    adText: String(payload.adText || "").trim(),
-    budgetCents: toCents(payload.budgetUsd)
+    channelId: String(normalized.channelId || "").trim(),
+    adFormat: String(normalized.adFormat || CAMPAIGN_FORMATS.STANDARD).trim(),
+    title: String(normalized.title || "").trim(),
+    adText: String(normalized.adText || "").trim(),
+    targetUrl: String(normalized.targetUrl || "").trim(),
+    buttonText: String(normalized.buttonText || "Open").trim(),
+    budgetCents: toCents(normalized.budgetUsd)
   });
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
@@ -85,8 +202,22 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
     );
   }
 
-  const title = String(payload.title || "").trim().slice(0, 160);
-  const adText = String(payload.adText || "").trim().slice(0, 4000);
+  const normalized = normalizePurchasePayload(payload);
+  const {
+    channelId,
+    adFormat,
+    title,
+    adText,
+    targetUrl,
+    buttonText,
+    mediaUrl,
+    mediaType,
+    ctaKey,
+    scheduleType,
+    scheduledAt,
+    previewPayload
+  } = normalized;
+
   if (!title || !adText) {
     throw createHttpError(
       "Ad title and text are required",
@@ -95,9 +226,8 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
     );
   }
 
-  const channelId = payload.channelId ? String(payload.channelId).trim() : null;
   const amountUsd = centsToUsd(amountCents);
-  const requestHash = computeRequestHash(payload);
+  const requestHash = computeRequestHash(normalized);
 
   const purchaseResult = await withTransaction(async (client) => {
     // 1. فحص Idempotency أولاً قبل أي قفل أو خصم
@@ -193,16 +323,6 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
     const transactionId = `tx_${nowMs}_${crypto.randomBytes(4).toString("hex")}`;
     const purchaseId = `pap_${nowMs}_${crypto.randomBytes(4).toString("hex")}`;
 
-    const adFormat = normalizeCampaignFormat(
-      payload.adFormat || CAMPAIGN_FORMATS.STANDARD
-    );
-    const targetUrl = String(payload.targetUrl || payload.buttonUrl || "").trim();
-    const buttonText = String(payload.buttonText || "Open").trim().slice(0, 64);
-    const mediaUrl = String(payload.mediaUrl || "").trim();
-    const mediaType = String(payload.mediaType || "none").trim();
-    const ctaKey = String(payload.ctaKey || "").trim();
-    const scheduleType = String(payload.scheduleType || "immediate").trim();
-    const scheduledAt = payload.scheduledAt || null;
     const campaignStatus =
       scheduleType === "scheduled" && scheduledAt
         ? CAMPAIGN_STATUS.SCHEDULED
@@ -211,9 +331,9 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
     const rewardCalc = calculateBudgetReward(amountUsd, 0, false);
     const targetingObj = {
       specificChannelIds: channelId ? [channelId] : [],
-      languages: Array.isArray(payload.languages) ? payload.languages : [],
-      categories: Array.isArray(payload.categories) ? payload.categories : [],
-      openTargeting: Boolean(payload.openTargeting)
+      languages: normalized.languages,
+      categories: normalized.categories,
+      openTargeting: normalized.openTargeting
     };
     const statsObj = {
       totalViews: 0,
@@ -248,7 +368,7 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
         adFormat,
         targetUrl,
         ctaKey,
-        JSON.stringify(payload.previewPayload || null),
+        JSON.stringify(previewPayload),
         title,
         adText,
         mediaUrl,
