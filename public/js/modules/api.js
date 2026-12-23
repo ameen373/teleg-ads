@@ -60,6 +60,14 @@ function buildAdminKeyHeader(adminKey) {
   return normalized ? { "x-admin-key": normalized } : {};
 }
 
+function buildIdempotencyHeader(idempotencyKey) {
+  const normalized =
+    idempotencyKey !== undefined && idempotencyKey !== null
+      ? String(idempotencyKey).trim()
+      : "";
+  return normalized ? { "Idempotency-Key": normalized } : {};
+}
+
 function buildQueryString(paramsObj = {}) {
   const params = new URLSearchParams();
   Object.entries(paramsObj).forEach(([key, val]) => {
@@ -75,6 +83,20 @@ function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
 }
 
+function isNetworkFetchError(error) {
+  if (!error) return false;
+  if (error.isNetworkError || error.code === "NETWORK_ERROR") return true;
+  if (error.name === "AbortError" || error.name === "TimeoutError") return true;
+  if (error instanceof TypeError) return true;
+  const msg = String(error.message || "").toLowerCase();
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("load failed") ||
+    msg.includes("network request failed")
+  );
+}
+
 async function executeHttpRequest(
   url,
   options = {},
@@ -82,11 +104,18 @@ async function executeHttpRequest(
   fallbackPrefix = "TG Ads request failed"
 ) {
   const resolvedFallbackPrefix = resolveApiErrorMessage(fallbackKey, fallbackPrefix);
+  const explicitIdempotencyKey =
+    options.idempotencyKey ||
+    options.headers?.["Idempotency-Key"] ||
+    options.headers?.["idempotency-key"] ||
+    "";
+
   try {
     const isFormData = options.body instanceof FormData;
     const headers = {
       ...(isFormData ? {} : { "Content-Type": "application/json" }),
-      ...(options.headers || {})
+      ...(options.headers || {}),
+      ...buildIdempotencyHeader(explicitIdempotencyKey)
     };
 
     Object.keys(headers).forEach((key) => {
@@ -95,8 +124,9 @@ async function executeHttpRequest(
       }
     });
 
+    const { idempotencyKey: _ignoredKey, ...fetchOptions } = options;
     const response = await fetch(url, {
-      ...options,
+      ...fetchOptions,
       headers
     });
 
@@ -114,23 +144,38 @@ async function executeHttpRequest(
       );
       if (data?.code) err.code = data.code;
       err.status = response.status;
+      err.retryable = response.status >= 500 || response.status === 429;
+      if (data && typeof data === "object") {
+        err.data = data;
+      }
       throw err;
     }
     return data;
   } catch (error) {
+    if (isNetworkFetchError(error) && !error?.status) {
+      const netMsg = resolveApiErrorMessage(
+        "network_error",
+        "Network connection error. Please retry."
+      );
+      const netErr = new Error(netMsg);
+      netErr.code = "NETWORK_ERROR";
+      netErr.isNetworkError = true;
+      netErr.retryable = true;
+      throw netErr;
+    }
+
     const rawMsg = error instanceof Error ? error.message : String(error || "");
     const message = rawMsg
       ? resolveApiErrorMessage(rawMsg, rawMsg)
       : resolvedFallbackPrefix;
-    if (error instanceof Error) {
-      if (error.message !== message) {
-        error.message = message;
-      }
+    if (error instanceof Error && error.message === message) {
       throw error;
     }
     const err = new Error(message);
     if (error?.code) err.code = error.code;
     if (error?.status) err.status = error.status;
+    if (error?.retryable !== undefined) err.retryable = error.retryable;
+    if (error?.data) err.data = error.data;
     throw err;
   }
 }
@@ -141,32 +186,28 @@ export async function requestApi(path, options = {}) {
   const liveInitData = getDefaultInitData();
   const initData = options.initData || liveInitData;
   const effectiveUserId = normalizeUserId(options.userId || options.headers?.["x-user-id"]);
+  const effectiveIdempotencyKey =
+    options.idempotencyKey ||
+    options.headers?.["Idempotency-Key"] ||
+    options.headers?.["idempotency-key"] ||
+    "";
 
   const mergedOptions = {
     ...options,
     headers: {
       ...(initData ? { "X-Telegram-Init-Data": initData } : {}),
       ...buildUserIdHeader(effectiveUserId),
+      ...buildIdempotencyHeader(effectiveIdempotencyKey),
       ...(options.headers || {})
     }
   };
 
-  try {
-    return await executeHttpRequest(
-      `/api${normalizedPath}`,
-      mergedOptions,
-      "api_request_failed",
-      "TG Ads request failed"
-    );
-  } catch (error) {
-    if (error instanceof Error) {
-      throw error;
-    }
-    const err = new Error(String(error || "TG Ads request failed"));
-    if (error?.code) err.code = error.code;
-    if (error?.status) err.status = error.status;
-    throw err;
-  }
+  return executeHttpRequest(
+    `/api${normalizedPath}`,
+    mergedOptions,
+    "api_request_failed",
+    "TG Ads request failed"
+  );
 }
 
 export class ApiService {
@@ -222,6 +263,11 @@ export class ApiService {
     const fullUrl = `${this.baseUrl}${normalizedEndpoint}`;
     const effectiveInitData = this.resolveInitData(options.initData);
     const effectiveUserId = this.resolveUserId(options.userId || options.headers?.["x-user-id"]);
+    const effectiveIdempotencyKey =
+      options.idempotencyKey ||
+      options.headers?.["Idempotency-Key"] ||
+      options.headers?.["idempotency-key"] ||
+      "";
 
     try {
       const mergedOptions = {
@@ -229,6 +275,7 @@ export class ApiService {
         headers: {
           ...(effectiveInitData ? { "X-Telegram-Init-Data": effectiveInitData } : {}),
           ...buildUserIdHeader(effectiveUserId),
+          ...buildIdempotencyHeader(effectiveIdempotencyKey),
           ...(options.headers || {})
         }
       };
@@ -244,15 +291,15 @@ export class ApiService {
       const rawMsg = error instanceof Error ? error.message : String(error || "");
       const message = rawMsg ? resolveApiErrorMessage(rawMsg, rawMsg) : fallbackMsg;
       console.error(`[TG Ads API Error ${normalizedEndpoint}]:`, message);
-      if (error instanceof Error) {
-        if (error.message !== message) {
-          error.message = message;
-        }
+      if (error instanceof Error && error.message === message) {
         throw error;
       }
       const err = new Error(message);
       if (error?.code) err.code = error.code;
       if (error?.status) err.status = error.status;
+      if (error?.retryable !== undefined) err.retryable = error.retryable;
+      if (error?.isNetworkError) err.isNetworkError = true;
+      if (error?.data) err.data = error.data;
       throw err;
     }
   }
@@ -498,21 +545,16 @@ export class ApiService {
     });
   }
 
-  purchasePublisherAd(payload = {}, idempotencyKey = "", userId = "") {
+  purchasePublisherAd(payload = {}, options = {}) {
     const uid = this.resolveUserId(
-      userId || payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+      options?.userId || payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
     );
-    const resolvedKey = String(idempotencyKey || payload?.idempotencyKey || "").trim();
     return this.request("/publisher-ads/purchase", {
       method: "POST",
-      headers: {
-        ...buildUserIdHeader(uid),
-        ...(resolvedKey ? { "Idempotency-Key": resolvedKey } : {})
-      },
-      body: JSON.stringify({
-        ...payload,
-        ...(resolvedKey ? { idempotencyKey: resolvedKey } : {})
-      })
+      userId: uid,
+      idempotencyKey: options?.idempotencyKey || payload?.idempotencyKey || "",
+      headers: buildUserIdHeader(uid),
+      body: JSON.stringify(payload)
     });
   }
 
@@ -819,10 +861,8 @@ export const api = {
   getCampaigns: (options = { forceSync: false }) => getSharedApiClient().getCampaigns(options),
   createCampaign: (payload = {}) =>
     getSharedApiClient(payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId).createCampaign(payload),
-  purchasePublisherAd: (payload = {}, idempotencyKey = "", userId = "") =>
-    getSharedApiClient(
-      userId || payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId
-    ).purchasePublisherAd(payload, idempotencyKey, userId),
+  purchasePublisherAd: (payload = {}, options = {}) =>
+    getSharedApiClient(options?.userId || payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId).purchasePublisherAd(payload, options),
   updateCampaign: (campaignId, payload = {}) =>
     getSharedApiClient(payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId).updateCampaign(campaignId, payload),
   deleteCampaign: (campaignId, advertiserId = "") =>
@@ -925,6 +965,19 @@ export function uploadMedia(file, userId = "") {
 
 export function getCampaigns(options = { forceSync: false }) {
   return getSharedApiClient().getCampaigns(options);
+}
+
+export function purchasePublisherAdApi(payload = {}, options = {}) {
+  const uid = normalizeUserId(
+    options?.userId || payload?.advertiserTelegramId || payload?.userId || payload?.advertiserId
+  );
+  return requestApi("/publisher-ads/purchase", {
+    method: "POST",
+    userId: uid,
+    idempotencyKey: options?.idempotencyKey || payload?.idempotencyKey || "",
+    headers: buildUserIdHeader(uid),
+    body: JSON.stringify(payload)
+  });
 }
 
 export function resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
