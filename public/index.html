@@ -92,7 +92,7 @@
 
       <!-- Section 2: My Channels (قنواتي) -->
       <section id="section-channels" class="view-section">
-        <div class="section-header">
+        <div id="channels-section-header" class="section-header ui-hidden-header">
           <h2 data-i18n="nav_channels_heading">My Channels</h2>
           <div class="action-grid action-bar">
             <button id="btn-open-add-channel" class="primary-btn pulse-btn" type="button" data-action="toggle-add-channel" data-i18n="btn_add_channel">
@@ -476,7 +476,7 @@
 
       <!-- Section 4: Referral (الإحالة) -->
       <section id="section-referral" class="view-section">
-        <div class="section-header">
+        <div id="referral-section-header" class="section-header ui-hidden-header">
           <h2 data-i18n="referralTitle">Referral</h2>
         </div>
 
@@ -518,9 +518,9 @@
 
       <!-- Section 5: Wallet (المحفظة) -->
       <section id="section-wallet" class="view-section">
-        <div class="section-header">
+        <div id="wallet-section-header" class="section-header ui-hidden-header">
           <h2 data-i18n="walletTitle">Wallet</h2>
-          <button id="refreshWalletBtn" class="secondary-btn btn-sm" type="button" data-i18n="refreshNow">Refresh</button>
+          <button id="refreshWalletBtn" class="secondary-btn btn-sm ui-hidden-header" type="button" data-i18n="refreshNow">Refresh</button>
         </div>
 
         <!-- 1. بطاقتا الأرصدة اللحظية فقط: قيد التحرير (قابلة للنقر) + الرصيد الموحد -->
@@ -677,51 +677,63 @@
           </form>
         </div>
 
-        <!-- 3C. بطاقة مكافآت استهلاك ميزانية الحملات الإعلانية -->
-        <div id="wallet-budget-rewards-card" class="card glass-panel mb-12">
-          <div class="panel-header">
-            <div>
-              <h3 class="card-title" data-i18n="budgetRewardsTitle">🎁 Budget Consumption Rewards</h3>
-              <p class="muted-note" data-i18n="budgetRewardsSubtitle">
-                Claim an extra reward added to your balance after completing your ad campaign budget consumption.
-              </p>
+        <!-- 3C. بطاقة مكافآت استهلاك ميزانية الحملات الإعلانية (قابلة للطي ومطوية افتراضياً) -->
+        <div id="wallet-budget-rewards-card" class="card glass-panel mb-12 budget-reward-collapsible" data-collapsible-card="budget-rewards">
+          <div
+            id="btn-toggle-budget-rewards-card"
+            class="panel-header budget-reward-toggle"
+            role="button"
+            tabindex="0"
+            aria-expanded="false"
+            aria-controls="wallet-budget-rewards-body"
+            data-budget-rewards-toggle="true"
+          >
+            <div class="budget-reward-heading">
+              <h3 class="card-title" data-i18n="budgetRewardCardTitle">Budget Reward</h3>
+              <span class="budget-reward-chevron" aria-hidden="true">⌄</span>
             </div>
             <button id="refreshBudgetRewardsBtn" class="secondary-btn btn-sm" type="button" data-i18n="refreshBtn">
               Refresh
             </button>
           </div>
 
-          <div class="wallet-steps-guide mb-12">
-            <div class="wallet-step-badge">
-              <span class="step-num">5%</span>
-              <span data-i18n="budgetRewardTier1">Budget under $100 → 5% reward</span>
-            </div>
-            <div class="wallet-step-badge">
-              <span class="step-num">10%</span>
-              <span data-i18n="budgetRewardTier2">Budget from $100 to $999 → 10% reward</span>
-            </div>
-            <div class="wallet-step-badge">
-              <span class="step-num">20%</span>
-              <span data-i18n="budgetRewardTier3">Budget $1,000 or more → 20% reward</span>
-            </div>
-          </div>
+          <div id="wallet-budget-rewards-body" class="collapsible-body hidden">
+            <p class="muted-note mb-12" data-i18n="budgetRewardsSubtitle">
+              Claim an extra reward added to your balance after completing your ad campaign budget consumption.
+            </p>
 
-          <div class="stats-grid compact-grid mb-12">
-            <div class="stat-card glass-panel">
-              <span class="stat-label" data-i18n="budgetRewardsPendingLabel">Pending Rewards</span>
-              <strong class="stat-value highlight-warning" id="budgetRewardsPendingAmount">$0.00</strong>
+            <div class="wallet-steps-guide mb-12">
+              <div class="wallet-step-badge">
+                <span class="step-num">5%</span>
+                <span data-i18n="budgetRewardTier1">Budget under $100 → 5% reward</span>
+              </div>
+              <div class="wallet-step-badge">
+                <span class="step-num">10%</span>
+                <span data-i18n="budgetRewardTier2">Budget from $100 to $999 → 10% reward</span>
+              </div>
+              <div class="wallet-step-badge">
+                <span class="step-num">20%</span>
+                <span data-i18n="budgetRewardTier3">Budget $1,000 or more → 20% reward</span>
+              </div>
             </div>
-            <div class="stat-card glass-panel">
-              <span class="stat-label" data-i18n="budgetRewardsClaimableLabel">Claimable Now</span>
-              <strong class="stat-value highlight-success" id="budgetRewardsClaimableAmount">$0.00</strong>
-            </div>
-            <div class="stat-card glass-panel">
-              <span class="stat-label" data-i18n="budgetRewardsClaimedLabel">Previously Claimed</span>
-              <strong class="stat-value" id="budgetRewardsClaimedAmount">$0.00</strong>
-            </div>
-          </div>
 
-          <div id="budgetRewardsContainer"></div>
+            <div class="stats-grid compact-grid mb-12">
+              <div class="stat-card glass-panel">
+                <span class="stat-label" data-i18n="budgetRewardsPendingLabel">Pending Rewards</span>
+                <strong class="stat-value highlight-warning" id="budgetRewardsPendingAmount">$0.00</strong>
+              </div>
+              <div class="stat-card glass-panel">
+                <span class="stat-label" data-i18n="budgetRewardsClaimableLabel">Claimable Now</span>
+                <strong class="stat-value highlight-success" id="budgetRewardsClaimableAmount">$0.00</strong>
+              </div>
+              <div class="stat-card glass-panel">
+                <span class="stat-label" data-i18n="budgetRewardsClaimedLabel">Previously Claimed</span>
+                <strong class="stat-value" id="budgetRewardsClaimedAmount">$0.00</strong>
+              </div>
+            </div>
+
+            <div id="budgetRewardsContainer"></div>
+          </div>
         </div>
 
         <!-- 4. أزرار عرض سجلات الإيداعات والسحوبات عند الطلب فقط -->
