@@ -13,13 +13,6 @@ import {
 } from "../models.js";
 import * as notifMod from "../bot/botNotifications.js";
 
-const notifyAdPurchase =
-  typeof notifMod.notifyAdPurchase === "function"
-    ? notifMod.notifyAdPurchase
-    : typeof notifMod.sendNotificationToUser === "function"
-      ? notifMod.sendNotificationToUser
-      : null;
-
 function toCents(amountUsd) {
   const num = Number(amountUsd);
   if (!Number.isFinite(num) || num <= 0) return null;
@@ -40,7 +33,8 @@ function buildRequestHash(userId, payload) {
     adText: String(payload.adText || "").trim(),
     buttonText: String(payload.buttonText || "Open").trim(),
     buttonUrl: String(payload.buttonUrl || "").trim(),
-    budgetCents: toCents(payload.budgetUsd)
+    budgetCents: toCents(payload.budgetUsd),
+    useEarningsTransfer: Boolean(payload.useEarningsTransfer)
   });
   return crypto.createHash("sha256").update(normalized).digest("hex");
 }
@@ -57,13 +51,60 @@ function generateId(prefix) {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
 }
 
+function normalizeTargeting(rawTargeting) {
+  let obj = {};
+  if (rawTargeting && typeof rawTargeting === "string") {
+    try {
+      obj = JSON.parse(rawTargeting);
+    } catch {
+      obj = {};
+    }
+  } else if (rawTargeting && typeof rawTargeting === "object") {
+    obj = { ...rawTargeting };
+  }
+
+  const existing = Array.isArray(obj.specificChannelIds)
+    ? obj.specificChannelIds.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
+
+  return {
+    ...obj,
+    specificChannelIds: Array.from(new Set(existing))
+  };
+}
+
+function mergeChannelIntoTargeting(rawTargeting, channelId) {
+  const normalized = normalizeTargeting(rawTargeting);
+  const cleanChannelId = channelId ? String(channelId).trim() : "";
+  if (cleanChannelId && !normalized.specificChannelIds.includes(cleanChannelId)) {
+    normalized.specificChannelIds.push(cleanChannelId);
+  }
+  return normalized;
+}
+
+function dispatchPostCommitNotification(payload) {
+  const message =
+    `TG Ads: Campaign ${payload.campaignId} is active ($${payload.amountUsd.toFixed(2)}). ` +
+    `Balance: $${payload.balanceAfterUsd.toFixed(2)}.`;
+
+  if (typeof notifMod.notifyAdPurchase === "function") {
+    return Promise.resolve(notifMod.notifyAdPurchase(payload));
+  }
+  if (typeof notifMod.sendNotificationToUser === "function") {
+    return Promise.resolve(notifMod.sendNotificationToUser(payload.userId, message));
+  }
+  return Promise.resolve();
+}
+
 /**
  * تنفيذ شراء/نشر إعلان من الرصيد الداخلي داخل معاملة ذرية واحدة (BEGIN/COMMIT/ROLLBACK)
- * مع منع التكرار عبر Idempotency-Key وإرسال الإشعارات بعد COMMIT فقط.
+ * مع دعم التحويل الذري من available_earnings_usd إلى balance_usd عند الحاجة،
+ * ومنع التكرار عبر Idempotency-Key وإرسال الإشعارات بعد COMMIT فقط.
  */
 export async function purchasePublisherAd({ userId, idempotencyKey, payload = {} }) {
   const cleanUserId = String(userId || "").trim();
   const cleanKey = String(idempotencyKey || "").trim();
+  const cleanChannelId = payload.channelId ? String(payload.channelId).trim() : "";
 
   if (!cleanUserId) {
     throw createHttpError(401, "UNAUTHORIZED_USER", "Missing authenticated user id");
@@ -127,9 +168,9 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
       );
     }
 
-    // 2. قفل سجل المستخدم والتحقق من الرصيد الداخلي (balance_usd)
+    // 2. قفل سجل المستخدم والتحقق من الرصيد الداخلي والأرباح المتاحة
     const userRes = await client.query(
-      `SELECT telegram_user_id, balance_usd, total_spent_usd
+      `SELECT telegram_user_id, balance_usd, available_earnings_usd, total_spent_usd
        FROM ${Tables.USERS}
        WHERE telegram_user_id = $1
        FOR UPDATE`,
@@ -142,20 +183,78 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
 
     const userRow = userRes.rows[0];
     const currentBalanceCents = toCents(userRow.balance_usd) ?? 0;
-    if (currentBalanceCents < budgetCents) {
-      throw createHttpError(
-        400,
-        "INSUFFICIENT_BALANCE",
-        "Insufficient internal balance for this ad purchase",
-        {
-          requiredUsd: amountUsd,
-          availableUsd: centsToUsd(currentBalanceCents)
-        }
+    const currentEarningsCents = toCents(userRow.available_earnings_usd) ?? 0;
+    const balanceBeforeUsd = centsToUsd(currentBalanceCents);
+
+    let internalTransferUsd = 0;
+    let internalTransferId = null;
+    let workingBalanceCents = currentBalanceCents;
+    let nextEarningsCents = currentEarningsCents;
+
+    if (workingBalanceCents < budgetCents) {
+      const shortfallCents = budgetCents - workingBalanceCents;
+      if (currentEarningsCents < shortfallCents) {
+        throw createHttpError(
+          400,
+          "INSUFFICIENT_BALANCE",
+          "Insufficient internal balance and available earnings for this ad purchase",
+          {
+            requiredUsd: amountUsd,
+            availableBalanceUsd: centsToUsd(currentBalanceCents),
+            availableEarningsUsd: centsToUsd(currentEarningsCents)
+          }
+        );
+      }
+
+      internalTransferUsd = centsToUsd(shortfallCents);
+      nextEarningsCents = currentEarningsCents - shortfallCents;
+      workingBalanceCents = currentBalanceCents + shortfallCents;
+
+      const transferRes = await client.query(
+        `UPDATE ${Tables.USERS}
+         SET available_earnings_usd = $2,
+             balance_usd = $3,
+             updated_at = NOW()
+         WHERE telegram_user_id = $1
+           AND COALESCE(available_earnings_usd, 0) >= $4
+         RETURNING balance_usd, available_earnings_usd`,
+        [
+          cleanUserId,
+          centsToUsd(nextEarningsCents),
+          centsToUsd(workingBalanceCents),
+          internalTransferUsd
+        ]
+      );
+
+      if (transferRes.rows.length === 0) {
+        throw createHttpError(
+          409,
+          "EARNINGS_TRANSFER_RACE_CONDITION",
+          "Could not atomically transfer available earnings to balance"
+        );
+      }
+
+      internalTransferId = generateId("trf");
+      await client.query(
+        `INSERT INTO ${Tables.TRANSACTIONS} (
+           id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+           notes, created_at, updated_at
+         ) VALUES (
+           $1, $2, 'internal_transfer', $3, $4, $5, 0, $5,
+           $6, NOW(), NOW()
+         )`,
+        [
+          internalTransferId,
+          cleanUserId,
+          TRANSACTION_TYPES.INTERNAL_TRANSFER || "internal_transfer",
+          TRANSACTION_STATUS.COMPLETED,
+          internalTransferUsd,
+          `Internal earnings-to-balance transfer for purchase (key=${cleanKey})`
+        ]
       );
     }
 
-    const nextBalanceCents = currentBalanceCents - budgetCents;
-    const balanceBeforeUsd = centsToUsd(currentBalanceCents);
+    const nextBalanceCents = workingBalanceCents - budgetCents;
     const balanceAfterUsd = centsToUsd(nextBalanceCents);
 
     // 3. خصم ذري من balance_usd وتحديث total_spent_usd
@@ -189,26 +288,42 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
     const buttonUrl = String(payload.buttonUrl || "").trim();
     const mediaUrl = String(payload.mediaUrl || "").trim();
     const mediaType = String(payload.mediaType || "none").trim();
-    const targetingJson = JSON.stringify({
-      specificChannelIds: payload.channelId ? [String(payload.channelId).trim()] : []
-    });
+    const targetingObj = mergeChannelIntoTargeting({}, cleanChannelId);
 
     if (!adText) {
       throw createHttpError(400, "INVALID_AD_TEXT", "adText is required");
     }
 
     if (payload.campaignId) {
+      const existingCampRes = await client.query(
+        `SELECT id, targeting
+         FROM ${Tables.CAMPAIGNS}
+         WHERE id = $1 AND advertiser_id = $2
+         FOR UPDATE`,
+        [campaignId, cleanUserId]
+      );
+      if (existingCampRes.rows.length === 0) {
+        throw createHttpError(404, "CAMPAIGN_NOT_FOUND", "Campaign not found for this user");
+      }
+
+      const mergedTargeting = mergeChannelIntoTargeting(
+        existingCampRes.rows[0].targeting,
+        cleanChannelId
+      );
+
       const campRes = await client.query(
         `UPDATE ${Tables.CAMPAIGNS}
          SET budget_usd = COALESCE(budget_usd, 0) + $2,
              remaining_budget_usd = COALESCE(remaining_budget_usd, 0) + $2,
-             status = $3,
-             updated_at = $4
-         WHERE id = $1 AND advertiser_id = $5
+             targeting = $3::jsonb,
+             status = $4,
+             updated_at = $5
+         WHERE id = $1 AND advertiser_id = $6
          RETURNING id, status, budget_usd, remaining_budget_usd`,
         [
           campaignId,
           amountUsd,
+          JSON.stringify(mergedTargeting),
           CAMPAIGN_STATUS.ACTIVE,
           nowMs,
           cleanUserId
@@ -238,7 +353,7 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
           buttonText,
           buttonUrl,
           amountUsd,
-          targetingJson,
+          JSON.stringify(targetingObj),
           CAMPAIGN_STATUS.ACTIVE,
           nowMs
         ]
@@ -270,11 +385,14 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
       ok: true,
       campaignId,
       transactionId,
+      internalTransferId,
+      internalTransferUsd,
       idempotencyKey: cleanKey,
       amountCents: budgetCents,
       amountUsd,
       balanceBeforeUsd,
       balanceAfterUsd,
+      availableEarningsAfterUsd: centsToUsd(nextEarningsCents),
       status: CAMPAIGN_STATUS.ACTIVE
     };
 
@@ -292,7 +410,7 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
       [
         cleanKey,
         cleanUserId,
-        payload.channelId ? String(payload.channelId).trim() : null,
+        cleanChannelId || null,
         campaignId,
         transactionId,
         budgetCents,
@@ -311,17 +429,17 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
       userId: cleanUserId,
       campaignId,
       transactionId,
+      internalTransferId,
+      internalTransferUsd,
       amountUsd,
       balanceAfterUsd
     };
 
-    if (postCommitNotification && notifyAdPurchase) {
-      setImmediate(() => {
-        Promise.resolve(notifyAdPurchase(postCommitNotification)).catch((notifErr) => {
-          console.warn("[TG Ads Notification Warning]:", notifErr?.message || notifErr);
-        });
+    setImmediate(() => {
+      dispatchPostCommitNotification(postCommitNotification).catch((notifErr) => {
+        console.warn("[TG Ads Notification Warning]:", notifErr?.message || notifErr);
       });
-    }
+    });
 
     return {
       idempotentReplay: false,
