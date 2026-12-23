@@ -1,6 +1,7 @@
 // services/publisherAdPurchaseService.js
 import crypto from "crypto";
 import { withTransaction, Tables } from "../config/neonConfig.js";
+import { dispatchCampaign } from "./campaignService.js";
 import {
   CAMPAIGN_STATUS,
   CAMPAIGN_FORMATS,
@@ -73,6 +74,36 @@ function isValidTargetUrl(value) {
   }
 }
 
+function collectChannelIds(payload = {}) {
+  const candidates = [];
+  const listSources = [
+    payload.specificChannelIds,
+    payload.selectedChannelIds,
+    payload.channelIds
+  ];
+
+  for (const list of listSources) {
+    if (Array.isArray(list)) {
+      candidates.push(...list);
+    }
+  }
+
+  if (payload.channelId != null) {
+    candidates.push(payload.channelId);
+  }
+
+  const seen = new Set();
+  const result = [];
+  for (const item of candidates) {
+    if (item == null) continue;
+    const val = String(item).trim();
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    result.push(val);
+  }
+  return result;
+}
+
 function normalizePurchasePayload(payload = {}) {
   const adFormat = normalizeCampaignFormat(
     payload.adFormat || CAMPAIGN_FORMATS.STANDARD
@@ -141,8 +172,11 @@ function normalizePurchasePayload(payload = {}) {
     }
   }
 
+  const collectedChannelIds = collectChannelIds(payload);
+
   return {
     channelId: payload.channelId ? String(payload.channelId).trim() : null,
+    specificChannelIds: collectedChannelIds,
     adFormat,
     title,
     adText,
@@ -205,6 +239,7 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
   const normalized = normalizePurchasePayload(payload);
   const {
     channelId,
+    specificChannelIds,
     adFormat,
     title,
     adText,
@@ -228,6 +263,8 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
 
   const amountUsd = centsToUsd(amountCents);
   const requestHash = computeRequestHash(normalized);
+
+  let campaignStatus = CAMPAIGN_STATUS.ACTIVE;
 
   const purchaseResult = await withTransaction(async (client) => {
     // 1. فحص Idempotency أولاً قبل أي قفل أو خصم
@@ -323,14 +360,14 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
     const transactionId = `tx_${nowMs}_${crypto.randomBytes(4).toString("hex")}`;
     const purchaseId = `pap_${nowMs}_${crypto.randomBytes(4).toString("hex")}`;
 
-    const campaignStatus =
+    campaignStatus =
       scheduleType === "scheduled" && scheduledAt
         ? CAMPAIGN_STATUS.SCHEDULED
         : CAMPAIGN_STATUS.ACTIVE;
 
     const rewardCalc = calculateBudgetReward(amountUsd, 0, false);
     const targetingObj = {
-      specificChannelIds: channelId ? [channelId] : [],
+      specificChannelIds,
       languages: normalized.languages,
       categories: normalized.categories,
       openTargeting: normalized.openTargeting
@@ -452,7 +489,21 @@ export async function purchasePublisherAd({ userId, idempotencyKey, payload = {}
     return responsePayload;
   });
 
-  // 8. إرسال الإشعار بعد COMMIT فقط (وليس عند إعادة الطلب المكرر)
+  // 8. إرسال الحملة بعد COMMIT فقط (وليس عند إعادة الطلب المكرر)
+  if (!purchaseResult.idempotentReplay && campaignStatus === CAMPAIGN_STATUS.ACTIVE) {
+    try {
+      const dispatchResult = await dispatchCampaign(purchaseResult.campaignId);
+      purchaseResult.dispatch = dispatchResult;
+    } catch (err) {
+      console.warn("[TG Ads Post-Commit Dispatch Warning]:", err?.message || err);
+      purchaseResult.dispatch = {
+        ok: false,
+        error: err?.message || String(err)
+      };
+    }
+  }
+
+  // 9. إرسال الإشعار بعد COMMIT فقط (وليس عند إعادة الطلب المكرر)
   if (!purchaseResult.idempotentReplay) {
     await sendPostCommitNotification(cleanUserId, purchaseResult);
   }
