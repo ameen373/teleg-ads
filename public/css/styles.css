@@ -436,12 +436,15 @@ small[dir="ltr"],
   display: none !important;
 }
 
-/* Targeted UI Header, Wallet Top Refresh & Legacy Budget Reward Trigger Hide Rules */
+/* Targeted UI Header, Registered Channels Button & Legacy Budget Reward Trigger Hide Rules */
+#channels-section-header,
 #channels-section-header.ui-hidden-header,
 #referral-section-header.ui-hidden-header,
 #wallet-section-header.ui-hidden-header,
 #refreshWalletBtn.ui-hidden-header,
 #refreshBudgetRewardsBtn,
+#btn-toggle-my-channels,
+#section-channels [data-action="my-channels"],
 .budget-reward-collapsible .budget-reward-chevron,
 .budget-reward-collapsible .budget-reward-toggle,
 .budget-reward-collapsible:not(.is-open) {
@@ -454,9 +457,16 @@ small[dir="ltr"],
 #section-channels .channel-actions,
 #section-channels .channels-actions,
 #section-channels #btn-add-channel,
-#section-channels #btn-my-channels,
-#section-channels [data-action="add-channel"],
-#section-channels [data-action="my-channels"] {
+#section-channels #btn-open-add-channel,
+#section-channels [data-action="add-channel"] {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+/* Keep registered channels list visible even if toggle logic touches it */
+#section-channels #my-channels-panel,
+#section-channels #my-channels-list {
   display: flex !important;
   opacity: 1 !important;
   visibility: visible !important;
@@ -543,6 +553,13 @@ small[dir="ltr"],
   opacity: 1 !important;
   visibility: visible !important;
   min-width: 0;
+}
+
+/* Re-enforce hidden elements after hard-lock rules */
+#channels-section-header,
+#btn-toggle-my-channels,
+#section-channels [data-action="my-channels"] {
+  display: none !important;
 }
 
 /* =========================================================
