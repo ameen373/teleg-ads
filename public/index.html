@@ -523,25 +523,24 @@
           <button id="refreshWalletBtn" class="secondary-btn btn-sm ui-hidden-header" type="button" data-i18n="refreshNow">Refresh</button>
         </div>
 
-        <!-- 1. بطاقتا الأرصدة اللحظية فقط: قيد التحرير (قابلة للنقر) + الرصيد الموحد -->
-        <div class="stats-grid compact-grid two-col-grid" id="wallet-summary-grid">
+        <!-- 1. بطاقة الرصيد الرئيسية الموحدة + شارة قيد التحرير القابلة للنقر -->
+        <div id="wallet-summary-grid">
+          <div class="profile-hero-card glass-panel animate-float wallet-hero-card">
+            <span class="wallet-hero-label" data-i18n="unifiedBalance">Balance</span>
+            <strong class="wallet-hero-value highlight-success" id="statBalanceUsd">$0.00</strong>
+          </div>
+
           <button
             id="btn-open-pending-release-modal"
-            class="stat-card glass-panel ripple"
+            class="wallet-pending-chip glass-panel ripple"
             type="button"
             data-action="open-pending-release-modal"
             aria-haspopup="dialog"
             aria-controls="pending-release-modal"
-            style="text-align:inherit; cursor:pointer;"
           >
-            <span class="stat-label" data-i18n="pendingEarnings">Pending Release (Within 24h)</span>
-            <strong class="stat-value highlight-warning" id="statPendingEarningsUsd">$0.00</strong>
+            <span class="wallet-pending-label" data-i18n="pendingEarnings">Pending Release (Within 24h)</span>
+            <strong class="wallet-pending-value highlight-warning" id="statPendingEarningsUsd">$0.00</strong>
           </button>
-
-          <div class="stat-card glass-panel">
-            <span class="stat-label" data-i18n="unifiedBalance">Balance</span>
-            <strong class="stat-value highlight-success" id="statBalanceUsd">$0.00</strong>
-          </div>
         </div>
 
         <!-- 2. شريط الأزرار الرئيسي (شحن ➕ / سحب ➖) -->
