@@ -549,14 +549,12 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
 
   toggleBudgetRewardCard(false);
 
-  const handleToggleAndScroll = () => {
+  const handleBudgetRewardToggle = () => {
     const isNowOpen = toggleBudgetRewardCard();
     if (isNowOpen) {
       openWalletActionPanel(null);
       const card = document.getElementById("wallet-budget-rewards-card");
-      if (card) {
-        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
+      card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   };
 
@@ -565,7 +563,7 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
       if (refreshBtn && (event.target === refreshBtn || refreshBtn.contains(event.target))) {
         return;
       }
-      handleToggleAndScroll();
+      handleBudgetRewardToggle();
     });
 
     toggleBtn.addEventListener("keydown", (event) => {
@@ -574,7 +572,7 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
         return;
       }
       event.preventDefault();
-      handleToggleAndScroll();
+      handleBudgetRewardToggle();
     });
   }
 
@@ -584,9 +582,7 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
       toggleBudgetRewardCard(true);
       openWalletActionPanel(null);
       const card = document.getElementById("wallet-budget-rewards-card");
-      if (card) {
-        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
+      card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       if (typeof triggerRefresh === "function") {
         triggerRefresh().catch(() => {});
       }
