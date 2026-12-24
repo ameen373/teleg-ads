@@ -3150,7 +3150,7 @@ html[dir="ltr"] .bottom-nav {
    ========================================================= */
 @media (max-width: 480px) {
   .inline-two,
-  .wallet-primary-actions:not(.wallet-actions-row),
+  .wallet-primary-actions:not(.wallet-actions-row):not(.wallet-actions-card .wallet-primary-actions),
   .wallet-history-actions,
   #channel-detail-content .stats-grid {
     grid-template-columns: 1fr;
@@ -3191,7 +3191,7 @@ html[dir="ltr"] .bottom-nav {
 }
 
 /* =========================================================
-   16. WALLET UNIFIED ACTIONS CARD (3-COLUMN HORIZONTAL ROW)
+   16. UNIFIED HORIZONTAL WALLET ACTION CARD
    ========================================================= */
 .wallet-actions-card {
   border-radius: var(--radius-lg);
@@ -3203,10 +3203,11 @@ html[dir="ltr"] .bottom-nav {
   box-shadow: var(--shadow-md);
 }
 
-.wallet-actions-card .wallet-primary-actions.wallet-actions-row {
+.wallet-actions-card .wallet-primary-actions,
+.wallet-actions-card .wallet-actions-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 0;
   width: 100%;
 }
@@ -3252,12 +3253,21 @@ html[dir="ltr"] .bottom-nav {
   box-shadow: 0 6px 18px rgba(245, 158, 11, 0.2);
 }
 
+#wallet-budget-rewards-card > .budget-reward-toggle {
+  display: none !important;
+}
+
+#wallet-budget-rewards-body:not(.hidden) {
+  display: block;
+}
+
 @media (max-width: 480px) {
   .wallet-actions-card {
     padding: 10px;
   }
 
-  .wallet-actions-card .wallet-primary-actions.wallet-actions-row {
+  .wallet-actions-card .wallet-primary-actions,
+  .wallet-actions-card .wallet-actions-row {
     gap: 8px;
   }
 
