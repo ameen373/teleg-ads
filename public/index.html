@@ -575,243 +575,245 @@
           </button>
         </div>
 
-        <!-- 3A. لوحة الشحن المنظمة (مخفية حتى الضغط على زر الشحن) -->
-        <div id="wallet-deposit-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
-          <div class="panel-header">
-            <div class="row-gap">
-              <h3 data-i18n="depositTitle">Deposit via USDT - BEP20</h3>
-              <span class="status-pill status-approved">BEP20</span>
-            </div>
-            <div class="row-gap">
-              <button id="openDepositInstructionsBtn" class="secondary-btn btn-sm" type="button" data-i18n="depositInstructionsBtn">
-                Guide
-              </button>
-              <button id="btn-close-deposit-panel" class="close-btn" type="button" data-wallet-panel-close="deposit" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
-            </div>
-          </div>
+        <!-- 3. حاوية القوائم القابلة للطي المتتالية (الشحن / السحب / المكافأة) -->
+        <div class="wallet-accordion-stack">
+          <!-- 3A. بطاقة الشحن القابلة للطي -->
+          <div id="wallet-deposit-accordion" class="wallet-accordion-card">
+            <div id="wallet-deposit-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
+              <div class="panel-header">
+                <div class="row-gap">
+                  <h3 data-i18n="depositTitle">Deposit via USDT - BEP20</h3>
+                  <span class="status-pill status-approved">BEP20</span>
+                </div>
+                <div class="row-gap">
+                  <button id="openDepositInstructionsBtn" class="secondary-btn btn-sm" type="button" data-i18n="depositInstructionsBtn">
+                    Guide
+                  </button>
+                  <button id="btn-close-deposit-panel" class="close-btn" type="button" data-wallet-panel-close="deposit" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
+                </div>
+              </div>
 
-          <div class="wallet-steps-guide">
-            <div class="wallet-step-badge">
-              <span class="step-num">1</span>
-              <span data-i18n="depositStep1Short">Copy BEP20 deposit address & send min $10.00 USDT</span>
-            </div>
-            <div class="wallet-step-badge">
-              <span class="step-num">2</span>
-              <span data-i18n="depositStep2Short">Enter exact USD amount & TXID hash below for verification</span>
-            </div>
-          </div>
+              <div class="wallet-steps-guide">
+                <div class="wallet-step-badge">
+                  <span class="step-num">1</span>
+                  <span data-i18n="depositStep1Short">Copy BEP20 deposit address & send min $10.00 USDT</span>
+                </div>
+                <div class="wallet-step-badge">
+                  <span class="step-num">2</span>
+                  <span data-i18n="depositStep2Short">Enter exact USD amount & TXID hash below for verification</span>
+                </div>
+              </div>
 
-          <div class="form-group">
-            <label for="depositAddressInput" data-i18n="depositWalletAddressLabel">Official Deposit Address (USDT - BEP20)</label>
-            <div class="copy-box">
-              <input type="text" id="depositAddressInput" class="modern-input" readonly value="0xf9278f55585a0e6e35f12299493134056f2f19b0" />
-              <button id="copyDepositAddressBtn" class="primary-btn btn-sm" type="button" data-i18n="copyAddress">Copy Address</button>
-            </div>
-            <p class="muted-note" data-i18n="minDepositNote">Minimum deposit: $10.00 via USDT - BEP20 only.</p>
-          </div>
-
-          <form id="depositForm" class="form-stack">
-            <div class="two-col-grid form-group-reset">
               <div class="form-group">
-                <label for="depositAmountInput" data-i18n="depositAmountLabel">Amount (USD) - Min $10.00</label>
-                <input type="number" id="depositAmountInput" class="modern-input" step="0.01" min="10" required data-i18n-placeholder="placeholder_budget" placeholder="10.00" />
+                <label for="depositAddressInput" data-i18n="depositWalletAddressLabel">Official Deposit Address (USDT - BEP20)</label>
+                <div class="copy-box">
+                  <input type="text" id="depositAddressInput" class="modern-input" readonly value="0xf9278f55585a0e6e35f12299493134056f2f19b0" />
+                  <button id="copyDepositAddressBtn" class="primary-btn btn-sm" type="button" data-i18n="copyAddress">Copy Address</button>
+                </div>
+                <p class="muted-note" data-i18n="minDepositNote">Minimum deposit: $10.00 via USDT - BEP20 only.</p>
               </div>
-              <div class="form-group">
-                <label for="depositTxidInput" data-i18n="txidLabel">Transaction ID (TXID)</label>
-                <input type="text" id="depositTxidInput" class="modern-input" required data-i18n-placeholder="txidPlaceholder" placeholder="0x..." />
-              </div>
-            </div>
-            <button type="submit" class="primary-btn full-width" data-i18n="submitDeposit">Submit Deposit for Review</button>
-          </form>
-        </div>
 
-        <!-- 3B. لوحة السحب المنظمة (مخفية حتى الضغط على زر السحب) -->
-        <div id="wallet-withdraw-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
-          <div class="panel-header">
-            <div class="row-gap">
-              <h3 data-i18n="withdrawTitle">Withdraw via USDT - TRC20</h3>
-              <span class="status-pill status-paused">TRC20</span>
+              <form id="depositForm" class="form-stack">
+                <div class="two-col-grid form-group-reset">
+                  <div class="form-group">
+                    <label for="depositAmountInput" data-i18n="depositAmountLabel">Amount (USD) - Min $10.00</label>
+                    <input type="number" id="depositAmountInput" class="modern-input" step="0.01" min="10" required data-i18n-placeholder="placeholder_budget" placeholder="10.00" />
+                  </div>
+                  <div class="form-group">
+                    <label for="depositTxidInput" data-i18n="txidLabel">Transaction ID (TXID)</label>
+                    <input type="text" id="depositTxidInput" class="modern-input" required data-i18n-placeholder="txidPlaceholder" placeholder="0x..." />
+                  </div>
+                </div>
+                <button type="submit" class="primary-btn full-width" data-i18n="submitDeposit">Submit Deposit for Review</button>
+              </form>
+
+              <div class="wallet-history-actions row-gap mt-12" role="group" data-i18n-aria-label="walletHistoryAriaLabel" aria-label="Deposit History Control">
+                <button
+                  id="btn-show-deposits-history"
+                  class="secondary-btn full-width"
+                  type="button"
+                  data-wallet-history-trigger="deposits"
+                  aria-expanded="false"
+                  aria-controls="wallet-deposits-history-panel"
+                >
+                  <span data-i18n="btnShowDepositsHistory">📥 Deposits History</span>
+                </button>
+              </div>
+
+              <div id="wallet-deposits-history-panel" class="collapsible-panel wallet-history-panel card glass-panel hidden">
+                <div class="panel-header">
+                  <h3 data-i18n="depositsHistoryTitle">Deposits History (USDT - BEP20)</h3>
+                  <button
+                    id="btn-close-deposits-history"
+                    class="close-btn"
+                    type="button"
+                    data-wallet-history-close="deposits"
+                    data-i18n-aria-label="closeAriaLabel"
+                    aria-label="Close"
+                  >✕</button>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th data-i18n="colAmount">Amount</th>
+                        <th data-i18n="colTxid">TXID</th>
+                        <th data-i18n="colStatus">Status</th>
+                        <th data-i18n="colDate">Joined Date</th>
+                      </tr>
+                    </thead>
+                    <tbody id="depositsHistoryBody"></tbody>
+                  </table>
+                </div>
+              </div>
             </div>
-            <button id="btn-close-withdraw-panel" class="close-btn" type="button" data-wallet-panel-close="withdraw" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
           </div>
 
-          <div class="wallet-steps-guide">
-            <div class="wallet-step-badge">
-              <span class="step-num">1</span>
-              <span data-i18n="withdrawStep1Short">Save your personal USDT - TRC20 receiving wallet address</span>
-            </div>
-            <div class="wallet-step-badge">
-              <span class="step-num">2</span>
-              <span data-i18n="withdrawStep2Short">Request withdrawal (Min $30.00 • $3.00 network fee • 24h release rule)</span>
+          <!-- 3B. بطاقة السحب القابلة للطي -->
+          <div id="wallet-withdraw-accordion" class="wallet-accordion-card">
+            <div id="wallet-withdraw-panel" class="collapsible-panel wallet-operation-panel hidden glass-panel">
+              <div class="panel-header">
+                <div class="row-gap">
+                  <h3 data-i18n="withdrawTitle">Withdraw via USDT - TRC20</h3>
+                  <span class="status-pill status-paused">TRC20</span>
+                </div>
+                <button id="btn-close-withdraw-panel" class="close-btn" type="button" data-wallet-panel-close="withdraw" data-i18n-aria-label="closeAriaLabel" aria-label="Close">✕</button>
+              </div>
+
+              <div class="wallet-steps-guide">
+                <div class="wallet-step-badge">
+                  <span class="step-num">1</span>
+                  <span data-i18n="withdrawStep1Short">Save your personal USDT - TRC20 receiving wallet address</span>
+                </div>
+                <div class="wallet-step-badge">
+                  <span class="step-num">2</span>
+                  <span data-i18n="withdrawStep2Short">Request withdrawal (Min $30.00 • $3.00 network fee • 24h release rule)</span>
+                </div>
+              </div>
+
+              <form id="saveTrc20Form" class="form-stack inline-form">
+                <div class="form-group flex-1 form-group-reset">
+                  <label for="trc20AddressInput" data-i18n="trc20AddressLabel">USDT - TRC20 Wallet Address</label>
+                  <input type="text" id="trc20AddressInput" class="modern-input" data-i18n-placeholder="trc20Placeholder" placeholder="T..." />
+                </div>
+                <button type="submit" class="secondary-btn btn-align-end" data-i18n="saveAddressBtn">Save / Update</button>
+              </form>
+
+              <hr class="divider" />
+
+              <form id="withdrawForm" class="form-stack">
+                <div class="form-group">
+                  <label for="withdrawAmountInput" data-i18n="withdrawAmountLabel">Withdraw Amount (USD) - Min $30.00</label>
+                  <input type="number" id="withdrawAmountInput" class="modern-input" step="0.01" min="30" required placeholder="30.00" />
+                </div>
+                <div class="fee-preview">
+                  <span>
+                    <span data-i18n="withdrawalFeeLabel">Fee:</span>
+                    <strong data-i18n="withdrawalFeeValue">$3.00</strong>
+                  </span>
+                  <span>
+                    <span data-i18n="netReceiveLabel">Net Receive:</span>
+                    <strong id="withdrawNetPreview" class="highlight-success" data-i18n="defaultZeroUsd">$0.00</strong>
+                  </span>
+                </div>
+                <button type="submit" class="primary-btn full-width" data-i18n="submitWithdraw">Confirm Withdrawal</button>
+              </form>
+
+              <div class="wallet-history-actions row-gap mt-12" role="group" data-i18n-aria-label="walletHistoryAriaLabel" aria-label="Withdrawal History Control">
+                <button
+                  id="btn-show-withdrawals-history"
+                  class="secondary-btn full-width"
+                  type="button"
+                  data-wallet-history-trigger="withdrawals"
+                  aria-expanded="false"
+                  aria-controls="wallet-withdrawals-history-panel"
+                >
+                  <span data-i18n="btnShowWithdrawalsHistory">📤 Withdrawals History</span>
+                </button>
+              </div>
+
+              <div id="wallet-withdrawals-history-panel" class="collapsible-panel wallet-history-panel card glass-panel hidden">
+                <div class="panel-header">
+                  <h3 data-i18n="withdrawalsHistoryTitle">Withdrawals History (USDT - TRC20)</h3>
+                  <button
+                    id="btn-close-withdrawals-history"
+                    class="close-btn"
+                    type="button"
+                    data-wallet-history-close="withdrawals"
+                    data-i18n-aria-label="closeAriaLabel"
+                    aria-label="Close"
+                  >✕</button>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th data-i18n="colAmount">Amount</th>
+                        <th data-i18n="colNet">Net</th>
+                        <th data-i18n="colAddress">Address</th>
+                        <th data-i18n="colStatus">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody id="withdrawalsHistoryBody"></tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
 
-          <form id="saveTrc20Form" class="form-stack inline-form">
-            <div class="form-group flex-1 form-group-reset">
-              <label for="trc20AddressInput" data-i18n="trc20AddressLabel">USDT - TRC20 Wallet Address</label>
-              <input type="text" id="trc20AddressInput" class="modern-input" data-i18n-placeholder="trc20Placeholder" placeholder="T..." />
-            </div>
-            <button type="submit" class="secondary-btn btn-align-end" data-i18n="saveAddressBtn">Save / Update</button>
-          </form>
-
-          <hr class="divider" />
-
-          <form id="withdrawForm" class="form-stack">
-            <div class="form-group">
-              <label for="withdrawAmountInput" data-i18n="withdrawAmountLabel">Withdraw Amount (USD) - Min $30.00</label>
-              <input type="number" id="withdrawAmountInput" class="modern-input" step="0.01" min="30" required placeholder="30.00" />
-            </div>
-            <div class="fee-preview">
-              <span>
-                <span data-i18n="withdrawalFeeLabel">Fee:</span>
-                <strong data-i18n="withdrawalFeeValue">$3.00</strong>
-              </span>
-              <span>
-                <span data-i18n="netReceiveLabel">Net Receive:</span>
-                <strong id="withdrawNetPreview" class="highlight-success" data-i18n="defaultZeroUsd">$0.00</strong>
-              </span>
-            </div>
-            <button type="submit" class="primary-btn full-width" data-i18n="submitWithdraw">Confirm Withdrawal</button>
-          </form>
-        </div>
-
-        <!-- 3C. بطاقة مكافآت استهلاك ميزانية الحملات الإعلانية (قابلة للطي ومطوية افتراضياً) -->
-        <div id="wallet-budget-rewards-card" class="card glass-panel mb-12 budget-reward-collapsible" data-collapsible-card="budget-rewards">
-          <div
-            id="btn-toggle-budget-rewards-card"
-            class="panel-header budget-reward-toggle"
-            role="button"
-            tabindex="0"
-            aria-expanded="false"
-            aria-controls="wallet-budget-rewards-body"
-            data-budget-rewards-toggle="true"
-          >
-            <div class="budget-reward-heading">
-              <h3 class="card-title" data-i18n="budgetRewardCardTitle">Budget Reward</h3>
-              <span class="budget-reward-chevron" aria-hidden="true">⌄</span>
-            </div>
-            <button id="refreshBudgetRewardsBtn" class="secondary-btn btn-sm" type="button" data-i18n="refreshBtn">
-              Refresh
-            </button>
-          </div>
-
-          <div id="wallet-budget-rewards-body" class="collapsible-body hidden">
-            <p class="muted-note mb-12" data-i18n="budgetRewardsSubtitle">
-              Claim an extra reward added to your balance after completing your ad campaign budget consumption.
-            </p>
-
-            <div class="wallet-steps-guide mb-12">
-              <div class="wallet-step-badge">
-                <span class="step-num">5%</span>
-                <span data-i18n="budgetRewardTier1">Budget under $100 → 5% reward</span>
-              </div>
-              <div class="wallet-step-badge">
-                <span class="step-num">10%</span>
-                <span data-i18n="budgetRewardTier2">Budget from $100 to $999 → 10% reward</span>
-              </div>
-              <div class="wallet-step-badge">
-                <span class="step-num">20%</span>
-                <span data-i18n="budgetRewardTier3">Budget $1,000 or more → 20% reward</span>
+          <!-- 3C. بطاقة مكافآت استهلاك ميزانية الحملات الإعلانية (قابلة للطي ومطوية افتراضياً) -->
+          <div id="wallet-budget-rewards-card" class="card glass-panel mb-12 budget-reward-collapsible" data-collapsible-card="budget-rewards">
+            <div
+              id="btn-toggle-budget-rewards-card"
+              class="panel-header budget-reward-toggle"
+              role="button"
+              tabindex="0"
+              aria-expanded="false"
+              aria-controls="wallet-budget-rewards-body"
+              data-budget-rewards-toggle="true"
+            >
+              <div class="budget-reward-heading">
+                <h3 class="card-title" data-i18n="budgetRewardCardTitle">Budget Reward</h3>
               </div>
             </div>
 
-            <div class="stats-grid compact-grid mb-12">
-              <div class="stat-card glass-panel">
-                <span class="stat-label" data-i18n="budgetRewardsPendingLabel">Pending Rewards</span>
-                <strong class="stat-value highlight-warning" id="budgetRewardsPendingAmount">$0.00</strong>
+            <div id="wallet-budget-rewards-body" class="collapsible-body hidden">
+              <p class="muted-note mb-12" data-i18n="budgetRewardsSubtitle">
+                Claim an extra reward added to your balance after completing your ad campaign budget consumption.
+              </p>
+
+              <div class="wallet-steps-guide mb-12">
+                <div class="wallet-step-badge">
+                  <span class="step-num">5%</span>
+                  <span data-i18n="budgetRewardTier1">Budget under $100 → 5% reward</span>
+                </div>
+                <div class="wallet-step-badge">
+                  <span class="step-num">10%</span>
+                  <span data-i18n="budgetRewardTier2">Budget from $100 to $999 → 10% reward</span>
+                </div>
+                <div class="wallet-step-badge">
+                  <span class="step-num">20%</span>
+                  <span data-i18n="budgetRewardTier3">Budget $1,000 or more → 20% reward</span>
+                </div>
               </div>
-              <div class="stat-card glass-panel">
-                <span class="stat-label" data-i18n="budgetRewardsClaimableLabel">Claimable Now</span>
-                <strong class="stat-value highlight-success" id="budgetRewardsClaimableAmount">$0.00</strong>
+
+              <div class="stats-grid compact-grid mb-12">
+                <div class="stat-card glass-panel">
+                  <span class="stat-label" data-i18n="budgetRewardsPendingLabel">Pending Rewards</span>
+                  <strong class="stat-value highlight-warning" id="budgetRewardsPendingAmount">$0.00</strong>
+                </div>
+                <div class="stat-card glass-panel">
+                  <span class="stat-label" data-i18n="budgetRewardsClaimableLabel">Claimable Now</span>
+                  <strong class="stat-value highlight-success" id="budgetRewardsClaimableAmount">$0.00</strong>
+                </div>
+                <div class="stat-card glass-panel">
+                  <span class="stat-label" data-i18n="budgetRewardsClaimedLabel">Previously Claimed</span>
+                  <strong class="stat-value" id="budgetRewardsClaimedAmount">$0.00</strong>
+                </div>
               </div>
-              <div class="stat-card glass-panel">
-                <span class="stat-label" data-i18n="budgetRewardsClaimedLabel">Previously Claimed</span>
-                <strong class="stat-value" id="budgetRewardsClaimedAmount">$0.00</strong>
-              </div>
+
+              <div id="budgetRewardsContainer"></div>
             </div>
-
-            <div id="budgetRewardsContainer"></div>
-          </div>
-        </div>
-
-        <!-- 4. أزرار عرض سجلات الإيداعات والسحوبات عند الطلب فقط -->
-        <div class="wallet-history-actions row-gap" role="group" data-i18n-aria-label="walletHistoryAriaLabel" aria-label="Wallet History Controls">
-          <button
-            id="btn-show-deposits-history"
-            class="secondary-btn full-width"
-            type="button"
-            data-wallet-history-trigger="deposits"
-            aria-expanded="false"
-            aria-controls="wallet-deposits-history-panel"
-          >
-            <span data-i18n="btnShowDepositsHistory">📥 Deposits History</span>
-          </button>
-
-          <button
-            id="btn-show-withdrawals-history"
-            class="secondary-btn full-width"
-            type="button"
-            data-wallet-history-trigger="withdrawals"
-            aria-expanded="false"
-            aria-controls="wallet-withdrawals-history-panel"
-          >
-            <span data-i18n="btnShowWithdrawalsHistory">📤 Withdrawals History</span>
-          </button>
-        </div>
-
-        <!-- 5A. حاوية سجلات الإيداعات (مخفية افتراضياً) -->
-        <div id="wallet-deposits-history-panel" class="collapsible-panel wallet-history-panel card glass-panel hidden">
-          <div class="panel-header">
-            <h3 data-i18n="depositsHistoryTitle">Deposits History (USDT - BEP20)</h3>
-            <button
-              id="btn-close-deposits-history"
-              class="close-btn"
-              type="button"
-              data-wallet-history-close="deposits"
-              data-i18n-aria-label="closeAriaLabel"
-              aria-label="Close"
-            >✕</button>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th data-i18n="colAmount">Amount</th>
-                  <th data-i18n="colTxid">TXID</th>
-                  <th data-i18n="colStatus">Status</th>
-                  <th data-i18n="colDate">Joined Date</th>
-                </tr>
-              </thead>
-              <tbody id="depositsHistoryBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- 5B. حاوية سجلات السحوبات (مخفية افتراضياً) -->
-        <div id="wallet-withdrawals-history-panel" class="collapsible-panel wallet-history-panel card glass-panel hidden">
-          <div class="panel-header">
-            <h3 data-i18n="withdrawalsHistoryTitle">Withdrawals History (USDT - TRC20)</h3>
-            <button
-              id="btn-close-withdrawals-history"
-              class="close-btn"
-              type="button"
-              data-wallet-history-close="withdrawals"
-              data-i18n-aria-label="closeAriaLabel"
-              aria-label="Close"
-            >✕</button>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th data-i18n="colAmount">Amount</th>
-                  <th data-i18n="colNet">Net</th>
-                  <th data-i18n="colAddress">Address</th>
-                  <th data-i18n="colStatus">Status</th>
-                </tr>
-              </thead>
-              <tbody id="withdrawalsHistoryBody"></tbody>
-            </table>
           </div>
         </div>
       </section>
