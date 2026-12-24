@@ -439,6 +439,7 @@ small[dir="ltr"],
 /* Targeted UI Header, Registered Channels Button & Legacy Budget Reward Trigger Hide Rules */
 #channels-section-header,
 #channels-section-header.ui-hidden-header,
+#section-campaigns .section-header > h2[data-i18n="nav_promotion_heading"],
 #referral-section-header.ui-hidden-header,
 #wallet-section-header.ui-hidden-header,
 #refreshWalletBtn.ui-hidden-header,
@@ -557,6 +558,7 @@ small[dir="ltr"],
 
 /* Re-enforce hidden elements after hard-lock rules */
 #channels-section-header,
+#section-campaigns .section-header > h2[data-i18n="nav_promotion_heading"],
 #btn-toggle-my-channels,
 #section-channels [data-action="my-channels"] {
   display: none !important;
