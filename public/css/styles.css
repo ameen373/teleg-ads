@@ -3150,7 +3150,7 @@ html[dir="ltr"] .bottom-nav {
    ========================================================= */
 @media (max-width: 480px) {
   .inline-two,
-  .wallet-primary-actions,
+  .wallet-primary-actions:not(.wallet-actions-row),
   .wallet-history-actions,
   #channel-detail-content .stats-grid {
     grid-template-columns: 1fr;
@@ -3187,5 +3187,86 @@ html[dir="ltr"] .bottom-nav {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* =========================================================
+   16. WALLET UNIFIED ACTIONS CARD (3-COLUMN HORIZONTAL ROW)
+   ========================================================= */
+.wallet-actions-card {
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  margin-bottom: 14px;
+  background-color: var(--surface);
+  background-image: linear-gradient(180deg, var(--accent-soft), transparent 72%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-md);
+}
+
+.wallet-actions-card .wallet-primary-actions.wallet-actions-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 0;
+  width: 100%;
+}
+
+.wallet-actions-card .wallet-action-btn {
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 12px 8px;
+  min-width: 0;
+  border-radius: var(--radius-md);
+}
+
+.wallet-actions-card .wallet-action-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 1rem;
+}
+
+.wallet-actions-card .wallet-action-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.wallet-reward-btn .wallet-action-icon {
+  background: var(--warning-soft);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.wallet-reward-btn:hover,
+.wallet-reward-btn.active {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.2);
+}
+
+@media (max-width: 480px) {
+  .wallet-actions-card {
+    padding: 10px;
+  }
+
+  .wallet-actions-card .wallet-primary-actions.wallet-actions-row {
+    gap: 8px;
+  }
+
+  .wallet-actions-card .wallet-action-btn {
+    padding: 10px 6px;
+    gap: 5px;
+  }
+
+  .wallet-actions-card .wallet-action-label {
+    font-size: 0.76rem;
   }
 }
