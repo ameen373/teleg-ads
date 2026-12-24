@@ -436,13 +436,15 @@ small[dir="ltr"],
   display: none !important;
 }
 
-/* Targeted UI Header & Wallet Top Refresh Hide Rules (keep action buttons visible) */
+/* Targeted UI Header, Wallet Top Refresh & Legacy Budget Reward Trigger Hide Rules */
 #channels-section-header.ui-hidden-header,
 #referral-section-header.ui-hidden-header,
 #wallet-section-header.ui-hidden-header,
 #refreshWalletBtn.ui-hidden-header,
 #refreshBudgetRewardsBtn,
-.budget-reward-collapsible .budget-reward-chevron {
+.budget-reward-collapsible .budget-reward-chevron,
+.budget-reward-collapsible .budget-reward-toggle,
+.budget-reward-collapsible:not(.is-open) {
   display: none !important;
 }
 
