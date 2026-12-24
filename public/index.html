@@ -528,19 +528,18 @@
           <div class="profile-hero-card glass-panel animate-float wallet-hero-card">
             <span class="wallet-hero-label" data-i18n="unifiedBalance">Balance</span>
             <strong class="wallet-hero-value highlight-success" id="statBalanceUsd">$0.00</strong>
+            <button
+              id="btn-open-pending-release-modal"
+              class="wallet-pending-chip wallet-pending-inline glass-panel ripple"
+              type="button"
+              data-action="open-pending-release-modal"
+              aria-haspopup="dialog"
+              aria-controls="pending-release-modal"
+            >
+              <span class="wallet-pending-label" data-i18n="pendingEarnings">Pending Release (Within 24h)</span>
+              <strong class="wallet-pending-value highlight-warning" id="statPendingEarningsUsd">$0.00</strong>
+            </button>
           </div>
-
-          <button
-            id="btn-open-pending-release-modal"
-            class="wallet-pending-chip glass-panel ripple"
-            type="button"
-            data-action="open-pending-release-modal"
-            aria-haspopup="dialog"
-            aria-controls="pending-release-modal"
-          >
-            <span class="wallet-pending-label" data-i18n="pendingEarnings">Pending Release (Within 24h)</span>
-            <strong class="wallet-pending-value highlight-warning" id="statPendingEarningsUsd">$0.00</strong>
-          </button>
         </div>
 
         <!-- 2. شريط الأزرار الرئيسي (شحن ➕ / سحب ➖) -->
