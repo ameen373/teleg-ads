@@ -1282,6 +1282,55 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   outline-offset: 2px;
 }
 
+.wallet-pending-chip.wallet-pending-inline {
+  width: auto;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 9px 14px;
+  gap: 10px;
+  border-radius: 999px;
+  background: var(--glass-bg-strong);
+  border-color: rgba(245, 158, 11, 0.48);
+  box-shadow: var(--shadow-sm);
+  direction: inherit;
+}
+
+.wallet-pending-chip.wallet-pending-inline:hover {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+  box-shadow: 0 6px 16px rgba(245, 158, 11, 0.22);
+}
+
+.wallet-pending-chip.wallet-pending-inline .wallet-pending-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--warning-text);
+}
+
+.wallet-pending-chip.wallet-pending-inline .wallet-pending-value {
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+
+.wallet-pending-chip.wallet-pending-inline[data-pending-amount="0"] {
+  opacity: 0.86;
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+
+.wallet-pending-chip.wallet-pending-inline[data-pending-amount="0"] .wallet-pending-label {
+  color: var(--text-muted);
+}
+
+.wallet-pending-chip.wallet-pending-inline[data-pending-amount="0"]:hover {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--warning-soft);
+}
+
+.wallet-pending-chip.wallet-pending-inline[data-pending-amount="0"]:hover .wallet-pending-label {
+  color: var(--warning-text);
+}
+
 .wallet-pending-label {
   font-size: 0.88rem;
   font-weight: 700;
@@ -3055,6 +3104,11 @@ html[dir="ltr"] .bottom-nav {
 
   .wallet-pending-chip {
     padding: 12px 14px;
+  }
+
+  .wallet-pending-chip.wallet-pending-inline {
+    padding: 8px 12px;
+    gap: 8px;
   }
 }
 
