@@ -347,6 +347,7 @@ export function isValidTxid(txid) {
   const trimmed = txid.trim();
   return (
     /^(0x)?[0-9a-fA-F]{64}$/.test(trimmed) ||
+    /^[0-9]{6,32}$/.test(trimmed) ||
     /^[a-zA-Z0-9_-]{16,128}$/.test(trimmed)
   );
 }
