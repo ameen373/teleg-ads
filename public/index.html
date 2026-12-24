@@ -542,37 +542,44 @@
           </div>
         </div>
 
-        <!-- 2. شريط الأزرار الرئيسي (شحن ➕ / سحب ➖) -->
-        <div class="wallet-primary-actions" role="group" data-i18n-aria-label="walletActionsAriaLabel" aria-label="Wallet Actions">
-          <button
-            id="btn-toggle-deposit-panel"
-            class="wallet-action-btn wallet-deposit-btn ripple"
-            type="button"
-            data-wallet-panel-trigger="deposit"
-            aria-expanded="false"
-            aria-controls="wallet-deposit-panel"
-          >
-            <span class="wallet-action-icon">➕</span>
-            <div class="wallet-action-text">
-              <strong data-i18n="btnOpenDeposit">Deposit Funds</strong>
-              <small data-i18n="depositNetworkSub">USDT • BEP20</small>
-            </div>
-          </button>
+        <!-- 2. حاوية الأزرار الرئيسية الموحدة (شحن ➕ / سحب ➖ / مكافأة 🎁) -->
+        <div class="wallet-actions-card glass-panel">
+          <div class="wallet-primary-actions wallet-actions-row" role="group" data-i18n-aria-label="walletActionsAriaLabel" aria-label="Wallet Actions">
+            <button
+              id="btn-toggle-deposit-panel"
+              class="wallet-action-btn wallet-deposit-btn ripple"
+              type="button"
+              data-wallet-panel-trigger="deposit"
+              aria-expanded="false"
+              aria-controls="wallet-deposit-panel"
+            >
+              <span class="wallet-action-icon">➕</span>
+              <span class="wallet-action-label" data-i18n="btnOpenDepositShort">Deposit</span>
+            </button>
 
-          <button
-            id="btn-toggle-withdraw-panel"
-            class="wallet-action-btn wallet-withdraw-btn ripple"
-            type="button"
-            data-wallet-panel-trigger="withdraw"
-            aria-expanded="false"
-            aria-controls="wallet-withdraw-panel"
-          >
-            <span class="wallet-action-icon">➖</span>
-            <div class="wallet-action-text">
-              <strong data-i18n="btnOpenWithdraw">Withdraw Earnings</strong>
-              <small data-i18n="withdrawNetworkSub">USDT • TRC20</small>
-            </div>
-          </button>
+            <button
+              id="btn-toggle-withdraw-panel"
+              class="wallet-action-btn wallet-withdraw-btn ripple"
+              type="button"
+              data-wallet-panel-trigger="withdraw"
+              aria-expanded="false"
+              aria-controls="wallet-withdraw-panel"
+            >
+              <span class="wallet-action-icon">➖</span>
+              <span class="wallet-action-label" data-i18n="btnOpenWithdrawShort">Withdraw</span>
+            </button>
+
+            <button
+              id="btn-toggle-budget-rewards-card"
+              class="wallet-action-btn wallet-reward-btn ripple"
+              type="button"
+              aria-expanded="false"
+              aria-controls="wallet-budget-rewards-body"
+            >
+              <span class="wallet-action-icon">🎁</span>
+              <span class="wallet-action-label" data-i18n="budgetRewardShort">Rewards</span>
+            </button>
+          </div>
         </div>
 
         <!-- 3. حاوية القوائم القابلة للطي المتتالية (الشحن / السحب / المكافأة) -->
@@ -763,18 +770,8 @@
 
           <!-- 3C. بطاقة مكافآت استهلاك ميزانية الحملات الإعلانية (قابلة للطي ومطوية افتراضياً) -->
           <div id="wallet-budget-rewards-card" class="card glass-panel mb-12 budget-reward-collapsible" data-collapsible-card="budget-rewards">
-            <div
-              id="btn-toggle-budget-rewards-card"
-              class="panel-header budget-reward-toggle"
-              role="button"
-              tabindex="0"
-              aria-expanded="false"
-              aria-controls="wallet-budget-rewards-body"
-              data-budget-rewards-toggle="true"
-            >
-              <div class="budget-reward-heading">
-                <h3 class="card-title" data-i18n="budgetRewardCardTitle">Budget Reward</h3>
-              </div>
+            <div class="panel-header budget-reward-heading">
+              <h3 class="card-title" data-i18n="budgetRewardCardTitle">Budget Reward</h3>
             </div>
 
             <div id="wallet-budget-rewards-body" class="collapsible-body hidden">
