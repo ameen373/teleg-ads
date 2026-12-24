@@ -549,12 +549,23 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
 
   toggleBudgetRewardCard(false);
 
+  const handleToggleAndScroll = () => {
+    const isNowOpen = toggleBudgetRewardCard();
+    if (isNowOpen) {
+      openWalletActionPanel(null);
+      const card = document.getElementById("wallet-budget-rewards-card");
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+  };
+
   if (toggleBtn) {
     toggleBtn.addEventListener("click", (event) => {
       if (refreshBtn && (event.target === refreshBtn || refreshBtn.contains(event.target))) {
         return;
       }
-      toggleBudgetRewardCard();
+      handleToggleAndScroll();
     });
 
     toggleBtn.addEventListener("keydown", (event) => {
@@ -563,7 +574,7 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
         return;
       }
       event.preventDefault();
-      toggleBudgetRewardCard();
+      handleToggleAndScroll();
     });
   }
 
@@ -571,6 +582,11 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
     refreshBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       toggleBudgetRewardCard(true);
+      openWalletActionPanel(null);
+      const card = document.getElementById("wallet-budget-rewards-card");
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
       if (typeof triggerRefresh === "function") {
         triggerRefresh().catch(() => {});
       }
@@ -1034,6 +1050,10 @@ export function openWalletActionPanel(targetPanel = null) {
 
   const showDeposit = nextState === "deposit";
   const showWithdraw = nextState === "withdraw";
+
+  if (showDeposit || showWithdraw) {
+    toggleBudgetRewardCard(false);
+  }
 
   depositPanel.classList.toggle("hidden", !showDeposit);
   withdrawPanel.classList.toggle("hidden", !showWithdraw);
