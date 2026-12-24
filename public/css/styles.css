@@ -396,7 +396,9 @@ pre {
 .balance-value,
 .tx-right,
 .badge,
-.pill {
+.pill,
+.wallet-hero-value,
+.wallet-pending-value {
   font-variant-numeric: tabular-nums lining-nums;
   font-feature-settings: "tnum" 1, "lnum" 1;
 }
@@ -1204,38 +1206,99 @@ html[dir="rtl"] .feature-btn:hover .btn-arrow {
   margin-bottom: 16px;
 }
 
+/* Wallet Summary Stack (Single Hero Card + Pending Release Chip) */
 #wallet-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   margin-bottom: 16px;
+  width: 100%;
 }
 
-#btn-open-pending-release-modal {
-  cursor: pointer;
+.wallet-hero-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  margin-bottom: 0;
+  border-color: rgba(16, 185, 129, 0.35);
+  background-image: radial-gradient(circle at 50% 0%, var(--success-soft), transparent 70%);
+}
+
+.wallet-hero-label {
+  display: inline-block;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--success-text);
+  background: var(--success-soft);
+  border: 1px solid rgba(5, 150, 105, 0.35);
+  padding: 4px 14px;
+  border-radius: 999px;
+}
+
+.wallet-hero-value {
+  font-size: clamp(2rem, 6vw, 2.55rem);
+  font-weight: 900;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.wallet-pending-chip {
   width: 100%;
   appearance: none;
   -webkit-appearance: none;
-  position: relative;
-  border: 1px solid rgba(245, 158, 11, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: var(--radius-md);
   background: var(--surface);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: start;
+  box-shadow: var(--shadow-sm);
   transition: transform 0.14s var(--transition-smooth), border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
 
-#btn-open-pending-release-modal:hover {
+.wallet-pending-chip:hover {
   border-color: var(--warning);
   background: var(--warning-soft);
-  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.22);
-  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.2);
+  transform: translateY(-1px);
 }
 
-#btn-open-pending-release-modal:active {
-  transform: scale(0.97);
+.wallet-pending-chip:active {
+  transform: scale(0.98);
 }
 
-#btn-open-pending-release-modal:focus-visible {
+.wallet-pending-chip:focus-visible {
   outline: 2px solid var(--warning);
   outline-offset: 2px;
+}
+
+.wallet-pending-label {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallet-pending-value {
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1.2;
+  flex-shrink: 0;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 #pending-release-modal .modal-sheet {
@@ -2982,21 +3045,16 @@ html[dir="ltr"] .bottom-nav {
     grid-template-columns: 1fr;
   }
 
-  #wallet-summary-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-
-  #wallet-summary-grid .stat-card {
-    padding: 14px 10px;
-  }
-
   .wizard-steps {
     grid-template-columns: repeat(2, 1fr);
   }
 
   .profile-hero-card {
     padding: 22px 16px;
+  }
+
+  .wallet-pending-chip {
+    padding: 12px 14px;
   }
 }
 
