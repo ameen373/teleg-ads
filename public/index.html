@@ -542,7 +542,7 @@
           </div>
         </div>
 
-        <!-- 2. حاوية الأزرار الرئيسية الموحدة (شحن ➕ / سحب ➖ / مكافأة 🎁) -->
+        <!-- 2. شريط الأزرار الرئيسي (شحن ➕ / سحب ➖ / مكافأة 🎁) -->
         <div class="wallet-actions-card glass-panel">
           <div class="wallet-primary-actions wallet-actions-row" role="group" data-i18n-aria-label="walletActionsAriaLabel" aria-label="Wallet Actions">
             <button
@@ -554,7 +554,7 @@
               aria-controls="wallet-deposit-panel"
             >
               <span class="wallet-action-icon">➕</span>
-              <span class="wallet-action-label" data-i18n="btnOpenDepositShort">Deposit</span>
+              <strong data-i18n="btnOpenDepositShort">Deposit</strong>
             </button>
 
             <button
@@ -566,7 +566,7 @@
               aria-controls="wallet-withdraw-panel"
             >
               <span class="wallet-action-icon">➖</span>
-              <span class="wallet-action-label" data-i18n="btnOpenWithdrawShort">Withdraw</span>
+              <strong data-i18n="btnOpenWithdrawShort">Withdraw</strong>
             </button>
 
             <button
@@ -577,7 +577,7 @@
               aria-controls="wallet-budget-rewards-body"
             >
               <span class="wallet-action-icon">🎁</span>
-              <span class="wallet-action-label" data-i18n="budgetRewardShort">Rewards</span>
+              <strong data-i18n="budgetRewardShort">Reward</strong>
             </button>
           </div>
         </div>
@@ -770,8 +770,10 @@
 
           <!-- 3C. بطاقة مكافآت استهلاك ميزانية الحملات الإعلانية (قابلة للطي ومطوية افتراضياً) -->
           <div id="wallet-budget-rewards-card" class="card glass-panel mb-12 budget-reward-collapsible" data-collapsible-card="budget-rewards">
-            <div class="panel-header budget-reward-heading">
-              <h3 class="card-title" data-i18n="budgetRewardCardTitle">Budget Reward</h3>
+            <div class="panel-header budget-reward-toggle">
+              <div class="budget-reward-heading">
+                <h3 class="card-title" data-i18n="budgetRewardCardTitle">Budget Reward</h3>
+              </div>
             </div>
 
             <div id="wallet-budget-rewards-body" class="collapsible-body hidden">
