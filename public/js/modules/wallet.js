@@ -374,6 +374,12 @@ function setToggleButtonState(btn, expanded) {
   btn.setAttribute("aria-expanded", String(expanded));
 }
 
+function setAccordionState(accordionId, isOpen) {
+  const accordion = document.getElementById(accordionId);
+  if (!accordion) return;
+  accordion.classList.toggle("is-open", Boolean(isOpen));
+}
+
 function bindOnceClick(el, onClick) {
   if (!el || el.dataset.bound) return;
   el.dataset.bound = "true";
@@ -1004,6 +1010,7 @@ function bindBudgetRewardsEvents(triggerRefresh) {
 
 /**
  * التحكم المنظم في فتح/إغلاق لوحتي الشحن والسحب دون تداخل بصري
+ * وتحديث حالة is-open لبطاقتي الأكورديون وإغلاق السجل الداخلي عند إغلاق البطاقة
  * @param {"deposit" | "withdraw" | null} targetPanel
  */
 export function openWalletActionPanel(targetPanel = null) {
@@ -1031,8 +1038,29 @@ export function openWalletActionPanel(targetPanel = null) {
   depositPanel.classList.toggle("hidden", !showDeposit);
   withdrawPanel.classList.toggle("hidden", !showWithdraw);
 
+  setAccordionState("wallet-deposit-accordion", showDeposit);
+  setAccordionState("wallet-withdraw-accordion", showWithdraw);
+
   setToggleButtonState(depositBtn, showDeposit);
   setToggleButtonState(withdrawBtn, showWithdraw);
+
+  if (!showDeposit) {
+    const depHistory = getHistoryElements("deposits");
+    if (depHistory.panel) depHistory.panel.classList.add("hidden");
+    setToggleButtonState(depHistory.btn, false);
+    if (activeHistoryTab === "deposits") {
+      activeHistoryTab = null;
+    }
+  }
+
+  if (!showWithdraw) {
+    const wdHistory = getHistoryElements("withdrawals");
+    if (wdHistory.panel) wdHistory.panel.classList.add("hidden");
+    setToggleButtonState(wdHistory.btn, false);
+    if (activeHistoryTab === "withdrawals") {
+      activeHistoryTab = null;
+    }
+  }
 
   if (showDeposit) {
     depositPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1185,6 +1213,7 @@ async function fetchHistoryOnDemand(type, userId, force = false) {
 
 /**
  * فتح أو تبديل أو إغلاق سجل الإيداعات أو سجل السحوبات عند الضغط على الزر فقط
+ * مع فتح البطاقة الأب تلقائياً إذا كانت مغلقة
  * @param {"deposits" | "withdrawals" | null} targetType
  * @param {{ forceRefresh?: boolean }} options
  */
@@ -1196,9 +1225,19 @@ export async function toggleWalletHistory(targetType, options = {}) {
     return;
   }
 
-  activeHistoryTab = targetType;
   const showDeposits = targetType === "deposits";
   const showWithdrawals = targetType === "withdrawals";
+
+  const depositPanel = document.getElementById("wallet-deposit-panel");
+  const withdrawPanel = document.getElementById("wallet-withdraw-panel");
+
+  if (showDeposits && depositPanel?.classList.contains("hidden")) {
+    openWalletActionPanel("deposit");
+  } else if (showWithdraw && withdrawPanel?.classList.contains("hidden")) {
+    openWalletActionPanel("withdraw");
+  }
+
+  activeHistoryTab = targetType;
 
   const dep = getHistoryElements("deposits");
   const wd = getHistoryElements("withdrawals");
