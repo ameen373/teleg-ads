@@ -557,7 +557,16 @@ function renderAdminWithdrawals(withdrawals) {
   if (!container) return;
 
   const list = Array.isArray(withdrawals) ? withdrawals : [];
-  const filtered = list.filter((w) => w && !isClosedWithdrawal(w));
+  const filtered = list.filter((w) => {
+    if (!w) return false;
+    const status = String(w.status || "").trim().toLowerCase();
+    const step = String(w.step || "").trim().toLowerCase();
+    return (
+      !CLOSED_WITHDRAWAL_STATES.has(status) &&
+      !CLOSED_WITHDRAWAL_STATES.has(step) &&
+      !isClosedWithdrawal(w)
+    );
+  });
 
   if (!filtered.length) {
     container.innerHTML = `<p class="muted-note">${escapeHtml(
@@ -583,9 +592,12 @@ function renderAdminWithdrawals(withdrawals) {
       const safeUserId = escapeHtml(w.userId);
       const safeAddress = escapeHtml(w.trc20Address);
       const safeTxHash = escapeHtml(w.txHash || "");
-      const safeStatus = escapeHtml(w.status || "");
-      const selectedStage = String(w.step || w.status || "");
-      const safeStepLabel = escapeHtml(selectedStage);
+      const rawStep = String(w.step || "").trim();
+      const rawStatus = String(w.status || "").trim();
+      const badgeStage = rawStep || rawStatus;
+      const safeBadgeClass = escapeHtml(badgeStage.toLowerCase());
+      const safeBadgeLabel = escapeHtml(badgeStage);
+      const selectedStage = badgeStage;
 
       const optionsHtml = WITHDRAWAL_STAGE_OPTIONS
         .map(
@@ -602,7 +614,7 @@ function renderAdminWithdrawals(withdrawals) {
             <strong>${escapeHtml(formatMoney(w.amountUsd))} (${netLabel} ${escapeHtml(
               formatMoney(w.netAmountUsd)
             )})</strong>
-            <span class="badge ${safeStatus}">${safeStepLabel}</span>
+            <span class="badge ${safeBadgeClass}">${safeBadgeLabel}</span>
           </div>
           <div class="tx-sub">UID: <code>${safeUserId}</code> • TRC20: <code>${safeAddress}</code></div>
           <div class="admin-actions">
