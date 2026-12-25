@@ -97,6 +97,107 @@ router.get(
   })
 );
 
+router.post(
+  "/notifications/read",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    await query(
+      `UPDATE ${Tables.NOTIFICATIONS}
+       SET read = TRUE,
+           payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{read}', 'true'::jsonb, true)
+       WHERE user_id = $1`,
+      [req.uid]
+    );
+    return res.json({ success: true });
+  })
+);
+
+router.post(
+  "/notifications/:id/read",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? "").trim();
+    if (!id) {
+      return res.status(404).json({ error: "Notification not found" });
+    }
+
+    const updateRes = req.isAdmin
+      ? await query(
+          `UPDATE ${Tables.NOTIFICATIONS}
+           SET read = TRUE,
+               payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{read}', 'true'::jsonb, true)
+           WHERE id = $1 AND (user_id = $2 OR target_telegram_id = 'ADMIN')
+           RETURNING id`,
+          [id, req.uid]
+        )
+      : await query(
+          `UPDATE ${Tables.NOTIFICATIONS}
+           SET read = TRUE,
+               payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{read}', 'true'::jsonb, true)
+           WHERE id = $1 AND user_id = $2
+           RETURNING id`,
+          [id, req.uid]
+        );
+
+    if (!updateRes.rowCount) {
+      return res.status(404).json({ error: "Notification not found" });
+    }
+
+    return res.json({ success: true, id });
+  })
+);
+
+router.delete(
+  "/notifications/:id",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? "").trim();
+    if (!id) {
+      return res.status(404).json({ error: "Notification not found" });
+    }
+
+    const delRes = req.isAdmin
+      ? await query(
+          `DELETE FROM ${Tables.NOTIFICATIONS}
+           WHERE id = $1 AND (user_id = $2 OR target_telegram_id = 'ADMIN')
+           RETURNING id`,
+          [id, req.uid]
+        )
+      : await query(
+          `DELETE FROM ${Tables.NOTIFICATIONS}
+           WHERE id = $1 AND user_id = $2
+           RETURNING id`,
+          [id, req.uid]
+        );
+
+    if (!delRes.rowCount) {
+      return res.status(404).json({ error: "Notification not found" });
+    }
+
+    return res.json({ success: true, id });
+  })
+);
+
+router.delete(
+  "/notifications",
+  telegramAuthMiddleware,
+  asyncHandler(async (req, res) => {
+    const delRes = req.isAdmin
+      ? await query(
+          `DELETE FROM ${Tables.NOTIFICATIONS}
+           WHERE user_id = $1 OR target_telegram_id = 'ADMIN'`,
+          [req.uid]
+        )
+      : await query(
+          `DELETE FROM ${Tables.NOTIFICATIONS}
+           WHERE user_id = $1`,
+          [req.uid]
+        );
+
+    return res.json({ success: true, deletedCount: delRes.rowCount || 0 });
+  })
+);
+
 router.get(
   "/support",
   telegramAuthMiddleware,
