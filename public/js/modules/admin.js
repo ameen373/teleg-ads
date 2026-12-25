@@ -919,12 +919,23 @@ export function bindAdminEvents(onWalletRefresh) {
       const id = updateWdBtn.getAttribute("data-id") || "";
       const escapedId = escapeAttrSelector(id);
       const selectEl = document.querySelector(`.wd-step-select[data-id="${escapedId}"]`);
+      const step = String(selectEl?.value || "").trim();
+      if (!step || !WITHDRAWAL_STAGE_OPTIONS.includes(step)) {
+        notify(
+          translate("adminInvalidWithdrawStage", "Please select a valid withdrawal stage"),
+          "error"
+        );
+        return;
+      }
+
       const hashEl = document.querySelector(`.wd-txhash-input[data-id="${escapedId}"]`);
+      const txHash = hashEl ? hashEl.value.trim() : "";
+
       await runAdminFinanceAction({
         actionFn: () =>
           callUpdateWithdrawalStep(adminKey, id, {
-            step: selectEl ? selectEl.value : "under_review",
-            txHash: hashEl ? hashEl.value.trim() : ""
+            step,
+            txHash
           }),
         successMessage: translate(
           "adminWithdrawStepUpdated",
