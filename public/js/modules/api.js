@@ -323,6 +323,35 @@ export class ApiService {
     });
   }
 
+  markNotificationRead(notificationId, userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
+    const safeId = encodeURIComponent(String(notificationId ?? ""));
+    return this.request(`/notifications/${safeId}/read`, {
+      method: "POST",
+      headers: buildUserIdHeader(resolvedUserId),
+      body: JSON.stringify(resolvedUserId ? { userId: resolvedUserId } : {})
+    });
+  }
+
+  deleteNotification(notificationId, userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
+    const safeId = encodeURIComponent(String(notificationId ?? ""));
+    const qs = buildQueryString({ userId: resolvedUserId });
+    return this.request(`/notifications/${safeId}${qs}`, {
+      method: "DELETE",
+      headers: buildUserIdHeader(resolvedUserId)
+    });
+  }
+
+  clearNotifications(userId = "") {
+    const resolvedUserId = this.resolveUserId(userId);
+    const qs = buildQueryString({ userId: resolvedUserId });
+    return this.request(`/notifications${qs}`, {
+      method: "DELETE",
+      headers: buildUserIdHeader(resolvedUserId)
+    });
+  }
+
   getSupportTickets(userId = "") {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({ userId: resolvedUserId });
@@ -811,6 +840,11 @@ export const api = {
   fetchReferrals: (userId = "") => getSharedApiClient(userId).fetchReferrals(userId),
   getNotifications: (userId = "") => getSharedApiClient(userId).getNotifications(userId),
   markNotificationsRead: (userId = "") => getSharedApiClient(userId).markNotificationsRead(userId),
+  markNotificationRead: (notificationId, userId = "") =>
+    getSharedApiClient(userId).markNotificationRead(notificationId, userId),
+  deleteNotification: (notificationId, userId = "") =>
+    getSharedApiClient(userId).deleteNotification(notificationId, userId),
+  clearNotifications: (userId = "") => getSharedApiClient(userId).clearNotifications(userId),
   getSupportTickets: (userId = "") => getSharedApiClient(userId).getSupportTickets(userId),
   sendSupportTicket: (message, userId = "") =>
     getSharedApiClient(userId).sendSupportTicket(message, userId),
@@ -907,6 +941,18 @@ export function fetchNotifications(telegramId) {
 
 export function markNotificationsRead(userId = "") {
   return getSharedApiClient(userId).markNotificationsRead(userId);
+}
+
+export function markNotificationRead(notificationId, userId = "") {
+  return getSharedApiClient(userId).markNotificationRead(notificationId, userId);
+}
+
+export function deleteNotification(notificationId, userId = "") {
+  return getSharedApiClient(userId).deleteNotification(notificationId, userId);
+}
+
+export function clearNotifications(userId = "") {
+  return getSharedApiClient(userId).clearNotifications(userId);
 }
 
 export function getSupportTickets(userId = "") {
