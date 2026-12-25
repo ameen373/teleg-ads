@@ -380,18 +380,66 @@ function setAccordionState(accordionId, isOpen) {
   accordion.classList.toggle("is-open", Boolean(isOpen));
 }
 
-function bindOnceClick(el, onClick) {
-  if (!el || el.dataset.bound) return;
-  el.dataset.bound = "true";
-  el.addEventListener("click", onClick);
+function normalizeBindingKey(bindingKey = "bound") {
+  const clean = String(bindingKey || "bound")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return clean || "bound";
 }
 
-function bindDelegatedToggleButtons(selector, getTargetValue, onTrigger) {
+function hasDatasetBinding(el, bindingKey) {
+  if (!el || !el.dataset) return false;
+  const normalized = normalizeBindingKey(bindingKey);
+  const camelKey = normalized.replace(/-([a-zA-Z0-9])/g, (_, ch) => ch.toUpperCase());
+  return Boolean(el.dataset[camelKey] || el.getAttribute(`data-${normalized}`));
+}
+
+function setDatasetBinding(el, bindingKey) {
+  if (!el || !el.dataset) return;
+  const normalized = normalizeBindingKey(bindingKey);
+  const camelKey = normalized.replace(/-([a-zA-Z0-9])/g, (_, ch) => ch.toUpperCase());
+  el.dataset[camelKey] = "true";
+}
+
+function bindOnceClick(el, onClick, options = {}) {
+  if (!el || typeof onClick !== "function") return;
+  const {
+    bindingKey = "bound-click-trigger",
+    preventDefault = false,
+    stopPropagation = false
+  } = typeof options === "string" ? { bindingKey: options } : options || {};
+
+  if (hasDatasetBinding(el, bindingKey)) return;
+  setDatasetBinding(el, bindingKey);
+
+  el.addEventListener("click", (event) => {
+    if (preventDefault) {
+      event.preventDefault();
+    }
+    if (stopPropagation) {
+      event.stopPropagation();
+    }
+    onClick(event, el);
+  });
+}
+
+function bindDelegatedToggleButtons(selector, getTargetValue, onTrigger, options = {}) {
+  const {
+    bindingKey = "bound-toggle-trigger",
+    preventDefault = false,
+    stopPropagation = false
+  } = typeof options === "string" ? { bindingKey: options } : options || {};
+
   document.querySelectorAll(selector).forEach((btn) => {
-    bindOnceClick(btn, () => {
-      const target = getTargetValue ? getTargetValue(btn) : null;
-      onTrigger(target);
-    });
+    bindOnceClick(
+      btn,
+      (event, currentBtn) => {
+        const target = getTargetValue ? getTargetValue(currentBtn) : null;
+        onTrigger(target, event, currentBtn);
+      },
+      { bindingKey, preventDefault, stopPropagation }
+    );
   });
 }
 
@@ -584,7 +632,9 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
       const card = document.getElementById("wallet-budget-rewards-card");
       card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       if (typeof triggerRefresh === "function") {
-        triggerRefresh().catch(() => {});
+        triggerRefresh().catch((err) => {
+          console.error("[wallet] Failed to refresh budget rewards:", err);
+        });
       }
     });
   }
@@ -961,12 +1011,16 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
       const txListEl = document.getElementById("transactions-list");
       const recentEl = document.getElementById("recentTransactionsList");
       if (txListEl || recentEl) {
-        await refreshWallet(uid).catch(() => {});
+        await refreshWallet(uid).catch((err) => {
+          console.error("[wallet] Failed to refresh wallet after reward claim:", err);
+        });
       }
     }
 
     if (typeof onRefresh === "function") {
-      await onRefresh().catch(() => {});
+      await onRefresh().catch((err) => {
+        console.error("[wallet] onRefresh callback failed after reward claim:", err);
+      });
     }
 
     const claimedAmtStr = formatMoney(response?.rewardAmountUsd ?? 0);
@@ -998,8 +1052,8 @@ function bindBudgetRewardsEvents(triggerRefresh) {
   bindBudgetRewardCardToggle(triggerRefresh);
 
   const container = document.getElementById("budgetRewardsContainer");
-  if (!container || container.dataset.bound) return;
-  container.dataset.bound = "true";
+  if (!container || hasDatasetBinding(container, "bound-budget-rewards")) return;
+  setDatasetBinding(container, "bound-budget-rewards");
 
   container.addEventListener("click", (event) => {
     const filterBtn = event.target.closest("[data-budget-reward-filter]");
@@ -1015,7 +1069,9 @@ function bindBudgetRewardsEvents(triggerRefresh) {
     const claimBtn = event.target.closest("[data-claim-budget-reward]");
     if (claimBtn) {
       const campaignId = claimBtn.getAttribute("data-claim-budget-reward");
-      claimBudgetRewardForCampaign(campaignId, triggerRefresh).catch(() => {});
+      claimBudgetRewardForCampaign(campaignId, triggerRefresh).catch((err) => {
+        console.error("[wallet] Failed to claim budget reward:", err);
+      });
     }
   });
 }
@@ -1249,7 +1305,7 @@ export async function toggleWalletHistory(targetType, options = {}) {
 
   if (showDeposits && depositPanel?.classList.contains("hidden")) {
     openWalletActionPanel("deposit");
-  } else if (showWithdraw && withdrawPanel?.classList.contains("hidden")) {
+  } else if (showWithdrawals && withdrawPanel?.classList.contains("hidden")) {
     openWalletActionPanel("withdraw");
   }
 
@@ -1282,6 +1338,7 @@ export async function toggleWalletHistory(targetType, options = {}) {
       activeEl.panel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   } catch (err) {
+    console.error(`[wallet] Failed to load ${targetType} history:`, err);
     renderRows([]);
     notify(err?.message || safeTranslate("historyLoadFailed", "Failed to load records"), "error");
   }
@@ -1292,14 +1349,30 @@ function bindWalletHistoryButtons() {
     "[data-wallet-history-trigger]",
     (btn) => btn.getAttribute("data-wallet-history-trigger"),
     (target) => {
-      toggleWalletHistory(target).catch(() => {});
+      toggleWalletHistory(target).catch((err) => {
+        console.error("[wallet] Error toggling history:", err);
+        notify(
+          err?.message || safeTranslate("historyLoadFailed", "Failed to load records"),
+          "error"
+        );
+      });
+    },
+    {
+      bindingKey: "data-bound-history-trigger",
+      preventDefault: true,
+      stopPropagation: true
     }
   );
 
   bindDelegatedToggleButtons(
     "[data-wallet-history-close]",
     null,
-    () => hideWalletHistoryPanels()
+    () => hideWalletHistoryPanels(),
+    {
+      bindingKey: "data-bound-history-close",
+      preventDefault: true,
+      stopPropagation: true
+    }
   );
 }
 
@@ -1307,20 +1380,30 @@ function bindWalletActionPanels() {
   bindDelegatedToggleButtons(
     "[data-wallet-panel-trigger]",
     (btn) => btn.getAttribute("data-wallet-panel-trigger"),
-    (target) => openWalletActionPanel(target)
+    (target) => openWalletActionPanel(target),
+    {
+      bindingKey: "data-bound-panel-trigger",
+      preventDefault: true,
+      stopPropagation: true
+    }
   );
 
   bindDelegatedToggleButtons(
     "[data-wallet-panel-close]",
     null,
-    () => openWalletActionPanel(null)
+    () => openWalletActionPanel(null),
+    {
+      bindingKey: "data-bound-panel-close",
+      preventDefault: true,
+      stopPropagation: true
+    }
   );
 }
 
 function bindFormSubmit(formId, handler) {
   const form = document.getElementById(formId);
-  if (!form || form.dataset.bound) return;
-  form.dataset.bound = "true";
+  if (!form || hasDatasetBinding(form, "bound-form-submit")) return;
+  setDatasetBinding(form, "bound-form-submit");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const submitBtn = form.querySelector('button[type="submit"]');
@@ -1725,11 +1808,15 @@ export function bindReferralEvents(getUserId, getBotUsername) {
   ].filter(Boolean);
 
   shareButtons.forEach((btn) => {
-    bindOnceClick(btn, async () => {
-      const uid =
-        (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
-      await triggerReferralShare(uid, getBotUsername);
-    });
+    bindOnceClick(
+      btn,
+      async () => {
+        const uid =
+          (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
+        await triggerReferralShare(uid, getBotUsername);
+      },
+      { bindingKey: "data-bound-referral-share" }
+    );
   });
 }
 
@@ -1751,38 +1838,52 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   bindBudgetRewardsEvents(triggerRefresh);
   bindReferralEvents(resolveUserId, getBotUsername);
 
-  bindOnceClick(document.getElementById("refreshWalletBtn"), () => {
-    triggerRefresh().catch(() => {});
-  });
+  bindOnceClick(
+    document.getElementById("refreshWalletBtn"),
+    () => {
+      triggerRefresh().catch((err) => {
+        console.error("[wallet] Failed to refresh wallet:", err);
+      });
+    },
+    { bindingKey: "data-bound-refresh-wallet" }
+  );
 
-  bindOnceClick(document.getElementById("copyDepositAddressBtn"), async () => {
-    try {
-      const addr = document.getElementById("depositAddressInput")?.value || "";
-      if (!addr) return;
-      if (typeof copyToClipboard === "function") {
-        await copyToClipboard(addr);
-      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(addr);
+  bindOnceClick(
+    document.getElementById("copyDepositAddressBtn"),
+    async () => {
+      try {
+        const addr = document.getElementById("depositAddressInput")?.value || "";
+        if (!addr) return;
+        if (typeof copyToClipboard === "function") {
+          await copyToClipboard(addr);
+        } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(addr);
+        }
+        notify(safeTranslate("copied", "Copied"), "success");
+      } catch (err) {
+        notify(err?.message || safeTranslate("copyAddressFailed", "Failed to copy address"), "error");
       }
-      notify(safeTranslate("copied", "Copied"), "success");
-    } catch (err) {
-      notify(err?.message || safeTranslate("copyAddressFailed", "Failed to copy address"), "error");
-    }
-  });
+    },
+    { bindingKey: "data-bound-copy-deposit-address" }
+  );
 
   const modal = document.getElementById("depositInstructionsModal");
   const openBtn = document.getElementById("openDepositInstructionsBtn");
   const closeBtn = document.getElementById("closeDepositInstructionsBtn");
 
   if (modal) {
-    bindOnceClick(openBtn, () => modal.classList.remove("hidden"));
-    bindOnceClick(closeBtn, () => modal.classList.add("hidden"));
+    bindOnceClick(openBtn, () => modal.classList.remove("hidden"), {
+      bindingKey: "data-bound-open-deposit-instructions"
+    });
+    bindOnceClick(closeBtn, () => modal.classList.add("hidden"), {
+      bindingKey: "data-bound-close-deposit-instructions"
+    });
   }
 
   const withdrawAmountInput = document.getElementById("withdrawAmountInput");
   const netPreview = document.getElementById("withdrawNetPreview");
-  if (withdrawAmountInput && netPreview && !withdrawAmountInput.dataset.bound) {
-    withdrawAmountInput.dataset.bound = "true";
+  if (withdrawAmountInput && netPreview && !hasDatasetBinding(withdrawAmountInput, "bound-withdraw-preview")) {
+    setDatasetBinding(withdrawAmountInput, "bound-withdraw-preview");
     updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
     withdrawAmountInput.addEventListener("input", () => {
       updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
@@ -1875,8 +1976,8 @@ export function initWalletModule(ctx) {
   }
 
   const walletNavBtn = document.querySelector('[data-target="section-wallet"]');
-  if (walletNavBtn && !walletNavBtn.dataset.walletRefreshBound) {
-    walletNavBtn.dataset.walletRefreshBound = "true";
+  if (walletNavBtn && !hasDatasetBinding(walletNavBtn, "wallet-refresh-bound")) {
+    setDatasetBinding(walletNavBtn, "wallet-refresh-bound");
     walletNavBtn.addEventListener("click", () => {
       hideWalletHistoryPanels();
       if (ctx && typeof ctx === "object" && ctx.user) {
@@ -1884,7 +1985,9 @@ export function initWalletModule(ctx) {
       }
       const targetUid = activeUserId || uid;
       if (targetUid) {
-        refreshWallet(targetUid).catch(() => {});
+        refreshWallet(targetUid).catch((err) => {
+          console.error("[wallet] Failed to refresh wallet on nav click:", err);
+        });
       }
     });
   }
