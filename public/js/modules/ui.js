@@ -2,6 +2,7 @@ import { SUPPORTED_LANGUAGES, getCurrentLanguage, setLanguage, t } from "/js/lan
 
 let alertTimer = null;
 let toastTimer = null;
+let notificationHandlers = {};
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -45,15 +46,98 @@ function canAccessAdminSection() {
 }
 
 function formatNotificationItemHtml(item) {
+  const notifId = escapeHtml(item?.id ?? item?.notificationId ?? "");
+  const isUnread = !item?.read;
+  const deleteLabel = escapeHtml(safeT("notif_delete", {}, "Delete"));
+
   return `
-    <div class="item-card">
+    <div class="item-card${isUnread ? " unread" : ""}" data-notif-id="${notifId}">
       <div class="item-top">
         <strong>${escapeHtml(item?.title ?? "")}</strong>
-        <span class="pill">${escapeHtml(item?.type || "info")}</span>
+        <div class="item-actions" style="display:flex;align-items:center;gap:6px;">
+          <span class="pill">${escapeHtml(item?.type || "info")}</span>
+          <button
+            type="button"
+            class="btn-icon notif-delete-btn"
+            data-notif-delete="${notifId}"
+            aria-label="${deleteLabel}"
+            title="${deleteLabel}"
+          >×</button>
+        </div>
       </div>
       <p class="hint-text">${escapeHtml(item?.message ?? "")}</p>
     </div>
   `;
+}
+
+function buildNotificationsToolbarHtml(hasItems) {
+  const markAllLabel = escapeHtml(safeT("notif_mark_all_read", {}, "Mark all as read"));
+  const clearAllLabel = escapeHtml(safeT("notif_clear_all", {}, "Clear all"));
+
+  return `
+    <div class="notifications-toolbar" style="display:flex;gap:8px;justify-content:flex-end;margin-bottom:8px;">
+      <button
+        type="button"
+        class="btn btn-sm btn-secondary"
+        data-notif-action="mark-all-read"
+        ${hasItems ? "" : "disabled"}
+      >
+        ${markAllLabel}
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-secondary"
+        data-notif-action="clear-all"
+        ${hasItems ? "" : "disabled"}
+      >
+        ${clearAllLabel}
+      </button>
+    </div>
+  `;
+}
+
+function bindNotificationListDelegation(listEl) {
+  if (!listEl || listEl.dataset.notifDelegationBound === "true") return;
+  listEl.dataset.notifDelegationBound = "true";
+
+  listEl.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    const actionBtn = target.closest("[data-notif-action]");
+    if (actionBtn && listEl.contains(actionBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const action = actionBtn.getAttribute("data-notif-action");
+      if (action === "mark-all-read") {
+        notificationHandlers?.onMarkAllRead?.();
+      } else if (action === "clear-all") {
+        notificationHandlers?.onClearAll?.();
+      }
+      return;
+    }
+
+    const deleteBtn = target.closest("[data-notif-delete]");
+    if (deleteBtn && listEl.contains(deleteBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const card = deleteBtn.closest("[data-notif-id]");
+      const notifId =
+        deleteBtn.getAttribute("data-notif-delete") || card?.getAttribute("data-notif-id") || "";
+      if (notifId) {
+        notificationHandlers?.onDelete?.(notifId, card);
+      }
+      return;
+    }
+
+    const card = target.closest("[data-notif-id]");
+    if (card && listEl.contains(card)) {
+      const notifId = card.getAttribute("data-notif-id") || "";
+      if (notifId) {
+        notificationHandlers?.onMarkRead?.(notifId, card);
+      }
+    }
+  });
 }
 
 function setCountBadgeElement(el, count) {
@@ -495,30 +579,36 @@ export function showToast(message) {
   }
 }
 
-export function renderNotificationsModal(notifications = []) {
+export function renderNotificationsModal(notifications = [], handlers = {}) {
+  notificationHandlers = handlers && typeof handlers === "object" ? handlers : {};
+
   const items = Array.isArray(notifications) ? notifications : [];
+  const unreadCount = items.filter((item) => !item?.read).length;
   const countEl = document.getElementById("notif-count");
   const badgeEl = document.getElementById("notif-badge");
   const drawerListEl = document.getElementById("notifications-drawer-list");
   const listEl = document.getElementById("notifications-list");
 
-  setCountBadgeElement(countEl, items.length);
-  setCountBadgeElement(badgeEl, items.length);
+  setCountBadgeElement(countEl, unreadCount);
+  setCountBadgeElement(badgeEl, unreadCount);
 
+  const toolbarHtml = buildNotificationsToolbarHtml(items.length > 0);
   const emptyHtml = `<div class="item-card"><p class="hint-text">${escapeHtml(safeT("noData", {}, "No data available."))}</p></div>`;
-  const renderedHtml = items.length ? items.map(formatNotificationItemHtml).join("") : emptyHtml;
+  const renderedHtml = `${toolbarHtml}${items.length ? items.map(formatNotificationItemHtml).join("") : emptyHtml}`;
 
   if (drawerListEl) {
     drawerListEl.innerHTML = renderedHtml;
+    bindNotificationListDelegation(drawerListEl);
   }
 
   if (listEl) {
     listEl.innerHTML = renderedHtml;
+    bindNotificationListDelegation(listEl);
   }
 }
 
-export function renderNotifications(notifications = []) {
-  renderNotificationsModal(notifications);
+export function renderNotifications(notifications = [], handlers = {}) {
+  renderNotificationsModal(notifications, handlers);
 }
 
 export function openModal(title, contentNodeOrHtml) {
