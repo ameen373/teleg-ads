@@ -1671,7 +1671,7 @@ export async function sendSystemNotification(
       extraPayload: options?.extraPayload || null
     });
 
-    if (PUBLISHER_CHAT_SUPPRESSED_TYPES.has(type)) {
+    if (options?.skipTelegramChat || PUBLISHER_CHAT_SUPPRESSED_TYPES.has(type)) {
       return;
     }
 
