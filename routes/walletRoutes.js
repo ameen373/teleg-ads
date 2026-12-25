@@ -555,8 +555,10 @@ router.post(
         }
 
         const availableEarnings = roundMoney(userData.availableEarningsUsd ?? 0);
-        if (availableEarnings < amountUsd) {
-          throw new Error("الرصيد المتاح للسحب من الأرباح المحررة غير كافٍ");
+        const depositedBalance = roundMoney(userData.balanceUsd ?? 0);
+        const totalWithdrawableBalance = roundMoney(availableEarnings + depositedBalance);
+        if (totalWithdrawableBalance < amountUsd) {
+          throw new Error("الرصيد الإجمالي المتاح للسحب غير كافٍ");
         }
 
         const feeUsd = roundMoney(config.withdrawalFeeUsd);
@@ -567,7 +569,10 @@ router.post(
         }
 
         const netAmountUsd = roundMoney(amountUsd - feeUsd);
-        const nextAvailable = roundMoney(availableEarnings - amountUsd);
+        const deductFromEarnings = roundMoney(Math.min(availableEarnings, amountUsd));
+        const deductFromDeposit = roundMoney(Math.max(0, amountUsd - deductFromEarnings));
+        const nextAvailable = roundMoney(availableEarnings - deductFromEarnings);
+        const nextBalance = roundMoney(depositedBalance - deductFromDeposit);
 
         const withdrawalRecord = createWithdrawalRequestRecord({
           id: withdrawalId,
@@ -626,10 +631,11 @@ router.post(
         await query(
           `UPDATE ${Tables.USERS}
            SET available_earnings_usd = $2,
-               trc20_wallet_address = $3,
-               updated_at = $4::timestamptz
+               balance_usd = $3,
+               trc20_wallet_address = $4,
+               updated_at = $5::timestamptz
            WHERE telegram_user_id = $1`,
-          [req.uid, nextAvailable, targetAddress, nowIso],
+          [req.uid, nextAvailable, nextBalance, targetAddress, nowIso],
           client
         );
 
