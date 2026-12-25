@@ -1286,22 +1286,25 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
   }
 
   if (publisherId) {
-    const quickNotifyOptions = isQuick
-      ? {
-          extraPayload: {
-            adFormat: "quick_ad",
-            campaignId: campaign.id,
-            channelId: channel.id
+    const notifyOptions = {
+      skipTelegramChat: true,
+      ...(isQuick
+        ? {
+            extraPayload: {
+              adFormat: "quick_ad",
+              campaignId: campaign.id,
+              channelId: channel.id
+            }
           }
-        }
-      : undefined;
+        : {})
+    };
 
     await sendSystemNotification(
       publisherId,
       isRepublish ? "إعادة نشر إعلان في قناتك عبر TG Ads" : "نشر إعلان جديد في قناتك عبر TG Ads",
       `تم نشر الحملة "${campaign.title}" في قناة ${channel.title} مع تفعيل تتبع المشاهدات.`,
       "campaign",
-      quickNotifyOptions
+      notifyOptions
     ).catch((notifyErr) => {
       console.warn(
         `[TG Ads publishCampaignToChannel notification warning] (publisher=${publisherId}, campaign=${campaign.id}):`,
