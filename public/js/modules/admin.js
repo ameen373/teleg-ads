@@ -21,9 +21,15 @@ const WITHDRAWAL_STAGE_OPTIONS = [
   "submitted",
   "under_review",
   "trc20_broadcast",
-  "completed",
-  "rejected"
+  "completed"
 ];
+
+const CLOSED_WITHDRAWAL_STATES = new Set([
+  "completed",
+  "rejected",
+  "cancelled",
+  "canceled"
+]);
 
 let isFinanceEventsBound = false;
 let isPendingListBound = false;
@@ -32,8 +38,6 @@ let currentApiService = null;
 let currentUserId = "";
 let currentWalletRefresh = async () => {};
 let serverVerifiedAdmin = false;
-let lastAdminWithdrawals = [];
-let showClosedWithdrawals = false;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -132,8 +136,6 @@ function hasAdminPrivilegeHint(apiServiceOrCtx, ignoredIsOwnerArg, options = {})
 function lockAdminSurface() {
   serverVerifiedAdmin = false;
   activeAdminPanel = null;
-  lastAdminWithdrawals = [];
-  showClosedWithdrawals = false;
 
   const adminSection = document.getElementById("section-admin");
   const adminNavBtn = document.getElementById("nav-admin-btn");
@@ -493,7 +495,7 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
     const data = await callFetchAdminOverview(adminKey);
     renderPlatformRevenueSummary(data?.platformRevenue);
     renderAdminDeposits(data?.deposits || []);
-    renderAdminWithdrawals(data?.withdrawals || [], { includeClosed: showClosedWithdrawals });
+    renderAdminWithdrawals(data?.withdrawals || []);
     return data;
   } catch (err) {
     notify(
@@ -544,56 +546,18 @@ function renderAdminDeposits(deposits) {
     .join("");
 }
 
-function ensureWithdrawalArchiveToggle(container) {
-  const parent = container.parentElement;
-  if (!parent) return;
-
-  let toggleBtn = document.getElementById("toggleClosedWithdrawalsBtn");
-  if (!toggleBtn) {
-    const toolbar = document.createElement("div");
-    toolbar.className = "admin-withdrawals-toolbar mb-8";
-    toolbar.style.cssText = "display:flex;justify-content:flex-end;gap:8px;";
-
-    toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.id = "toggleClosedWithdrawalsBtn";
-    toggleBtn.className = "btn btn-outline btn-sm";
-
-    toggleBtn.addEventListener("click", () => {
-      showClosedWithdrawals = !showClosedWithdrawals;
-      renderAdminWithdrawals(lastAdminWithdrawals, { includeClosed: showClosedWithdrawals });
-    });
-
-    toolbar.appendChild(toggleBtn);
-    parent.insertBefore(toolbar, container);
-  }
-
-  const labelKey = showClosedWithdrawals
-    ? "adminHideArchivedWithdrawals"
-    : "adminShowArchivedWithdrawals";
-  const fallbackLabel = showClosedWithdrawals
-    ? "إخفاء الأرشيف"
-    : "إظهار الأرشيف";
-  toggleBtn.textContent = translate(labelKey, fallbackLabel);
-  toggleBtn.setAttribute("aria-pressed", showClosedWithdrawals ? "true" : "false");
+function isClosedWithdrawal(withdrawal) {
+  const status = String(withdrawal?.status || "").trim().toLowerCase();
+  const step = String(withdrawal?.step || "").trim().toLowerCase();
+  return CLOSED_WITHDRAWAL_STATES.has(status) || CLOSED_WITHDRAWAL_STATES.has(step);
 }
 
-function renderAdminWithdrawals(withdrawals, { includeClosed = false } = {}) {
+function renderAdminWithdrawals(withdrawals) {
   const container = document.getElementById("adminWithdrawalsList");
   if (!container) return;
 
   const list = Array.isArray(withdrawals) ? withdrawals : [];
-  lastAdminWithdrawals = list;
-  showClosedWithdrawals = Boolean(includeClosed);
-
-  ensureWithdrawalArchiveToggle(container);
-
-  const filtered = showClosedWithdrawals
-    ? list
-    : list.filter((w) => {
-        const status = String(w?.status || "").toLowerCase();
-        return status !== "rejected" && status !== "completed";
-      });
+  const filtered = list.filter((w) => w && !isClosedWithdrawal(w));
 
   if (!filtered.length) {
     container.innerHTML = `<p class="muted-note">${escapeHtml(
@@ -619,12 +583,9 @@ function renderAdminWithdrawals(withdrawals, { includeClosed = false } = {}) {
       const safeUserId = escapeHtml(w.userId);
       const safeAddress = escapeHtml(w.trc20Address);
       const safeTxHash = escapeHtml(w.txHash || "");
-      const rawStatus = String(w.status || "").toLowerCase();
       const safeStatus = escapeHtml(w.status || "");
       const selectedStage = String(w.step || w.status || "");
       const safeStepLabel = escapeHtml(selectedStage);
-      const isClosed = rawStatus === "rejected" || rawStatus === "completed";
-      const disabledAttr = isClosed ? "disabled" : "";
 
       const optionsHtml = WITHDRAWAL_STAGE_OPTIONS
         .map(
@@ -645,12 +606,12 @@ function renderAdminWithdrawals(withdrawals, { includeClosed = false } = {}) {
           </div>
           <div class="tx-sub">UID: <code>${safeUserId}</code> • TRC20: <code>${safeAddress}</code></div>
           <div class="admin-actions">
-            <select class="wd-step-select" data-id="${safeId}" ${disabledAttr}>
+            <select class="wd-step-select" data-id="${safeId}">
               ${optionsHtml}
             </select>
-            <input type="text" class="input-sm wd-txhash-input" data-id="${safeId}" placeholder="${txHashPlaceholder}" value="${safeTxHash}" ${disabledAttr} />
-            <button type="button" class="btn btn-primary btn-sm wd-update-btn" data-id="${safeId}" ${disabledAttr}>${updateStepText}</button>
-            <button type="button" class="btn btn-outline btn-sm wd-reject-btn" data-id="${safeId}" ${disabledAttr}>${rejectAndRefundText}</button>
+            <input type="text" class="input-sm wd-txhash-input" data-id="${safeId}" placeholder="${txHashPlaceholder}" value="${safeTxHash}" />
+            <button type="button" class="btn btn-primary btn-sm wd-update-btn" data-id="${safeId}">${updateStepText}</button>
+            <button type="button" class="btn btn-outline btn-sm wd-reject-btn" data-id="${safeId}">${rejectAndRefundText}</button>
           </div>
         </div>
       `;
@@ -826,7 +787,11 @@ async function runAdminFinanceAction({
     notify(successMessage, "success");
     await loadAdminPanel({ silentMissingKey: true });
     if (refreshWallet) {
-      await currentWalletRefresh();
+      try {
+        await currentWalletRefresh();
+      } catch {
+        // تجاهل فشل تحديث المحفظة حتى لا يمنع بقاء حالة لوحة الإدارة
+      }
     }
   } catch (err) {
     notify(err?.message || errorMessage, "error");
