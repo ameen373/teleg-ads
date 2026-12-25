@@ -472,23 +472,120 @@ async function renderReferralSection(userId, botUsername = "adTelega_bot") {
   }
 }
 
-async function refreshNotificationsSafe(userId) {
+let cachedNotifications = [];
+
+function renderNotificationsWithHandlers(items, handlers) {
+  cachedNotifications = Array.isArray(items) ? items : [];
+  if (typeof renderNotifications === "function") {
+    renderNotifications(cachedNotifications, handlers);
+  }
+  if (typeof renderNotificationsModal === "function") {
+    renderNotificationsModal(cachedNotifications, handlers);
+  }
+}
+
+function buildNotificationHandlers(apiClient, getUserId) {
+  const client = apiClient || defaultApiClient;
+
+  const handlers = {
+    onMarkRead: async (notificationId) => {
+      const id = String(notificationId ?? "").trim();
+      if (!id) return;
+      const uid = typeof getUserId === "function" ? getUserId() : "";
+
+      const updated = cachedNotifications.map((item) => {
+        const itemId = String(item?.id ?? item?.notificationId ?? "").trim();
+        return itemId === id ? { ...item, read: true } : item;
+      });
+      renderNotificationsWithHandlers(updated, handlers);
+
+      try {
+        if (typeof client?.markNotificationRead === "function") {
+          await client.markNotificationRead(id, uid);
+        } else if (typeof defaultApiClient?.markNotificationRead === "function") {
+          await defaultApiClient.markNotificationRead(id, uid);
+        }
+      } catch {
+        await refreshNotificationsSafe(uid, client, handlers);
+      }
+    },
+
+    onDelete: async (notificationId) => {
+      const id = String(notificationId ?? "").trim();
+      if (!id) return;
+      const uid = typeof getUserId === "function" ? getUserId() : "";
+
+      const remaining = cachedNotifications.filter((item) => {
+        const itemId = String(item?.id ?? item?.notificationId ?? "").trim();
+        return itemId !== id;
+      });
+      renderNotificationsWithHandlers(remaining, handlers);
+
+      try {
+        if (typeof client?.deleteNotification === "function") {
+          await client.deleteNotification(id, uid);
+        } else if (typeof defaultApiClient?.deleteNotification === "function") {
+          await defaultApiClient.deleteNotification(id, uid);
+        }
+      } catch {
+        await refreshNotificationsSafe(uid, client, handlers);
+      }
+    },
+
+    onMarkAllRead: async () => {
+      const uid = typeof getUserId === "function" ? getUserId() : "";
+
+      const updated = cachedNotifications.map((item) => ({ ...item, read: true }));
+      renderNotificationsWithHandlers(updated, handlers);
+
+      try {
+        if (typeof client?.markNotificationsRead === "function") {
+          await client.markNotificationsRead(uid);
+        } else if (typeof defaultApiClient?.markNotificationsRead === "function") {
+          await defaultApiClient.markNotificationsRead(uid);
+        }
+      } catch {
+        await refreshNotificationsSafe(uid, client, handlers);
+      }
+    },
+
+    onClearAll: async () => {
+      const uid = typeof getUserId === "function" ? getUserId() : "";
+
+      renderNotificationsWithHandlers([], handlers);
+
+      try {
+        if (typeof client?.clearNotifications === "function") {
+          await client.clearNotifications(uid);
+        } else if (typeof defaultApiClient?.clearNotifications === "function") {
+          await defaultApiClient.clearNotifications(uid);
+        }
+      } catch {
+        await refreshNotificationsSafe(uid, client, handlers);
+      }
+    }
+  };
+
+  return handlers;
+}
+
+async function refreshNotificationsSafe(userId, apiClient = null, handlers = null) {
   if (!userId) return;
   try {
     let items = [];
     if (typeof fetchNotifications === "function") {
       const data = await fetchNotifications(userId);
       items = Array.isArray(data?.notifications) ? data.notifications : [];
+    } else if (typeof apiClient?.getNotifications === "function") {
+      const data = await apiClient.getNotifications(userId);
+      items = Array.isArray(data?.notifications) ? data.notifications : [];
     } else if (typeof defaultApiClient?.getNotifications === "function") {
       const data = await defaultApiClient.getNotifications(userId);
       items = Array.isArray(data?.notifications) ? data.notifications : [];
     }
-    if (typeof renderNotifications === "function") {
-      renderNotifications(items);
-    }
-    if (typeof renderNotificationsModal === "function") {
-      renderNotificationsModal(items);
-    }
+
+    const activeHandlers = handlers || buildNotificationHandlers(apiClient, () => userId);
+    renderNotificationsWithHandlers(items, activeHandlers);
   } catch {
     // الإبقاء على استجابة الواجهة في حال فشل جلب الإشعارات
   }
@@ -596,6 +693,8 @@ export async function bootstrapApp() {
   if (typeof defaultApiClient?.setInitData === "function" && initDataRaw) {
     defaultApiClient.setInitData(initDataRaw);
   }
+
+  const notificationHandlers = buildNotificationHandlers(apiClient, getUserId);
 
   let isOwner = false;
   let officialChannelUrl = "https://t.me/TGAdsOfficial";
@@ -1088,7 +1187,7 @@ export async function bootstrapApp() {
         quickAdCtrl?.setContext?.({ ...modCtx, botUsername });
         await refreshChannelsSection();
         await refreshWalletAndReferrals();
-        await refreshNotificationsSafe(currentUserId);
+        await refreshNotificationsSafe(currentUserId, apiClient, notificationHandlers);
         if (typeof showAlert === "function") {
           showAlert(tr("switchedAccount", { uid: currentUserId }, `Switched to account: ${currentUserId}`), "success");
         }
@@ -1143,13 +1242,13 @@ export async function bootstrapApp() {
     }
   });
 
-  await refreshNotificationsSafe(currentUserId);
+  await refreshNotificationsSafe(currentUserId, apiClient, notificationHandlers);
 
   document.getElementById("btn-toggle-notifications")?.addEventListener("click", async () => {
     if (typeof togglePanelVisibility === "function") {
       togglePanelVisibility("notifications-drawer");
     }
-    await refreshNotificationsSafe(currentUserId);
+    await refreshNotificationsSafe(currentUserId, apiClient, notificationHandlers);
   });
 
   document.getElementById("btn-close-notifications-drawer")?.addEventListener("click", () => {
@@ -1157,7 +1256,7 @@ export async function bootstrapApp() {
   });
 
   document.getElementById("btn-notifications")?.addEventListener("click", async () => {
-    await refreshNotificationsSafe(currentUserId);
+    await refreshNotificationsSafe(currentUserId, apiClient, notificationHandlers);
     document.getElementById("notifications-modal")?.classList.remove("hidden");
   });
 
