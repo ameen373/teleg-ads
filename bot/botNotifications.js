@@ -39,6 +39,14 @@ export const NOTIFICATION_TYPES = Object.freeze({
   QUICK_AD_PUBLISHED: "quick_ad_published"
 });
 
+const PUBLISHER_CHAT_SUPPRESSED_TYPES = new Set([
+  NOTIFICATION_TYPES.CHANNEL_TITLE_CHANGED,
+  NOTIFICATION_TYPES.CHANNEL_SUBSCRIBER_DROP,
+  NOTIFICATION_TYPES.CHANNEL_ADMIN_LOST,
+  NOTIFICATION_TYPES.CHANNEL_ARCHIVED_BLOCKED,
+  NOTIFICATION_TYPES.QUICK_AD_PUBLISHED
+]);
+
 const NOTIFICATION_MESSAGES = Object.freeze({
   quick_ad_created: {
     ar: {
@@ -1662,6 +1670,10 @@ export async function sendSystemNotification(
       type,
       extraPayload: options?.extraPayload || null
     });
+
+    if (PUBLISHER_CHAT_SUPPRESSED_TYPES.has(type)) {
+      return;
+    }
 
     const replyMarkup = options?.replyMarkup || null;
     const linkPreviewOptions = options?.linkPreviewOptions || null;
