@@ -256,26 +256,8 @@ export function buildUnifiedReferralLink(userId, getBotUsername) {
 }
 
 function buildReferralShareMessage(referralLink) {
-  const headline = safeTranslate(
-    "referralShareHeadline",
-    "🌟 Join the TG Ads network and achieve your advertising success!"
-  );
-  const subline = safeTranslate(
-    "referralShareSubline",
-    "🚀 Monetize your channels or launch targeted ad campaigns with ease."
-  );
-
-  const brandWord = "TG Ads";
-  const formattedHeadline = headline.includes(brandWord)
-    ? headline.replace(brandWord, `<a href="${escapeHtml(referralLink)}">${brandWord}</a>`)
-    : `${escapeHtml(headline)} <a href="${escapeHtml(referralLink)}">${brandWord}</a>`;
-
-  const htmlText =
-    latestInvitePayload?.inviteHtml || `${formattedHeadline}\n${escapeHtml(subline)}`;
-  const plainText =
-    latestInvitePayload?.invitePlainText || `${headline}\n${subline}`;
-
-  return { plainText, htmlText };
+  const cleanLink = String(referralLink || "").trim();
+  return { plainText: "", htmlText: cleanLink };
 }
 
 export function setInvitePayloadCache(invitePayload) {
@@ -323,7 +305,7 @@ export async function triggerReferralShare(userId, getBotUsername) {
     }
 
     const referralLink = buildUnifiedReferralLink(uid, cleanBot);
-    const { plainText } = buildReferralShareMessage(referralLink);
+    buildReferralShareMessage(referralLink);
     const tgWebApp = window.Telegram && window.Telegram.WebApp;
     const chatTypes = ["users", "groups", "supergroups", "channels"];
 
@@ -342,9 +324,7 @@ export async function triggerReferralShare(userId, getBotUsername) {
       }
     }
 
-    const fallbackShareUrl = `https://t.me/share/url?url=${encodeURIComponent(
-      referralLink
-    )}&text=${encodeURIComponent(plainText)}`;
+    const fallbackShareUrl = `https://t.me/share/url?url=${encodeURIComponent(referralLink)}`;
 
     if (tgWebApp && typeof tgWebApp.openTelegramLink === "function") {
       tgWebApp.openTelegramLink(fallbackShareUrl);
