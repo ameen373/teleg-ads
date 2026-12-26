@@ -308,6 +308,9 @@ async function callReviewDeposit(adminKey, id, action, adminNote) {
 }
 
 async function callUpdateWithdrawalStep(adminKey, id, payload) {
+  if (typeof updateWithdrawalStep === "function") {
+    return updateWithdrawalStep(adminKey, id, payload);
+  }
   const svc = resolveService();
   if (typeof svc?.updateWithdrawalStep === "function") {
     return svc.updateWithdrawalStep(adminKey, id, payload);
@@ -927,9 +930,10 @@ export function bindAdminEvents(onWalletRefresh) {
 
     if (updateWdBtn) {
       const id = updateWdBtn.getAttribute("data-id") || "";
-      const escapedId = escapeAttrSelector(id);
-      const selectEl = document.querySelector(`.wd-step-select[data-id="${escapedId}"]`);
+      const cardEl = updateWdBtn.closest(".admin-item");
+      const selectEl = cardEl ? cardEl.querySelector(".wd-step-select") : null;
       const step = String(selectEl?.value || "").trim();
+
       if (!step || !WITHDRAWAL_STAGE_OPTIONS.includes(step)) {
         notify(
           translate("adminInvalidWithdrawStage", "Please select a valid withdrawal stage"),
@@ -938,7 +942,18 @@ export function bindAdminEvents(onWalletRefresh) {
         return;
       }
 
-      const hashEl = document.querySelector(`.wd-txhash-input[data-id="${escapedId}"]`);
+      if (step === "submitted") {
+        notify(
+          translate(
+            "adminSelectNonSubmittedStage",
+            "Please change the stage from submitted to under_review, trc20_broadcast, or completed before sending"
+          ),
+          "warning"
+        );
+        return;
+      }
+
+      const hashEl = cardEl ? cardEl.querySelector(".wd-txhash-input") : null;
       const txHash = hashEl ? hashEl.value.trim() : "";
 
       console.log("[TG Ads Admin] updateWithdrawalStep payload:", { id, step, txHash });
