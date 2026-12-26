@@ -32,25 +32,19 @@ export function buildReferralLink(publisherId) {
 }
 
 export function buildPromoBody(brandLabel, lang = "ar") {
-  if (String(lang || "").toLowerCase().startsWith("en")) {
-    return (
-      `🌟 Join the ${brandLabel} network and maximize your Telegram growth!\n` +
-      `🚀 Monetize your channels or launch targeted ad campaigns with ease.`
-    );
-  }
-  return (
-    `🌟 انضم إلى شبكة ${brandLabel} وحقق نجاحك الإعلاني!\n` +
-    `🚀 استثمر قنواتك أو أطلق حملاتك الإعلانية المستهدفة بكل سهولة.`
-  );
+  void brandLabel;
+  void lang;
+  return "";
 }
 
 export function buildPlatformPromoText(publisherId = "", lang = "ar") {
-  const refLink = escapeHtmlAttr(buildReferralLink(publisherId));
-  return buildPromoBody(`<a href="${refLink}">${PLATFORM_BRAND_NAME}</a>`, lang);
+  void lang;
+  return buildReferralLink(publisherId);
 }
 
 export function buildPlainInviteText(lang = "ar") {
-  return buildPromoBody(PLATFORM_BRAND_NAME, lang);
+  void lang;
+  return "";
 }
 
 export function buildOpenButtonMarkup(publisherId = "") {
@@ -61,11 +55,12 @@ export function buildOpenButtonMarkup(publisherId = "") {
 }
 
 export function buildReferralInvitePayload(publisherId, lang = "ar") {
+  void lang;
   const refCode = normalizeReferralCode(publisherId);
   const refLink = buildReferralLink(refCode);
-  const inviteHtml = buildPlatformPromoText(refCode, lang);
-  const invitePlainText = buildPlainInviteText(lang);
-  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent(invitePlainText)}`;
+  const inviteHtml = refLink;
+  const invitePlainText = "";
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(refLink)}`;
 
   return {
     referralCode: refCode,
@@ -73,7 +68,7 @@ export function buildReferralInvitePayload(publisherId, lang = "ar") {
     botUsername: BOT_USERNAME,
     parseMode: "HTML",
     inviteHtml,
-    shareText: inviteHtml,
+    shareText: refLink,
     invitePlainText,
     shareUrl,
     button: {
