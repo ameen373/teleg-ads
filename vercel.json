@@ -5,7 +5,8 @@
   ],
   "functions": {
     "api/dex.js": {
-      "includeFiles": "public/**"
+      "includeFiles": "public/**",
+      "maxDuration": 30
     }
   },
   "headers": [
