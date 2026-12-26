@@ -1148,13 +1148,13 @@ export function decidePendingChannel(channelId, adminTelegramId, decision) {
 }
 
 export function fetchAdminOverview(adminKey) {
-  return getSharedApiClient().fetchAdminOverview(adminKey);
+  return getSharedApiClient("", adminKey).fetchAdminOverview(adminKey);
 }
 
 export function reviewDeposit(adminKey, depositId, decision, adminNote = "") {
-  return getSharedApiClient().reviewDeposit(adminKey, depositId, decision, adminNote);
+  return getSharedApiClient("", adminKey).reviewDeposit(adminKey, depositId, decision, adminNote);
 }
 
 export function updateWithdrawalStep(adminKey, withdrawalId, payload = {}) {
-  return getSharedApiClient().updateWithdrawalStep(adminKey, withdrawalId, payload);
+  return getSharedApiClient("", adminKey).updateWithdrawalStep(adminKey, withdrawalId, payload);
 }
