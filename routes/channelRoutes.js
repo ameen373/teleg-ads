@@ -452,6 +452,14 @@ router.post(
             return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر", platform: "TG Ads" });
           }
 
+          if (isReactivatingArchived) {
+            invalidateChannelSnapshotCache(docId, { clearTelegramCooldown: true });
+            invalidateChannelSnapshotCache(existingData.chatId || docId, {
+              clearTelegramCooldown: true
+            });
+            clearChannelsCache(req.uid);
+          }
+
           if (!isReactivatingArchived && ALREADY_VERIFIED_STATUSES.has(existingStatus)) {
             let isBotCurrentlyAdmin = Boolean(
               existingData.isBotAdmin ?? existingData.botHasAdmin ?? existingData.botIsAdmin
@@ -575,7 +583,11 @@ router.post(
                 Date.now()
               ]
             );
-            invalidateChannelSnapshotCache(existingData.chatId || docId);
+            invalidateChannelSnapshotCache(docId, { clearTelegramCooldown: true });
+            invalidateChannelSnapshotCache(existingData.chatId || docId, {
+              clearTelegramCooldown: true
+            });
+            clearChannelsCache(req.uid);
           } else {
             await query(
               `UPDATE ${Tables.CHANNELS}
@@ -648,10 +660,27 @@ router.post(
         clearChannelsCache(req.uid);
         return res.json({ success: true, platform: "TG Ads", id: docId, channel: finalChannel });
       } catch (err) {
-        if (err?.code === 429 || /429|too many requests|cooldown/i.test(String(err?.message || ""))) {
-          return next(createHttpError(429, err.message || "Too many requests", "RATE_LIMITED"));
+        const msg = String(err?.message || "");
+        const isRateLimit = err?.code === 429 || /429|too many requests|cooldown/i.test(msg);
+        if (isRateLimit) {
+          return next(
+            createHttpError(
+              429,
+              "تعذر التحقق من القناة مؤقتاً بسبب حد طلبات تيليجرام (429)؛ يرجى المحاولة مرة أخرى بعد قليل.",
+              "RATE_LIMITED"
+            )
+          );
         }
-        return res.status(400).json({ error: err.message, platform: "TG Ads" });
+        if (/chat not found|bot was kicked|member list is inaccessible|timeout|etimedout|econnreset|enotfound|fetch failed/i.test(msg)) {
+          return res.status(503).json({
+            ok: false,
+            platform: "TG Ads",
+            code: "TELEGRAM_SYNC_DELAYED",
+            error:
+              "تعذر التحقق من القناة فوراً بسبب تأخر استجابة تيليجرام؛ تم حفظ الحالة دون إتلاف سجل القناة، يرجى إعادة المحاولة بعد ثوانٍ."
+          });
+        }
+        return res.status(400).json({ error: msg || "Failed to register channel", platform: "TG Ads" });
       }
     }
 
