@@ -25,6 +25,7 @@ import {
 } from "../services/referralService.js";
 import { ensureUserDoc } from "../services/walletService.js";
 import {
+  invalidateChannelSnapshotCache,
   publishPlatformFreePromo,
   resolveTelegramChatPhotoUrl
 } from "../services/channelService.js";
@@ -488,11 +489,20 @@ async function processBotMyChatMemberUpdate(update) {
       [channelDocId]
     );
     const prev = existingRes.rows[0] ? mapChannelRow(existingRes.rows[0]) : null;
+    const wasArchived = Boolean(
+      prev?.deletedAt || prev?.deleted_at || prev?.status === "archived"
+    );
 
     const isAdminNow = newStatus === "administrator" || newStatus === "creator";
     const canPostMessages =
       newStatus === "creator" || Boolean(update.new_chat_member?.can_post_messages);
     const hasAdmin = isAdminNow && canPostMessages;
+
+    if (wasArchived && hasAdmin) {
+      invalidateChannelSnapshotCache(prev?.id || channelDocId, {
+        clearTelegramCooldown: true
+      });
+    }
 
     if (!chat.username) {
       if (isSystemChannel) return;
@@ -659,13 +669,18 @@ async function processBotMyChatMemberUpdate(update) {
     const actorOwnerId = actor?.id ? String(actor.id).trim() : "";
     const ownerId = existingOwnerId || actorOwnerId;
     const nowTs = Date.now();
+    const reactivatingArchived = Boolean(wasArchived && hasAdmin);
 
     let nextStatus = prev.status;
     if (!hasAdmin) {
       if (prev.status !== "awaiting_setup" && prev.status !== "discovered" && prev.status !== "archived") {
         nextStatus = "permission_lost";
       }
-    } else if (prev.status === "permission_lost" || prev.status === "bot_removed") {
+    } else if (
+      prev.status === "permission_lost" ||
+      prev.status === "bot_removed" ||
+      wasArchived
+    ) {
       nextStatus =
         subscribersCount > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
     }
@@ -688,7 +703,9 @@ async function processBotMyChatMemberUpdate(update) {
            permissions_verified = $8,
            sync_status = $9,
            status = $10,
-           updated_at = $11
+           updated_at = $11,
+           deleted_at = CASE WHEN $12 THEN NULL ELSE deleted_at END,
+           rejection_reason = CASE WHEN $12 THEN NULL ELSE rejection_reason END
        WHERE id = $1`,
       [
         prev.id,
@@ -701,7 +718,8 @@ async function processBotMyChatMemberUpdate(update) {
         hasAdmin,
         hasAdmin ? "ok" : "bot_removed",
         nextStatus,
-        nowTs
+        nowTs,
+        reactivatingArchived
       ]
     );
 
