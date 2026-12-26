@@ -167,15 +167,31 @@ async function countActiveCampaignsForChannel(channelRow, client = null) {
 }
 
 async function countPendingEarningsForChannel(channelRow, client = null) {
-  const ownerId = String(channelRow.owner_id || "").trim();
-  if (!ownerId) return 0;
+  const ownerId = String(channelRow?.owner_id || "").trim();
+  const channelId = String(channelRow?.id ?? "").trim();
+  const chatId = String(channelRow?.chat_id ?? "").trim();
+  const channelKeys = Array.from(new Set([channelId, chatId].filter(Boolean)));
+  if (!ownerId || channelKeys.length === 0) return 0;
+
   try {
     const res = await query(
       `SELECT COUNT(*)::int AS cnt
-       FROM ${Tables.EARNING_HOLDS}
-       WHERE user_id::text = $1
-         AND COALESCE(released, FALSE) = FALSE`,
-      [ownerId],
+       FROM ${Tables.EARNING_HOLDS} eh
+       WHERE eh.user_id::text = $1
+         AND COALESCE(eh.released, FALSE) = FALSE
+         AND (
+           (
+             LOWER(COALESCE(eh.source_type::text, '')) IN ('channel', 'channel_earning', 'post_log')
+             AND eh.source_id::text = ANY($2::text[])
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM ${Tables.POST_LOGS} pl
+             WHERE pl.campaign_id::text = eh.source_id::text
+               AND pl.channel_id::text = ANY($2::text[])
+           )
+         )`,
+      [ownerId, channelKeys],
       client
     );
     return Number(res.rows?.[0]?.cnt || 0);
