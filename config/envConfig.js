@@ -108,7 +108,6 @@ export const BOT_LINK = `https://t.me/${BOT_USERNAME}`;
 
 export const VIEWS_CHECK_CHAT_ID = sanitizeEnvId(process.env.VIEWS_CHECK_CHAT_ID || "");
 
-// عزل صلاحية الإدارة للمالك المحدد فقط عبر معرف تيليجرام في منصة TG Ads
 export const OWNER_ID = sanitizeEnvId(
   process.env.OWNER_TELEGRAM_ID || process.env.ADMIN_TELEGRAM_ID || ""
 );
@@ -125,7 +124,6 @@ export const EXTRA_ADMIN_IDS = String(process.env.ADMIN_TELEGRAM_IDS || "")
 
 export const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
 
-// إعدادات Cron والجدولة المتوافقة مع Vercel Serverless
 export const CRON_SECRET = stripWrappingQuotes(process.env.CRON_SECRET || "");
 export const CRON_SYNC_PATH = stripWrappingQuotes(process.env.CRON_SYNC_PATH) || "/api/cron/sync";
 export const CRON_RUN_PATH = stripWrappingQuotes(process.env.CRON_RUN_PATH) || "/api/cron/run";
@@ -134,14 +132,17 @@ export const CRON_SCHEDULE = stripWrappingQuotes(process.env.CRON_SCHEDULE) || "
 export const dbConfig = {
   connectionString: DATABASE_URL,
   sslMode: stripWrappingQuotes(process.env.PGSSLMODE || process.env.PG_SSL_MODE) || "verify-full",
-  max: parsePositiveNumberEnv(process.env.PG_POOL_MAX, IS_VERCEL ? 5 : 12),
-  idleTimeoutMillis: parsePositiveNumberEnv(process.env.PG_IDLE_TIMEOUT_MS, 15000),
+  max: parsePositiveNumberEnv(process.env.PG_POOL_MAX, IS_VERCEL ? 2 : 12),
+  idleTimeoutMillis: parsePositiveNumberEnv(
+    process.env.PG_IDLE_TIMEOUT_MS,
+    IS_VERCEL ? 3000 : 15000
+  ),
   connectionTimeoutMillis: parsePositiveNumberEnv(
     process.env.PG_CONNECT_TIMEOUT_MS,
     12000
   ),
   sslEnabled: parseBooleanEnv(process.env.PG_SSL, true),
-  maxUses: parsePositiveNumberEnv(process.env.PG_MAX_USES, IS_VERCEL ? 500 : 7500)
+  maxUses: parsePositiveNumberEnv(process.env.PG_MAX_USES, IS_VERCEL ? 250 : 7500)
 };
 
 export const platformFeePercent = parsePlatformFeePercent(
@@ -196,7 +197,7 @@ export const config = {
   viewsCheckChatId: VIEWS_CHECK_CHAT_ID,
   viewsSyncBatchSize: Math.max(
     1,
-    Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 20))
+    Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 10))
   ),
   initDataMaxAgeSeconds: parsePositiveNumberEnv(
     process.env.INIT_DATA_MAX_AGE_SECONDS,
@@ -207,7 +208,7 @@ export const config = {
 
 export const AUTO_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
   process.env.AUTO_SYNC_INTERVAL_MS,
-  2 * 60 * 1000
+  10 * 60 * 1000
 );
 export const LIVE_STATS_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
   process.env.LIVE_STATS_SYNC_INTERVAL_MS,
@@ -215,7 +216,6 @@ export const LIVE_STATS_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
 );
 export const VIEWS_SYNC_BATCH_SIZE = config.viewsSyncBatchSize;
 
-// حدود الكاش، التزامن، والمهل الزمنية الآمنة لـ Telegram API وVercel
 export const TG_RATE_LIMIT_CONFIG = {
   maxConcurrentRequests: Math.max(
     1,
@@ -236,7 +236,7 @@ export const TG_RATE_LIMIT_CONFIG = {
     Math.floor(parsePositiveNumberEnv(process.env.TG_CACHE_MAX_ENTRIES, 2000))
   ),
   batchDelayMs: parseNonNegativeNumberEnv(process.env.TG_BATCH_DELAY_MS, 150),
-  syncBudgetMs: parsePositiveNumberEnv(process.env.SYNC_BUDGET_MS, 25000)
+  syncBudgetMs: parsePositiveNumberEnv(process.env.SYNC_BUDGET_MS, 20000)
 };
 
 export function isUserAdmin(uid) {
@@ -245,7 +245,6 @@ export function isUserAdmin(uid) {
   return ADMIN_IDS.has(cleanId);
 }
 
-// التحقق من جاهزية متغيرات المزامنة والكرون دون كشف القيم السرية
 export function validateCronAndSyncEnv() {
   const missing = [];
   const warnings = [];
@@ -275,7 +274,6 @@ export function validateCronAndSyncEnv() {
   };
 }
 
-// تشخيص غير حساس لحالة المتغيرات الأساسية (بدون كشف الأسرار)
 export function getEnvHealthSummary() {
   const syncCheck = validateCronAndSyncEnv();
   return {
