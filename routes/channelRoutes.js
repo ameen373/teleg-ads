@@ -421,11 +421,19 @@ router.post(
           [docId]
         );
 
+        let isReactivatingArchived = false;
+
         if (existingRes.rows.length > 0) {
           const existingData = mapChannelRow(existingRes.rows[0]);
           const existingStatus = String(existingData.status || "").trim();
+          const existingOwner = String(existingData.ownerId || "");
+          isReactivatingArchived = Boolean(existingData.deletedAt) || existingStatus === "archived";
 
-          if (!existingData.deletedAt && ALREADY_VERIFIED_STATUSES.has(existingStatus)) {
+          if (existingOwner && existingOwner !== req.uid && !req.isAdmin) {
+            return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر", platform: "TG Ads" });
+          }
+
+          if (!isReactivatingArchived && ALREADY_VERIFIED_STATUSES.has(existingStatus)) {
             let isBotCurrentlyAdmin = Boolean(
               existingData.isBotAdmin ?? existingData.botHasAdmin ?? existingData.botIsAdmin
             );
@@ -516,11 +524,6 @@ router.post(
           );
         } else {
           const existingData = mapChannelRow(existingRes.rows[0]);
-          const existingOwner = String(existingData.ownerId || "");
-          if (existingOwner && existingOwner !== req.uid && !req.isAdmin) {
-            return res.status(403).json({ error: "هذه القناة مسجلة لمستخدم آخر", platform: "TG Ads" });
-          }
-
           const nextCpm =
             cpmPrice !== undefined
               ? Math.min(
@@ -529,50 +532,101 @@ router.post(
                 )
               : existingData.cpmPrice;
 
-          await query(
-            `UPDATE ${Tables.CHANNELS}
-             SET owner_id = $2,
-                 photo_url = $3,
-                 cpm_price = $4,
-                 language = $5,
-                 category = $6,
-                 deleted_at = NULL,
-                 sync_status = 'pending',
-                 updated_at = $7
-             WHERE id = $1`,
-            [
-              docId,
-              req.uid,
-              initialPhotoUrl || existingData.photoUrl || "",
-              nextCpm,
-              language || existingData.language || "ar",
-              category || existingData.category || "other",
-              Date.now()
-            ]
-          );
+          if (isReactivatingArchived) {
+            await query(
+              `UPDATE ${Tables.CHANNELS}
+               SET owner_id = $2,
+                   photo_url = $3,
+                   cpm_price = $4,
+                   language = $5,
+                   category = $6,
+                   deleted_at = NULL,
+                   status = 'pending_admin',
+                   rejection_reason = NULL,
+                   sync_status = 'pending',
+                   updated_at = $7
+               WHERE id = $1`,
+              [
+                docId,
+                req.uid,
+                initialPhotoUrl || existingData.photoUrl || "",
+                nextCpm,
+                language || existingData.language || "ar",
+                category || existingData.category || "other",
+                Date.now()
+              ]
+            );
+          } else {
+            await query(
+              `UPDATE ${Tables.CHANNELS}
+               SET owner_id = $2,
+                   photo_url = $3,
+                   cpm_price = $4,
+                   language = $5,
+                   category = $6,
+                   deleted_at = NULL,
+                   sync_status = 'pending',
+                   updated_at = $7
+               WHERE id = $1`,
+              [
+                docId,
+                req.uid,
+                initialPhotoUrl || existingData.photoUrl || "",
+                nextCpm,
+                language || existingData.language || "ar",
+                category || existingData.category || "other",
+                Date.now()
+              ]
+            );
+          }
         }
 
         const freshRes = await query(
           `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
           [docId]
         );
-        const syncResult = await syncChannelFromTelegram(
-          docId,
-          mapChannelRow(freshRes.rows[0])
-        );
+        const freshMapped = mapChannelRow(freshRes.rows[0]);
+        const syncResult = await syncChannelFromTelegram(docId, freshMapped);
         if (!syncResult.valid) {
           return res.status(400).json({ error: "القناة غير مؤهلة أو ليست عامة", platform: "TG Ads" });
         }
 
-        if (syncResult.channel.status === "pending_admin") {
+        let finalChannel = syncResult.channel;
+        if (isReactivatingArchived && String(finalChannel?.status || "") === "archived") {
+          const hasAdmin = Boolean(
+            finalChannel.botHasAdmin ?? finalChannel.isBotAdmin ?? finalChannel.botIsAdmin
+          );
+          const subscribers = Number(finalChannel.subscribers || 0);
+          const fallbackStatus = !hasAdmin
+            ? "permission_lost"
+            : subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS
+              ? "approved"
+              : "pending_admin";
+
+          const fixRes = await query(
+            `UPDATE ${Tables.CHANNELS}
+             SET deleted_at = NULL,
+                 status = $2,
+                 rejection_reason = NULL,
+                 updated_at = $3
+             WHERE id = $1
+             RETURNING *`,
+            [docId, fallbackStatus, Date.now()]
+          );
+          finalChannel = fixRes.rows?.[0]
+            ? mapChannelRow(fixRes.rows[0])
+            : { ...finalChannel, deletedAt: null, isArchived: false, status: fallbackStatus };
+        }
+
+        if (finalChannel.status === "pending_admin") {
           await notifyAdmins(
             "قناة بانتظار المراجعة الإدارية في TG Ads",
-            `القناة @${syncResult.channel.username} (${syncResult.channel.subscribers} مشترك) بانتظار قرار الإدارة.`
+            `القناة @${finalChannel.username} (${finalChannel.subscribers} مشترك) بانتظار قرار الإدارة.`
           );
         }
 
         clearChannelsCache(req.uid);
-        return res.json({ success: true, platform: "TG Ads", id: docId, channel: syncResult.channel });
+        return res.json({ success: true, platform: "TG Ads", id: docId, channel: finalChannel });
       } catch (err) {
         if (err?.code === 429 || /429|too many requests|cooldown/i.test(String(err?.message || ""))) {
           return next(createHttpError(429, err.message || "Too many requests", "RATE_LIMITED"));
