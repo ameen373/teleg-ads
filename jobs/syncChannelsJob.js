@@ -14,10 +14,10 @@ import {
 } from "../models.js";
 import { resolveTelegramChatPhotoUrl } from "../services/channelService.js";
 
-const SYNC_INTERVAL_HOURS = 24;
-const DEFAULT_BATCH_SIZE = Math.max(1, Number(VIEWS_SYNC_BATCH_SIZE) || 20);
-const ANOMALY_DROP_RATIO = 0.35; // هبوط حاد يتجاوز 35% من عدد المشتركين السابق
-const ANOMALY_SPIKE_RATIO = 2.5; // قفزة غير طبيعية تتجاوز 2.5x من عدد المشتركين السابق
+const SYNC_INTERVAL_HOURS = 48;
+const DEFAULT_BATCH_SIZE = Math.min(10, Math.max(1, Number(VIEWS_SYNC_BATCH_SIZE) || 10));
+const ANOMALY_DROP_RATIO = 0.35;
+const ANOMALY_SPIKE_RATIO = 2.5;
 const ANOMALY_MIN_SUBSCRIBERS = 100;
 
 let isSyncJobRunning = false;
@@ -208,24 +208,7 @@ function detectSubscriberAnomaly(prevCount, nextCount) {
   return { flagged: false, type: null, delta, ratio: Number(ratio.toFixed(4)) };
 }
 
-async function resolveBaseline24hSubscribers(channelId, currentSubscribers, fallbackPrev24h) {
-  try {
-    const snapRes = await query(
-      `SELECT subscribers_count
-       FROM ${Tables.CHANNEL_SNAPSHOTS}
-       WHERE channel_id::text = $1
-         AND captured_at <= NOW() - INTERVAL '23 hours'
-       ORDER BY captured_at DESC
-       LIMIT 1`,
-      [String(channelId)]
-    );
-    if (snapRes.rows?.[0]?.subscribers_count !== undefined && snapRes.rows?.[0]?.subscribers_count !== null) {
-      return Math.max(0, Number(snapRes.rows[0].subscribers_count) || 0);
-    }
-  } catch {
-    // في حال عدم توفر جدول اللقطات أو خطأ استعلام، نستخدم القيمة المخزنة في القناة
-  }
-
+function resolveBaseline24hSubscribers(currentSubscribers, fallbackPrev24h) {
   if (fallbackPrev24h !== undefined && fallbackPrev24h !== null && Number(fallbackPrev24h) > 0) {
     return Math.max(0, Number(fallbackPrev24h));
   }
@@ -430,8 +413,7 @@ async function syncSingleChannel(row, botInfo) {
     }
   }
 
-  const baseline24h = await resolveBaseline24hSubscribers(
-    row.id,
+  const baseline24h = resolveBaseline24hSubscribers(
     nextSubscribers,
     row.subscribers_prev_24h
   );
@@ -562,16 +544,16 @@ export async function runChannelsSyncJob(options = {}) {
   const startedAt = Date.now();
   const batchSize = Math.max(
     1,
-    Math.min(200, Number(options.batchSize) || DEFAULT_BATCH_SIZE)
+    Math.min(50, Number(options.batchSize) || DEFAULT_BATCH_SIZE)
   );
   const forceAll = Boolean(options.forceAll);
   const maxDurationMs = Math.max(
     3000,
     Number(options.maxDurationMs) ||
       Number(TG_RATE_LIMIT_CONFIG?.syncBudgetMs) ||
-      25000
+      20000
   );
-  const batchDelayMs = Number(TG_RATE_LIMIT_CONFIG?.batchDelayMs) || 150;
+  const batchDelayMs = Math.min(250, Number(TG_RATE_LIMIT_CONFIG?.batchDelayMs) || 100);
 
   try {
     const sql = forceAll
