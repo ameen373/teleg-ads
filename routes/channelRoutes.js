@@ -11,6 +11,7 @@ import { telegramApi } from "../bot/telegramBot.js";
 import { sendSystemNotification, notifyAdmins } from "../bot/botNotifications.js";
 import {
   fetchTelegramChannelSnapshot,
+  invalidateChannelSnapshotCache,
   publishPlatformFreePromo,
   resolveTelegramChatPhotoUrl,
   syncChannelFromTelegram,
@@ -150,31 +151,43 @@ router.get(
   "/channels/detected",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
+    const includeArchived =
+      String(req.query.includeArchived || "").toLowerCase() === "true";
     const allowedUnconfiguredStatuses = new Set(["awaiting_setup", "discovered"]);
     const excludedRegisteredStatuses = new Set([
       "approved",
       "pending_admin",
       "pending_review",
       "rejected",
-      "archived"
+      ...(includeArchived ? [] : ["archived"])
     ]);
 
     const forceRefresh = isForceSyncRequested(req);
     const nowTs = Date.now();
 
-    const candRes = await query(
-      `SELECT id, chat_id, username, title, photo_url, subscribers, cpm_price,
-              language, category, status, owner_id, owner_telegram_id,
-              bot_has_admin, bot_is_admin, is_bot_admin, sync_status,
-              subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
-              deleted_at, updated_at
-       FROM ${Tables.CHANNELS}
-       WHERE deleted_at IS NULL
-         AND (owner_id = $1 OR status IN ('awaiting_setup', 'discovered'))
-       ORDER BY COALESCE(updated_at, 0) DESC
-       LIMIT $2`,
-      [req.uid, DETECTED_QUERY_LIMIT]
-    );
+    const sql = includeArchived
+      ? `SELECT id, chat_id, username, title, photo_url, subscribers, cpm_price,
+                language, category, status, owner_id, owner_telegram_id,
+                bot_has_admin, bot_is_admin, is_bot_admin, sync_status,
+                subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
+                deleted_at, updated_at
+         FROM ${Tables.CHANNELS}
+         WHERE (owner_id = $1 OR status IN ('awaiting_setup', 'discovered'))
+         ORDER BY COALESCE(updated_at, 0) DESC
+         LIMIT $2`
+      : `SELECT id, chat_id, username, title, photo_url, subscribers, cpm_price,
+                language, category, status, owner_id, owner_telegram_id,
+                bot_has_admin, bot_is_admin, is_bot_admin, sync_status,
+                subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
+                deleted_at, updated_at
+         FROM ${Tables.CHANNELS}
+         WHERE deleted_at IS NULL
+           AND status <> 'archived'
+           AND (owner_id = $1 OR status IN ('awaiting_setup', 'discovered'))
+         ORDER BY COALESCE(updated_at, 0) DESC
+         LIMIT $2`;
+
+    const candRes = await query(sql, [req.uid, DETECTED_QUERY_LIMIT]);
 
     const detected = [];
     let botInfo = null;
@@ -187,6 +200,10 @@ router.get(
 
       const docId = data.id;
       const currentStatus = String(data.status || "awaiting_setup").trim();
+      if (!includeArchived && (data.deletedAt || currentStatus === "archived")) {
+        continue;
+      }
+
       const chatId = data.chatId || docId;
       let botHasAdmin = Boolean(data.isBotAdmin ?? data.botHasAdmin ?? data.botIsAdmin);
       let subscribers = Number(data.subscribers || 0);
@@ -280,7 +297,7 @@ router.get(
       }
 
       if (excludedRegisteredStatuses.has(currentStatus)) continue;
-      if (!allowedUnconfiguredStatuses.has(currentStatus)) continue;
+      if (!includeArchived && !allowedUnconfiguredStatuses.has(currentStatus)) continue;
 
       if (botHasAdmin === true) {
         detected.push({
@@ -298,6 +315,8 @@ router.get(
           language: data.language || "ar",
           category: data.category || "other",
           status: currentStatus,
+          deletedAt: data.deletedAt || null,
+          isArchived: Boolean(data.deletedAt) || currentStatus === "archived",
           botHasAdmin: true,
           botIsAdmin: true,
           isBotAdmin: true
@@ -556,6 +575,7 @@ router.post(
                 Date.now()
               ]
             );
+            invalidateChannelSnapshotCache(existingData.chatId || docId);
           } else {
             await query(
               `UPDATE ${Tables.CHANNELS}
