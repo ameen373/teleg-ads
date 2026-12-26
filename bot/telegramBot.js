@@ -12,6 +12,7 @@ const DEFAULT_RETRY_AFTER_SEC = TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds ||
 const MAX_RETRY_AFTER_SEC = TG_RATE_LIMIT_CONFIG.maxRetryAfterSeconds || 60;
 const BATCH_DELAY_MS = TG_RATE_LIMIT_CONFIG.batchDelayMs || 150;
 const COOLDOWN_MAX_ENTRIES = 2000;
+const BOT_ME_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const RETRYABLE_NETWORK_CODES = new Set([
   "ECONNRESET",
@@ -37,6 +38,13 @@ const inFlightRequests = new Map();
 const targetCooldowns = new Map();
 let activeRequestsCount = 0;
 const waitQueue = [];
+
+// كاش خفيف لبيانات البوت (getMe) متوافق مع بيئات Serverless / Vercel
+let botMeCache = {
+  value: null,
+  expiresAt: 0,
+  inFlight: null
+};
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
@@ -313,7 +321,69 @@ export async function telegramApi(method, body = {}) {
   return promise;
 }
 
+export async function getBotMeCached({ forceRefresh = false, ttlMs = BOT_ME_CACHE_TTL_MS } = {}) {
+  const now = Date.now();
+  const safeTtlMs = Math.max(0, Number(ttlMs) || 0);
+
+  if (!forceRefresh && botMeCache.value && botMeCache.expiresAt > now) {
+    return botMeCache.value;
+  }
+
+  if (!forceRefresh && botMeCache.inFlight) {
+    return botMeCache.inFlight;
+  }
+
+  const requestPromise = telegramApi("getMe")
+    .then((result) => {
+      botMeCache = {
+        value: result,
+        expiresAt: Date.now() + safeTtlMs,
+        inFlight: null
+      };
+      return result;
+    })
+    .catch((err) => {
+      if (botMeCache.inFlight === requestPromise) {
+        botMeCache.inFlight = null;
+      }
+      throw err;
+    });
+
+  botMeCache.inFlight = requestPromise;
+  return requestPromise;
+}
+
+export function clearTelegramTargetCooldown(chatId, options = {}) {
+  const { clearBotMeCache = false } = options || {};
+  let removedCount = 0;
+
+  if (chatId !== undefined && chatId !== null && String(chatId).trim() !== "") {
+    const targetPrefix = `:${String(chatId)}`;
+    const exactMessagePrefix = `${targetPrefix}:`;
+
+    for (const key of Array.from(targetCooldowns.keys())) {
+      if (key.endsWith(targetPrefix) || key.includes(exactMessagePrefix)) {
+        targetCooldowns.delete(key);
+        removedCount += 1;
+      }
+    }
+  } else {
+    removedCount = targetCooldowns.size;
+    targetCooldowns.clear();
+  }
+
+  if (clearBotMeCache) {
+    botMeCache = {
+      value: null,
+      expiresAt: 0,
+      inFlight: null
+    };
+  }
+
+  return removedCount;
+}
+
 // روابط الملف:
 // يستورد من: ../config/envConfig.js (BOT_TOKEN, TG_RATE_LIMIT_CONFIG) وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن).
-// يصدّر: bot وtelegramApi.
+// يصدّر: bot وtelegramApi وgetBotMeCached وclearTelegramTargetCooldown.
 // يرتبط بـ: bot/botNotifications.js وbot/botCommands.js وservices/channelService.js وservices/campaignService.js وjobs/releaseEarningsJob.js وroutes/adminRoutes.js.
