@@ -17,10 +17,11 @@ import {
   BOT_TOKEN,
   BOT_USERNAME,
   CRON_SECRET,
+  IS_VERCEL,
   TG_RATE_LIMIT_CONFIG,
   config
 } from "../config/envConfig.js";
-import { query, withTransaction, Tables } from "../config/neonConfig.js";
+import { query, withTransaction, closePool, Tables } from "../config/neonConfig.js";
 import { telegramApi } from "../bot/telegramBot.js";
 import { sendSystemNotification } from "../bot/botNotifications.js";
 import { fetchTelegramChannelSnapshot } from "../services/channelService.js";
@@ -35,19 +36,20 @@ const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
 const HARD_MIN_INTERVAL_MS = 120 * 1000;
+const CRON_MIN_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 const PASSIVE_LOCK_STALE_MS = 90 * 1000;
-const CHANNELS_QUERY_LIMIT = 50;
+const CHANNELS_QUERY_LIMIT = 25;
 const SCHEDULED_CAMPAIGNS_QUERY_LIMIT = 25;
 const PENDING_REWARDS_QUERY_LIMIT = 25;
 const CHANNEL_BATCH_SIZE = 10;
-const CHANNEL_BATCH_DELAY_MS = Math.max(
-  100,
-  Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150)
+const CHANNEL_BATCH_DELAY_MS = Math.min(
+  250,
+  Math.max(100, Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150))
 );
-const CHANNEL_RECHECK_MIN_INTERVAL_MS = 10 * 60 * 1000;
+const CHANNEL_RECHECK_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CYCLE_TIME_BUDGET_MS = Math.max(
   10000,
-  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 25000)
+  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
 );
 
 let inMemoryLastSyncAt = 0;
@@ -676,72 +678,39 @@ export async function unlockExhaustedCampaignBudgetRewards() {
   return { unlockedCount };
 }
 
-async function hasDuePassiveWork(nowIso, includeChannelPermissions) {
-  const checks = await Promise.allSettled([
-    query(
-      `SELECT 1 FROM ${Tables.CAMPAIGNS}
-       WHERE (
-         LOWER(COALESCE(status, '')) = 'scheduled'
-         AND (
-           (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
-           OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
+async function hasDuePassiveWork(nowIso) {
+  try {
+    const res = await query(
+      `SELECT (
+         EXISTS (
+           SELECT 1 FROM ${Tables.EARNING_HOLDS}
+           WHERE released = FALSE AND release_at <= $1::timestamptz
          )
-       )
-       OR (
-         LOWER(COALESCE(status, '')) = 'active'
-         AND (
-           COALESCE(budget_usd, 0)::numeric <= 0
-           OR COALESCE(
-             remaining_budget_usd,
-             COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric
-           )::numeric > 0
+         OR EXISTS (
+           SELECT 1 FROM ${Tables.CAMPAIGNS}
+           WHERE (
+             LOWER(COALESCE(status, '')) = 'scheduled'
+             AND (
+               (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
+               OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
+             )
+           )
+           OR (
+             budget_reward_status = $2
+             AND COALESCE(budget_usd, 0)::numeric > 0
+             AND (
+               COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
+               OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
+             )
+           )
          )
-       )
-       OR (
-         budget_reward_status = $2
-         AND COALESCE(budget_usd, 0)::numeric > 0
-         AND (
-           COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
-           OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
-         )
-       )
-       LIMIT 1`,
+       ) AS has_work`,
       [nowIso, BUDGET_REWARD_STATUS.PENDING]
-    ),
-    query(
-      `SELECT 1 FROM ${Tables.POST_LOGS}
-       WHERE LOWER(COALESCE(status, '')) = 'published'
-         AND message_id IS NOT NULL
-         AND BTRIM(message_id::text) <> ''
-       LIMIT 1`
-    ),
-    query(
-      `SELECT 1 FROM ${Tables.EARNING_HOLDS}
-       WHERE released = FALSE AND release_at <= $1::timestamptz
-       LIMIT 1`,
-      [nowIso]
-    ),
-    includeChannelPermissions && BOT_TOKEN
-      ? query(
-          `SELECT 1 FROM ${Tables.CHANNELS}
-           WHERE status IN ('approved', 'pending_admin', 'permission_lost', 'awaiting_setup')
-           LIMIT 1`
-        )
-      : Promise.resolve({ rows: [] })
-  ]);
-
-  let anyCheckSucceeded = false;
-  for (const res of checks) {
-    if (res.status === "fulfilled") {
-      anyCheckSucceeded = true;
-      if ((res.value?.rows?.length || 0) > 0) {
-        return true;
-      }
-    }
+    );
+    return Boolean(res.rows?.[0]?.has_work);
+  } catch {
+    return true;
   }
-
-  // إذا فشلت جميع الاستعلامات الفرعية، نُرجع true للحفاظ على سلوك الاحتياط السابق
-  return !anyCheckSucceeded;
 }
 
 export async function runFullMonitoringCycle() {
@@ -778,9 +747,12 @@ export async function runFullMonitoringCycle() {
       releasedHoldsCount: releaseResult?.releasedHoldsCount || 0,
       unlockedRewardsCount: rewardResult?.unlockedCount || 0
     };
-  })().finally(() => {
+  })().finally(async () => {
     if (activeFullCyclePromise === cyclePromise) {
       activeFullCyclePromise = null;
+    }
+    if (IS_VERCEL) {
+      await closePool();
     }
   });
 
@@ -877,9 +849,6 @@ export async function triggerPassiveMonitoringIfDue({
       return { ok: true, status: "skipped", reason: "in_memory_cycle_active" };
     }
     if (inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, now)) {
-      console.warn(
-        `[TG Ads Passive Monitoring warning]: Clearing stale in-memory lock started at ${inMemoryCycleStartedAt} (age=${now - inMemoryCycleStartedAt}ms).`
-      );
       inMemoryCycleStartedAt = 0;
     }
 
@@ -915,20 +884,10 @@ export async function triggerPassiveMonitoringIfDue({
       );
     }
 
-    try {
-      const hasWork = await hasDuePassiveWork(
-        new Date(now).toISOString(),
-        includeChannelPermissions
-      );
-      if (!hasWork) {
-        inMemoryLastSyncAt = now;
-        return { ok: true, status: "skipped", reason: "no_due_work" };
-      }
-    } catch (dueErr) {
-      console.warn(
-        "[TG Ads Passive Monitoring due-work check warning]: Proceeding directly ->",
-        dueErr?.message || dueErr
-      );
+    const hasWork = await hasDuePassiveWork(new Date(now).toISOString());
+    if (!hasWork) {
+      inMemoryLastSyncAt = now;
+      return { ok: true, status: "skipped", reason: "no_due_work" };
     }
   } else if (inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, now)) {
     inMemoryCycleStartedAt = 0;
@@ -955,7 +914,18 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
   }
 
   const forced = isForceSyncRequested(req);
-  if (forced && inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, Date.now())) {
+  const now = Date.now();
+  if (!forced && inMemoryLastSyncAt > 0 && now - inMemoryLastSyncAt < CRON_MIN_COOLDOWN_MS) {
+    return res.json({
+      ok: true,
+      platform: "TG Ads",
+      skipped: true,
+      reason: "cron_cooldown_active",
+      timestamp: now
+    });
+  }
+
+  if (forced && inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, now)) {
     inMemoryCycleStartedAt = 0;
   }
 
@@ -977,11 +947,11 @@ export function startReleaseEarningsJob() {
   if (cronJobStarted || process.env.VERCEL) return;
   cronJobStarted = true;
 
-  cron.schedule("*/2 * * * *", async () => {
+  cron.schedule("*/10 * * * *", async () => {
     try {
       await triggerPassiveMonitoringIfDue({
         includeChannelPermissions: true,
-        minIntervalMs: AUTO_SYNC_INTERVAL_MS
+        minIntervalMs: Math.max(AUTO_SYNC_INTERVAL_MS, 10 * 60 * 1000)
       });
     } catch (err) {
       console.error("[TG Ads releaseEarningsJob cron error]:", err?.message || err);
