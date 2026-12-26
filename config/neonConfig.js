@@ -12,7 +12,6 @@ const { Pool, types } = pg;
 
 const globalForPg = globalThis;
 
-// تسجيل محولات الأنواع لمرة واحدة لمنع تراكمها عند إعادة التهيئة
 if (!globalForPg.__tgAdsPgTypeParsersRegistered) {
   types.setTypeParser(1700, (val) => (val === null ? null : Number(val)));
   types.setTypeParser(20, (val) => (val === null ? null : Number(val)));
@@ -37,17 +36,17 @@ if (!globalForPg.__tgAdsSyncEnvValidated) {
 
 const CONNECTION_TIMEOUT_MS = parsePositiveNumberEnv(
   dbConfig.connectionTimeoutMillis,
-  IS_VERCEL ? 10000 : 10000
+  10000
 );
 const LOCK_TIMEOUT_MS = parsePositiveNumberEnv(
   process.env.PG_LOCK_TIMEOUT_MS,
-  IS_VERCEL ? 4000 : 5000
+  IS_VERCEL ? 3000 : 5000
 );
 const STATEMENT_TIMEOUT_MS = Math.max(
   LOCK_TIMEOUT_MS + 3000,
   parsePositiveNumberEnv(
     process.env.PG_STATEMENT_TIMEOUT_MS,
-    IS_VERCEL ? 12000 : 30000
+    IS_VERCEL ? 10000 : 30000
   )
 );
 const QUERY_TIMEOUT_MS = Math.max(
@@ -58,10 +57,10 @@ const QUERY_TIMEOUT_MS = Math.max(
   )
 );
 const IDLE_TIMEOUT_MS = IS_VERCEL
-  ? Math.min(Math.max(1000, Number(dbConfig.idleTimeoutMillis) || 5000), 10000)
+  ? Math.min(Math.max(1000, Number(dbConfig.idleTimeoutMillis) || 3000), 3000)
   : Math.max(5000, Number(dbConfig.idleTimeoutMillis) || 30000);
 const POOL_MAX_CONNECTIONS = IS_VERCEL
-  ? Math.min(Math.max(1, Number(dbConfig.max) || 2), 3)
+  ? Math.min(Math.max(1, Number(dbConfig.max) || 2), 2)
   : Math.max(1, Number(dbConfig.max) || 10);
 
 export function sanitizeDbError(err) {
@@ -105,7 +104,6 @@ function resolveSslConfig() {
 
   const mode = String(dbConfig.sslMode || "verify-full").trim().toLowerCase();
   if (mode === "disable") return false;
-  // الحفاظ على التحقق الكامل للشهادة لـ verify-full وrequire/verify-ca
   return { rejectUnauthorized: true };
 }
 
@@ -126,9 +124,9 @@ function createNeonPool() {
     query_timeout: QUERY_TIMEOUT_MS,
     statement_timeout: STATEMENT_TIMEOUT_MS,
     lock_timeout: LOCK_TIMEOUT_MS,
-    keepAlive: true,
+    keepAlive: !IS_VERCEL,
     keepAliveInitialDelayMillis: 10000,
-    allowExitOnIdle: IS_VERCEL,
+    allowExitOnIdle: true,
     ssl: resolveSslConfig()
   };
 
@@ -160,7 +158,6 @@ export function getPool() {
   return globalForPg.__tgAdsNeonPool;
 }
 
-// واجهة توافقية تحافظ على التصدير pool مع تأجيل الإنشاء الفعلي للاتصال حتى الاستخدام
 export const pool = new Proxy(
   {},
   {
@@ -193,13 +190,12 @@ export const Tables = {
   AUDIT_LOGS: "security_audit_logs"
 };
 
-// كاش خفيف للحالة الصحية + منع التكرار المتزامن لفحوصات الصحة
 let cachedHealthStatus = {
   ok: false,
   checkedAt: 0
 };
 let inFlightHealthCheck = null;
-const HEALTH_CACHE_TTL_MS = 5000;
+const HEALTH_CACHE_TTL_MS = 15000;
 
 export async function query(text, params = [], client = null) {
   if (!DATABASE_URL && !client) {
