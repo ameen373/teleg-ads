@@ -438,6 +438,15 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
 
   const task = (async () => {
     const chatId = channelData.chatId;
+    const wasArchived = Boolean(
+      (channelData.deletedAt ?? channelData.deleted_at) ||
+        String(channelData.status || "").trim() === "archived"
+    );
+
+    if (wasArchived) {
+      invalidateChannelSnapshotCache(chatId, { clearTelegramCooldown: true });
+    }
+
     const cooldownMs = getChannelCooldownRemainingMs(chatId);
     if (cooldownMs > 0) {
       return {
@@ -493,6 +502,9 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       if (!isUnconfigured) {
         nextStatus = "permission_lost";
       }
+    } else if (wasArchived) {
+      nextStatus =
+        subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
     } else if (
       channelData.status !== "rejected" &&
       channelData.status !== "awaiting_setup" &&
@@ -514,6 +526,7 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
     const syncStatus = isAdmin
       ? CHANNEL_SYNC_STATUS.OK
       : CHANNEL_SYNC_STATUS.BOT_REMOVED;
+    const shouldClearArchivedState = Boolean(wasArchived && isAdmin);
 
     await withTransaction(async (client) => {
       await client.query(
@@ -530,7 +543,9 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
              permissions_verified = $8,
              sync_status = $9,
              status = $10,
-             updated_at = $11
+             updated_at = $11,
+             deleted_at = CASE WHEN $12 THEN NULL ELSE deleted_at END,
+             rejection_reason = CASE WHEN $12 THEN NULL ELSE rejection_reason END
          WHERE id = $1`,
         [
           channelDocId,
@@ -543,7 +558,8 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
           isAdmin,
           syncStatus,
           nextStatus,
-          nowTs
+          nowTs,
+          shouldClearArchivedState
         ]
       );
 
