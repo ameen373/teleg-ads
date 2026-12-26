@@ -46,8 +46,8 @@ import {
   sortByCreatedAtDesc
 } from "./walletService.js";
 
-const DEFAULT_QUERY_LIMIT = 200;
-const MAX_VIEWS_SYNC_BATCH_LIMIT = 20;
+const DEFAULT_QUERY_LIMIT = 50;
+const MAX_VIEWS_SYNC_BATCH_LIMIT = 10;
 const MAX_FORWARD_VIEW_RETRIES = 1;
 const FORWARD_VIEW_RETRY_DELAY_MS = 600;
 const EMBED_VIEWS_FETCH_TIMEOUT_MS = Math.min(
@@ -57,23 +57,22 @@ const EMBED_VIEWS_FETCH_TIMEOUT_MS = Math.min(
 const EMBED_USER_AGENT =
   "Mozilla/5.0 (compatible; TGAds-ViewsSync/1.0; +https://t.me)";
 
-// كاش محدود بـ TTL لمنع إغراق Telegram API أو صفحة embed عند المزامنة المتكررة
 const VIEW_CACHE_TTL_MS = Math.max(
-  30000,
-  Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000) * 2
+  60000,
+  Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000) * 4
 );
 const VIEW_CACHE_MAX_ENTRIES = Math.min(
   2500,
   Number(TG_RATE_LIMIT_CONFIG.cacheMaxEntries || 2000)
 );
-const MIN_LOG_RESYNC_INTERVAL_MS = 45000;
+const MIN_LOG_RESYNC_INTERVAL_MS = 15 * 60 * 1000;
 const BATCH_INTER_ITEM_DELAY_MS = Math.max(
   50,
   Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150)
 );
 const SYNC_TIME_BUDGET_MS = Math.max(
   8000,
-  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 22000)
+  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
 );
 const SYNC_BUDGET_SAFETY_MARGIN_MS = 2000;
 
@@ -242,26 +241,12 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
     });
 
     if (!res.ok) {
-      console.warn(
-        `[TG Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Embed HTTP status ${res.status}`
-      );
       return null;
     }
 
     const htmlBody = await res.text();
-    const parsedViews = extractViewsFromEmbedHtml(htmlBody);
-    if (parsedViews === null) {
-      console.warn(
-        `[TG Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): No valid views count found in embed HTML.`
-      );
-      return null;
-    }
-
-    return parsedViews;
-  } catch (embedErr) {
-    console.warn(
-      `[TG Ads fetchForwardedMessageViews embed warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${numericMessageId}, url=${embedUrl}): Failed fetching/parsing embed page -> ${formatErrorDetails(embedErr)}`
-    );
+    return extractViewsFromEmbedHtml(htmlBody);
+  } catch {
     return null;
   } finally {
     clearTimeout(timeoutId);
@@ -1564,9 +1549,6 @@ export async function fetchForwardedMessageViews(
       Number.isSafeInteger(normalizedMessageId) &&
       normalizedMessageId > 0;
 
-    let lastUnavailableSourceKind = "unknown";
-    let lastUnavailableResponseKeys = [];
-    let lastUnavailableRawViews = "undefined";
     let lastTransientError = null;
 
     for (let attempt = 0; attempt <= MAX_FORWARD_VIEW_RETRIES; attempt += 1) {
@@ -1589,11 +1571,6 @@ export async function fetchForwardedMessageViews(
           setCachedViewResult(cacheKey, result);
           return result;
         }
-
-        lastUnavailableSourceKind = detectForwardedSourceKind(forwarded);
-        lastUnavailableResponseKeys =
-          forwarded && typeof forwarded === "object" ? Object.keys(forwarded) : [];
-        lastUnavailableRawViews = String(forwarded?.views);
 
         if (attempt < MAX_FORWARD_VIEW_RETRIES) {
           await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
@@ -1655,9 +1632,6 @@ export async function fetchForwardedMessageViews(
           continue;
         }
 
-        console.error(
-          `[TG Ads fetchForwardedMessageViews error] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, checkChatId=${checkChatId}): Failed to fetch views via forwardMessage -> ${lastTransientError}`
-        );
         return {
           views: null,
           deletedFromChannel: false,
@@ -1668,11 +1642,7 @@ export async function fetchForwardedMessageViews(
           await telegramApi("deleteMessage", {
             chat_id: checkChatId,
             message_id: forwarded.message_id
-          }).catch((cleanupErr) => {
-            console.warn(
-              `[TG Ads fetchForwardedMessageViews cleanup warning] (logId=${safeLogId}, chatId=${safeChatId}, messageId=${safeMessageId}, forwardedMsgId=${forwarded.message_id}): Failed to delete temporary forwarded message -> ${formatErrorDetails(cleanupErr)}`
-            );
-          });
+          }).catch(() => {});
         }
       }
     }
@@ -1763,22 +1733,16 @@ export async function syncViewsAndSettle() {
   );
 
   if (!BOT_TOKEN) {
-    console.warn(
-      "[TG Ads syncViewsAndSettle warning]: BOT_TOKEN is not configured; view synchronization and settlement aborted with explicit warning."
-    );
     return { syncedLogs: 0, status: "skipped", reason: "missing_bot_token" };
   }
 
   if (!checkChatId) {
-    console.warn(
-      "[TG Ads syncViewsAndSettle warning]: VIEWS_CHECK_CHAT_ID is not configured or invalid; view synchronization and settlement aborted with explicit warning."
-    );
     return { syncedLogs: 0, status: "skipped", reason: "missing_views_check_chat_id" };
   }
 
-  const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || 12;
+  const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || 10;
   const batchLimit = Math.min(MAX_VIEWS_SYNC_BATCH_LIMIT, Math.max(1, configuredBatch));
-  const candidatePoolLimit = Math.min(batchLimit * 2, batchLimit + 12);
+  const candidatePoolLimit = Math.min(batchLimit * 2, batchLimit + 8);
 
   let logsRes;
   try {
@@ -1962,16 +1926,8 @@ export async function syncViewsAndSettle() {
               updatedAt: attemptTimestamp
             })
           ]
-        ).catch((updateErr) => {
-          console.error(
-            `[TG Ads syncViewsAndSettle error] (log=${log.id}): Failed marking post log deleted_by_publisher -> ${updateErr?.message || updateErr}`
-          );
-        });
-        await syncCampaignPublishedStats(campaignId).catch((statsErr) => {
-          console.warn(
-            `[TG Ads syncViewsAndSettle warning] (campaign=${campaignId}): Failed syncing published stats after deletion -> ${statsErr?.message || statsErr}`
-          );
-        });
+        ).catch(() => {});
+        await syncCampaignPublishedStats(campaignId).catch(() => {});
         continue;
       }
 
