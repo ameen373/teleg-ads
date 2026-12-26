@@ -14,7 +14,7 @@ import {
 import { BOT_TOKEN, BOT_USERNAME, TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import { telegramApi, clearTelegramTargetCooldown } from "../bot/telegramBot.js";
-import { buildOpenButtonMarkup } from "./referralService.js";
+import { buildOpenButtonMarkup, buildPlatformPromoText } from "./referralService.js";
 
 const SNAPSHOT_CACHE_TTL_MS = Math.max(
   15000,
@@ -404,9 +404,10 @@ export async function publishPlatformFreePromo(channelIdOrRef, channelData) {
 
   try {
     const ownerId = channelData.ownerId || channelData.ownerTelegramId || "";
+    const channelLang = channelData.language || channelData.lang || "en";
     const sentMsg = await telegramApi("sendMessage", {
       chat_id: channelData.chatId,
-      text: "https://t.me/adstgam",
+      text: buildPlatformPromoText(ownerId, channelLang),
       parse_mode: "HTML",
       disable_web_page_preview: false,
       reply_markup: buildOpenButtonMarkup(ownerId)
