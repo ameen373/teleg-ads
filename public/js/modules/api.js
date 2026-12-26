@@ -241,8 +241,6 @@ export class ApiService {
     }
   }
 
-  // ==================== Meta & Auth & Notifications ====================
-
   getMeta() {
     return this.request("/meta");
   }
@@ -372,8 +370,6 @@ export class ApiService {
     });
   }
 
-  // ==================== Channels (3-Step Discovery & Onboarding in TG Ads) ====================
-
   getChannels(options = { forceSync: false }) {
     const qs = buildQueryString(resolveForceSyncParam(options));
     return this.request(`/channels${qs}`);
@@ -481,8 +477,6 @@ export class ApiService {
     return this.request(`/channels/verified${qs}`);
   }
 
-  // ==================== Campaigns & Media ====================
-
   uploadMedia(file, userId = "") {
     const resolvedUserId = this.resolveUserId(userId);
     const fd = new FormData();
@@ -565,8 +559,6 @@ export class ApiService {
       headers: buildUserIdHeader(resolvedUserId)
     });
   }
-
-  // ==================== Wallet & Referrals ====================
 
   fetchWalletOverview(userId = "", referredBy = "", options = { forceSync: false }) {
     const resolvedUserId = this.resolveUserId(userId);
@@ -660,8 +652,6 @@ export class ApiService {
       headers: buildUserIdHeader(resolvedUserId)
     });
   }
-
-  // ==================== TG Ads Admin ====================
 
   getAdminStats(adminKey = "") {
     const resolvedAdminKey = this.resolveAdminKey(adminKey);
@@ -786,12 +776,13 @@ export const api = {
   syncUser: (payload = {}) => getSharedApiClient().syncUser(payload),
   initUser: (telegramUser, startParam) => getSharedApiClient().initUser(telegramUser, startParam),
   fetchLiveStats: (userId = "", options = { forceSync: false }) =>
-    getSharedApiClient(userId).fetchLiveStats(userId, options),
-  getChannels: (options = { forceSync: false }) => getSharedApiClient().getChannels(options),
+    getSharedApiClient(userId).fetchLiveStats(userId, { forceSync: false, ...options }),
+  getChannels: (options = { forceSync: false }) =>
+    getSharedApiClient().getChannels({ forceSync: false, ...options }),
   addChannel: (usernameOrPayload, ownerId = "") =>
     getSharedApiClient(ownerId).addChannel(usernameOrPayload, ownerId),
   getMyChannels: (ownerId = "", options = { forceSync: false }) =>
-    getSharedApiClient(ownerId).getMyChannels(ownerId, options),
+    getSharedApiClient(ownerId).getMyChannels(ownerId, { forceSync: false, ...options }),
   checkChannelDiscovery: (userId = "", channelHint = "") =>
     getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint),
   getDetectedChannels: (userId = "") => getSharedApiClient(userId).getDetectedChannels(userId),
@@ -811,7 +802,8 @@ export const api = {
   toggleFavoriteChannel: (userId, channelId) =>
     getSharedApiClient(userId).toggleFavoriteChannel(userId, channelId),
   uploadMedia: (file, userId = "") => getSharedApiClient(userId).uploadMedia(file, userId),
-  getCampaigns: (options = { forceSync: false }) => getSharedApiClient().getCampaigns(options),
+  getCampaigns: (options = { forceSync: false }) =>
+    getSharedApiClient().getCampaigns({ forceSync: false, ...options }),
   createCampaign: (payload = {}) =>
     getSharedApiClient(payload?.userId || payload?.advertiserId || payload?.advertiserTelegramId).createCampaign(payload),
   updateCampaign: (campaignId, payload = {}) =>
@@ -819,16 +811,16 @@ export const api = {
   deleteCampaign: (campaignId, advertiserId = "") =>
     getSharedApiClient(advertiserId).deleteCampaign(campaignId, advertiserId),
   getMyCampaigns: (advertiserId = "", options = { forceSync: false }) =>
-    getSharedApiClient(advertiserId).getMyCampaigns(advertiserId, options),
+    getSharedApiClient(advertiserId).getMyCampaigns(advertiserId, { forceSync: false, ...options }),
   resumeCampaign: (campaignId, advertiserId = "", addBudget = 0) =>
     getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget),
   settleCampaign: (campaignId, spentUsd, userId = "") =>
     getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId),
   getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
   fetchWalletOverview: (userId = "", referredBy = "", options = { forceSync: false }) =>
-    getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, options),
+    getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, { forceSync: false, ...options }),
   getBudgetRewards: (userId = "", options = { forceSync: false }) =>
-    getSharedApiClient(userId).getBudgetRewards(userId, options),
+    getSharedApiClient(userId).getBudgetRewards(userId, { forceSync: false, ...options }),
   claimBudgetReward: (campaignId, userId = "") =>
     getSharedApiClient(userId).claimBudgetReward(campaignId, userId),
   updateTrc20Address: (userId = "", trc20WalletAddress = "") =>
@@ -873,8 +865,6 @@ export const api = {
     getSharedApiClient(adminId, adminKey).createBackup(adminId, adminKey)
 };
 
-// ==================== Named Helper Exports ====================
-
 export function fetchMeta() {
   return requestApi("/meta");
 }
@@ -891,11 +881,11 @@ export function initUser(userId, extra = {}) {
 }
 
 export function fetchLiveStats(userId = "", options = { forceSync: false }) {
-  return getSharedApiClient(userId).fetchLiveStats(userId, options);
+  return getSharedApiClient(userId).fetchLiveStats(userId, { forceSync: false, ...options });
 }
 
 export function getChannels(options = { forceSync: false }) {
-  return getSharedApiClient().getChannels(options);
+  return getSharedApiClient().getChannels({ forceSync: false, ...options });
 }
 
 export function addChannel(usernameOrPayload, ownerId = "") {
@@ -920,7 +910,7 @@ export function uploadMedia(file, userId = "") {
 }
 
 export function getCampaigns(options = { forceSync: false }) {
-  return getSharedApiClient().getCampaigns(options);
+  return getSharedApiClient().getCampaigns({ forceSync: false, ...options });
 }
 
 export function resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
@@ -988,7 +978,10 @@ export function createBackup(adminId = "", adminKey = "") {
 }
 
 export function fetchMyChannels(ownerTelegramId, options = { forceSync: false }) {
-  return getSharedApiClient(ownerTelegramId).getMyChannels(ownerTelegramId, options);
+  return getSharedApiClient(ownerTelegramId).getMyChannels(ownerTelegramId, {
+    forceSync: false,
+    ...options
+  });
 }
 
 export function fetchVerifiedChannels(params = {}) {
@@ -1040,7 +1033,10 @@ export function toggleFavoriteChannel(userIdOrTelegramId, channelId) {
 }
 
 export function fetchCampaigns(advertiserTelegramId, options = { forceSync: false }) {
-  return getSharedApiClient(advertiserTelegramId).getMyCampaigns(advertiserTelegramId, options);
+  return getSharedApiClient(advertiserTelegramId).getMyCampaigns(advertiserTelegramId, {
+    forceSync: false,
+    ...options
+  });
 }
 
 export function createCampaign(payload) {
@@ -1070,11 +1066,14 @@ export function deleteCampaign(campaignId, advertiserId = "") {
 }
 
 export function fetchWallet(telegramId, options = { forceSync: false }) {
-  return getSharedApiClient(telegramId).fetchWalletOverview(telegramId, "", options);
+  return getSharedApiClient(telegramId).fetchWalletOverview(telegramId, "", {
+    forceSync: false,
+    ...options
+  });
 }
 
 export function fetchBudgetRewards(userId = "", options = { forceSync: false }) {
-  return getSharedApiClient(userId).getBudgetRewards(userId, options);
+  return getSharedApiClient(userId).getBudgetRewards(userId, { forceSync: false, ...options });
 }
 
 export function claimBudgetReward(campaignId, userId = "") {
@@ -1108,7 +1107,10 @@ export function withdrawFunds(payload) {
 }
 
 export function fetchWalletOverview(userId, referredBy = "", options = { forceSync: false }) {
-  return getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, options);
+  return getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, {
+    forceSync: false,
+    ...options
+  });
 }
 
 export function getDepositHistory(userId = "") {
@@ -1143,7 +1145,7 @@ export function decidePendingChannel(channelId, adminTelegramId, decision) {
   return requestApi(`/admin/channels/${encodeURIComponent(channelId)}/decision`, {
     method: "POST",
     headers: buildUserIdHeader(adminTelegramId),
-    body: JSON.stringify({ adminTelegramId, decision })
+    body: JSON.stringify({ adminId: adminTelegramId, decision })
   });
 }
 
