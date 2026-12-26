@@ -13,7 +13,7 @@ import {
 } from "../models.js";
 import { BOT_TOKEN, BOT_USERNAME, TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
-import { telegramApi } from "../bot/telegramBot.js";
+import { telegramApi, clearTelegramTargetCooldown } from "../bot/telegramBot.js";
 import {
   buildOpenButtonMarkup,
   buildPlatformPromoText
@@ -116,6 +116,29 @@ function setCachedSnapshot(chatId, value) {
     expiresAt: Date.now() + SNAPSHOT_CACHE_TTL_MS
   });
   pruneMap(snapshotCache, SNAPSHOT_CACHE_MAX_ENTRIES);
+}
+
+export function invalidateChannelSnapshotCache(chatId, options = {}) {
+  const { clearTelegramCooldown = true } = options || {};
+  const key = String(chatId ?? "").trim();
+
+  if (!key) {
+    snapshotCache.clear();
+    channelCooldowns.clear();
+    inFlightSnapshots.clear();
+    if (clearTelegramCooldown && typeof clearTelegramTargetCooldown === "function") {
+      clearTelegramTargetCooldown(undefined);
+    }
+    return;
+  }
+
+  snapshotCache.delete(key);
+  channelCooldowns.delete(key);
+  inFlightSnapshots.delete(key);
+
+  if (clearTelegramCooldown && typeof clearTelegramTargetCooldown === "function") {
+    clearTelegramTargetCooldown(key);
+  }
 }
 
 function createServiceError(message, statusCode = 400, code = "CHANNEL_SERVICE_ERROR", meta = {}) {
@@ -463,6 +486,7 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
 
     const isUnconfigured =
       channelData.status === "awaiting_setup" || channelData.status === "discovered";
+    const hasActiveDeletedAt = Boolean(channelData.deletedAt ?? channelData.deleted_at);
 
     let nextStatus = channelData.status;
     if (!isAdmin) {
@@ -471,9 +495,9 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       }
     } else if (
       channelData.status !== "rejected" &&
-      channelData.status !== "archived" &&
       channelData.status !== "awaiting_setup" &&
-      channelData.status !== "discovered"
+      channelData.status !== "discovered" &&
+      !(channelData.status === "archived" && hasActiveDeletedAt)
     ) {
       nextStatus =
         subscribers > CONFIG.AUTO_APPROVE_SUBSCRIBERS ? "approved" : "pending_admin";
@@ -777,6 +801,8 @@ export async function deleteChannelByOwner(channelId, options = {}) {
     );
     return res.rows?.[0] || row;
   });
+
+  invalidateChannelSnapshotCache(row.chat_id ?? row.id);
 
   await logSecurityEvent("CHANNEL_ARCHIVED", {
     channelId: String(row.id),
