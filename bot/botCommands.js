@@ -21,6 +21,7 @@ import {
 import {
   buildOpenButtonMarkup,
   buildPlatformPromoText,
+  buildReferralLink,
   normalizeReferralCode
 } from "../services/referralService.js";
 import { ensureUserDoc } from "../services/walletService.js";
@@ -350,7 +351,7 @@ const BOT_TEXT = Object.freeze({
     vi: "Giới thiệu mới qua liên kết TG Ads của bạn",
     te: "మీ TG Ads లింక్ ద్వారా కొత్త రిఫరల్",
     sw: "Mrejeleo Mpya Kupitia Kiungo Chako cha TG Ads",
-    tr: "TG Ads Bağlantınızla Yeni Referans"
+    tr: "Referans Bağlantınızla Yeni Referans"
   },
   referral_body: {
     ar: "انضم مستخدم جديد إلى منصة TG Ads عبر رابط الإحالة الخاص بك وستصلك عمولة 10% من أرباحه كناشر عند تحقيق المشاهدات.",
@@ -871,7 +872,7 @@ export async function telegramWebhookHandler(req, res, next) {
             title: pickText("inline_title", userLang),
             description: pickText("inline_description", userLang),
             input_message_content: {
-              message_text: buildPlatformPromoText(refCode, userLang),
+              message_text: buildReferralLink(refCode),
               parse_mode: "HTML",
               disable_web_page_preview: false
             },
