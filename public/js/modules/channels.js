@@ -11,9 +11,10 @@ const LIVE_STATS_INTERVAL_MS = 60 * 1000;
 const UNCONFIGURED_CHANNEL_STATUSES = new Set(["awaiting_setup", "discovered"]);
 const PASSIVE_SYNC_OPTIONS = Object.freeze({ forceSync: false });
 const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
+const DEFAULT_BOT_USERNAME = "AdTelega_bot";
 
 let activeUserId = null;
-let activeBotUsername = "adTelega_bot";
+let activeBotUsername = DEFAULT_BOT_USERNAME;
 let activeDetailChannelId = null;
 const expandedChannelIds = new Set();
 
@@ -764,10 +765,11 @@ export async function syncLiveChannelStats(userId = "") {
   }
 }
 
-export async function loadAndRenderMyChannels(userId) {
+export async function loadAndRenderMyChannels(userId, options = FORCE_SYNC_OPTIONS) {
   try {
     if (userId) activeUserId = String(userId);
-    const data = await fetchMyChannels(activeUserId || userId, FORCE_SYNC_OPTIONS);
+    const syncOpts = options?.forceSync === false ? PASSIVE_SYNC_OPTIONS : FORCE_SYNC_OPTIONS;
+    const data = await fetchMyChannels(activeUserId || userId, syncOpts);
     const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
     latestChannelsState.channels = rawChannels.filter(isRegisteredChannel);
     renderMyChannelsListElement(
@@ -1028,8 +1030,10 @@ export function initChannelsModule(apiServiceOrCtx) {
   startLiveChannelStatsPolling();
 
   function syncBotLinks() {
+    const metaUsername =
+      window.TELEGA_META?.botUsername ?? window.__TELEGA_META__?.botUsername;
     const cleanBot = String(
-      window.__TELEGA_META__?.botUsername || activeBotUsername || "adTelega_bot"
+      metaUsername || activeBotUsername || DEFAULT_BOT_USERNAME
     ).replace(/^@/, "");
     activeBotUsername = cleanBot;
     if (addBotLinkEl) {
@@ -1382,14 +1386,15 @@ export function initChannelsModule(apiServiceOrCtx) {
     }
   }
 
-  async function loadChannels() {
+  async function loadChannels(options = PASSIVE_SYNC_OPTIONS) {
+    const syncOpts = options?.forceSync ? FORCE_SYNC_OPTIONS : PASSIVE_SYNC_OPTIONS;
     try {
       const userId = resolveUserId();
       if (userId) activeUserId = userId;
 
       if (typeof apiService?.getMyChannels === "function" && userId) {
         try {
-          const res = await apiService.getMyChannels(userId, PASSIVE_SYNC_OPTIONS);
+          const res = await apiService.getMyChannels(userId, syncOpts);
           if (Array.isArray(res?.channels)) {
             const registeredOnly = res.channels.filter(isRegisteredChannel);
             moduleState.channels = registeredOnly;
@@ -1405,7 +1410,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
 
       if (typeof apiService?.getChannels === "function") {
-        const res = await apiService.getChannels(PASSIVE_SYNC_OPTIONS);
+        const res = await apiService.getChannels(syncOpts);
         const channels = Array.isArray(res?.channels)
           ? res.channels.filter(isRegisteredChannel)
           : moduleState.channels.filter(isRegisteredChannel);
@@ -1417,7 +1422,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         return { channels: [...moduleState.channels] };
       }
 
-      const data = await fetchMyChannels(userId, PASSIVE_SYNC_OPTIONS);
+      const data = await fetchMyChannels(userId, syncOpts);
       const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
       const registeredOnly = rawChannels.filter(isRegisteredChannel);
       moduleState.channels = registeredOnly;
@@ -1469,12 +1474,29 @@ export function initChannelsModule(apiServiceOrCtx) {
     try {
       let targetChannelId = chosenId;
       let registeredChannelDoc = null;
+      const isInDetectedList =
+        Boolean(chosenId) &&
+        detectedChannelsList.some((ch) => getChannelId(ch) === String(chosenId));
 
-      if (!targetChannelId && manualIdentifier && typeof apiService?.addChannel === "function") {
-        const added = await apiService.addChannel(manualIdentifier, { ownerId });
-        targetChannelId = String(added?.id || added?.channel?.id || "");
-        if (added?.channel && isRegisteredChannel(added.channel)) {
-          registeredChannelDoc = { id: targetChannelId, ...added.channel };
+      const shouldAddViaApi =
+        Boolean(manualIdentifier) &&
+        (!chosenId || !isInDetectedList) &&
+        typeof apiService?.addChannel === "function";
+
+      if (shouldAddViaApi) {
+        const added = await apiService.addChannel(manualIdentifier, {
+          ownerId,
+          cpmPrice,
+          language,
+          category
+        });
+        const addedChannel = added?.channel || null;
+        const resolvedAddedId = String(added?.id || addedChannel?.id || addedChannel?.chatId || "");
+        if (resolvedAddedId) {
+          targetChannelId = resolvedAddedId;
+        }
+        if (addedChannel && isRegisteredChannel(addedChannel)) {
+          registeredChannelDoc = { id: targetChannelId || resolvedAddedId, ...addedChannel };
         }
       }
 
@@ -1501,11 +1523,18 @@ export function initChannelsModule(apiServiceOrCtx) {
                 "Channel added to TG Ads and settings saved successfully"
               )
         );
+      } else if (registeredChannelDoc) {
+        showToast(safeTranslate("channelAddedSuccess", "Channel added to TG Ads successfully"));
       } else if (manualIdentifier && typeof apiService?.addChannel === "function") {
-        const added = await apiService.addChannel(manualIdentifier, { ownerId });
+        const added = await apiService.addChannel(manualIdentifier, {
+          ownerId,
+          cpmPrice,
+          language,
+          category
+        });
         if (added?.channel) {
           registeredChannelDoc = {
-            id: String(added?.id || added?.channel?.id || ""),
+            id: String(added?.id || added?.channel?.id || added?.channel?.chatId || ""),
             ...added.channel
           };
         }
@@ -1543,7 +1572,8 @@ export function initChannelsModule(apiServiceOrCtx) {
         renderMyChannelsList();
       }
 
-      await loadChannels();
+      await loadChannels(FORCE_SYNC_OPTIONS);
+      await loadAndRenderMyChannels(ownerId, FORCE_SYNC_OPTIONS);
       setPanelState("my-channels-panel", true);
     } catch (err) {
       showToast(getErrorMessage(err));
@@ -1578,7 +1608,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (activeDetailChannelId === id) {
         closeChannelDetailPanel();
       }
-      await loadAndRenderMyChannels(uid);
+      await loadAndRenderMyChannels(uid, FORCE_SYNC_OPTIONS);
       showToast(safeTranslate("channelArchivedToast", "تمت أرشفة القناة في TG Ads"));
       return true;
     } catch (err) {
@@ -1735,7 +1765,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         category,
         ownerTelegramId: uid
       });
-      await loadAndRenderMyChannels(uid);
+      await loadAndRenderMyChannels(uid, FORCE_SYNC_OPTIONS);
       renderChannelDetailPanel(id);
       showToast(safeTranslate("channelUpdatedToast", "تم تحديث إعدادات القناة في TG Ads"));
     } catch (err) {
@@ -1788,7 +1818,7 @@ export function initChannelsModule(apiServiceOrCtx) {
     setPanelState("my-channels-panel");
     const myPanel = document.getElementById("my-channels-panel");
     if (myPanel && !myPanel.classList.contains("hidden")) {
-      await loadChannels().catch(() => {});
+      await loadChannels(FORCE_SYNC_OPTIONS).catch(() => {});
     }
   });
 
