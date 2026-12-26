@@ -124,7 +124,6 @@ function createTgAdsApp() {
     })
   );
 
-  // تمرير أخطاء تحليل JSON إلى معالج الأخطاء الموحّد في TG Ads
   app.use((err, _req, _res, next) => {
     if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
       const parseErr = new Error("Invalid JSON payload");
@@ -148,7 +147,6 @@ function createTgAdsApp() {
     })
   );
 
-  // مسارات البوت والـ Webhook والمزامنة الدورية لمنصة TG Ads
   app.get("/api/bot/setup-webhook", setupWebhookHandler);
   app.post("/api/bot/webhook", telegramWebhookHandler);
   app.post("/webhook/telegram", telegramWebhookHandler);
@@ -160,7 +158,6 @@ function createTgAdsApp() {
     app.post("/api/cron/channels-sync", authorizeCronRequest, invokeCronSyncRoute);
   }
 
-  // مسارات التطبيق الرئيسية لمنصة TG Ads
   app.use("/api", appRoutes);
   app.use("/api", walletRoutes);
   app.use("/api", channelRoutes);
@@ -171,7 +168,6 @@ function createTgAdsApp() {
   app.use("/api", supportRoutes);
   app.use("/api", adminRoutes);
 
-  // معالجة مسارات API غير الموجودة والواجهة الثابتة والأخطاء العامة
   app.use("/api", apiNotFoundHandler);
   app.use(spaFallbackHandler);
   app.use(globalErrorHandler);
@@ -184,7 +180,6 @@ if (!config.isVercel) {
   globalForServer.__tgAdsExpressApp = app;
 }
 
-// تهيئة مجدول الأرباح لمرة واحدة خارج بيئة Vercel Serverless
 if (!config.isVercel && !globalForServer.__tgAdsEarningsJobInitialized) {
   globalForServer.__tgAdsEarningsJobInitialized = true;
   startReleaseEarningsJob();
@@ -198,8 +193,3 @@ if (!config.isVercel && !globalForServer.__tgAdsHttpServerStarted) {
 }
 
 export default app;
-
-// روابط الملف:
-// يستورد من: express وcors وhelmet و./config/envConfig.js و./middlewares/errorMiddleware.js و./bot/botCommands.js و./jobs/releaseEarningsJob.js وجميع ملفات routes/*.js.
-// يصدّر: app الافتراضي لـ Express (لتوافقه مع Vercel وapi/dex.js)، ويشغّل الخادم محلياً عند عدم وجود بيئة Vercel.
-// يرتبط بـ: جميع وحدات المشروع (config وmiddlewares وservices وbot وjobs وroutes) وملفات الواجهة في public/.
