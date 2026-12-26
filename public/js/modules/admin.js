@@ -880,38 +880,48 @@ export function bindAdminEvents(onWalletRefresh) {
 
     if (approveBtn) {
       const id = approveBtn.getAttribute("data-id");
-      await runAdminFinanceAction({
-        actionFn: () =>
-          callReviewDeposit(
-            adminKey,
-            id,
-            "approve",
-            translate("adminDepositVerifiedNote", "Transfer verified")
+      actionEl.disabled = true;
+      try {
+        await runAdminFinanceAction({
+          actionFn: () =>
+            callReviewDeposit(
+              adminKey,
+              id,
+              "approve",
+              translate("adminDepositVerifiedNote", "Transfer verified")
+            ),
+          successMessage: translate(
+            "adminDepositApprovedSuccess",
+            "Deposit approved and balance credited"
           ),
-        successMessage: translate(
-          "adminDepositApprovedSuccess",
-          "Deposit approved and balance credited"
-        ),
-        errorMessage: translate("adminDepositApproveFailed", "Failed to approve deposit"),
-        refreshWallet: true
-      });
+          errorMessage: translate("adminDepositApproveFailed", "Failed to approve deposit"),
+          refreshWallet: true
+        });
+      } finally {
+        actionEl.disabled = false;
+      }
       return;
     }
 
     if (rejectDepBtn) {
       const id = rejectDepBtn.getAttribute("data-id");
-      await runAdminFinanceAction({
-        actionFn: () =>
-          callReviewDeposit(
-            adminKey,
-            id,
-            "reject",
-            translate("adminDepositRejectNote", "Could not verify transaction")
-          ),
-        successMessage: translate("adminDepositRejectedSuccess", "Deposit request rejected"),
-        errorMessage: translate("adminDepositRejectFailed", "Failed to reject deposit"),
-        refreshWallet: false
-      });
+      actionEl.disabled = true;
+      try {
+        await runAdminFinanceAction({
+          actionFn: () =>
+            callReviewDeposit(
+              adminKey,
+              id,
+              "reject",
+              translate("adminDepositRejectNote", "Could not verify transaction")
+            ),
+          successMessage: translate("adminDepositRejectedSuccess", "Deposit request rejected"),
+          errorMessage: translate("adminDepositRejectFailed", "Failed to reject deposit"),
+          refreshWallet: false
+        });
+      } finally {
+        actionEl.disabled = false;
+      }
       return;
     }
 
@@ -931,43 +941,55 @@ export function bindAdminEvents(onWalletRefresh) {
       const hashEl = document.querySelector(`.wd-txhash-input[data-id="${escapedId}"]`);
       const txHash = hashEl ? hashEl.value.trim() : "";
 
-      await runAdminFinanceAction({
-        actionFn: () =>
-          callUpdateWithdrawalStep(adminKey, id, {
-            step,
-            txHash
-          }),
-        successMessage: translate(
-          "adminWithdrawStepUpdated",
-          "Withdrawal stage updated successfully"
-        ),
-        errorMessage: translate(
-          "adminWithdrawStepUpdateFailed",
-          "Failed to update withdrawal stage"
-        ),
-        refreshWallet: true
-      });
+      console.log("[TG Ads Admin] updateWithdrawalStep payload:", { id, step, txHash });
+
+      actionEl.disabled = true;
+      try {
+        await runAdminFinanceAction({
+          actionFn: () =>
+            callUpdateWithdrawalStep(adminKey, id, {
+              step,
+              txHash
+            }),
+          successMessage: translate(
+            "adminWithdrawStepUpdated",
+            "Withdrawal stage updated successfully"
+          ),
+          errorMessage: translate(
+            "adminWithdrawStepUpdateFailed",
+            "Failed to update withdrawal stage"
+          ),
+          refreshWallet: true
+        });
+      } finally {
+        actionEl.disabled = false;
+      }
       return;
     }
 
     if (rejectWdBtn) {
       const id = rejectWdBtn.getAttribute("data-id");
-      await runAdminFinanceAction({
-        actionFn: () =>
-          callUpdateWithdrawalStep(adminKey, id, {
-            reject: true,
-            adminNote: translate(
-              "adminWithdrawRejectNote",
-              "Withdrawal rejected and balance refunded"
-            )
-          }),
-        successMessage: translate(
-          "adminWithdrawRejectedRefunded",
-          "Withdrawal rejected and amount returned to available earnings"
-        ),
-        errorMessage: translate("adminWithdrawRejectFailed", "Failed to reject withdrawal"),
-        refreshWallet: true
-      });
+      actionEl.disabled = true;
+      try {
+        await runAdminFinanceAction({
+          actionFn: () =>
+            callUpdateWithdrawalStep(adminKey, id, {
+              reject: true,
+              adminNote: translate(
+                "adminWithdrawRejectNote",
+                "Withdrawal rejected and balance refunded"
+              )
+            }),
+          successMessage: translate(
+            "adminWithdrawRejectedRefunded",
+            "Withdrawal rejected and amount returned to available earnings"
+          ),
+          errorMessage: translate("adminWithdrawRejectFailed", "Failed to reject withdrawal"),
+          refreshWallet: true
+        });
+      } finally {
+        actionEl.disabled = false;
+      }
     }
   });
 }
