@@ -255,6 +255,13 @@ export function buildUnifiedReferralLink(userId, getBotUsername) {
   return `https://t.me/${cleanBot}?start=ref_${encodeURIComponent(refCode)}`;
 }
 
+export function renderReferralLinkInput(userId = "", getBotUsername = "") {
+  const input = document.getElementById("referralLinkInput");
+  if (!input) return;
+  const uid = userId || activeUserId || "";
+  input.value = buildUnifiedReferralLink(uid, getBotUsername);
+}
+
 function buildReferralShareMessage(referralLink) {
   const cleanLink = String(referralLink || "").trim();
   return { plainText: "", htmlText: cleanLink };
@@ -267,6 +274,7 @@ export function setInvitePayloadCache(invitePayload) {
     activeBotUsername =
       String(invitePayload.botUsername).replace(/^@/, "").trim() || activeBotUsername;
   }
+  renderReferralLinkInput(activeUserId || "", activeBotUsername);
 }
 
 async function fetchLatestInviteFromServer(userId) {
@@ -1711,6 +1719,7 @@ export async function refreshWallet(userId, referredBy = "") {
     }
     if (data.referral) {
       setInvitePayloadCache(data.referral);
+      renderReferralLinkInput(userId, activeBotUsername);
     }
 
     if (data.rules) {
@@ -1778,9 +1787,41 @@ export async function loadAndRenderWallet(userId) {
 }
 
 export function bindReferralEvents(getUserId, getBotUsername) {
+  const uid =
+    (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId || "";
   if (getBotUsername) {
     resolveBotUsername(getBotUsername);
   }
+  renderReferralLinkInput(uid, getBotUsername);
+
+  const copyButtons = [
+    document.getElementById("copyReferralLinkBtn"),
+    ...document.querySelectorAll('[data-action="copy-referral"]')
+  ].filter(Boolean);
+
+  copyButtons.forEach((btn) => {
+    bindOnceClick(
+      btn,
+      async () => {
+        try {
+          const input = document.getElementById("referralLinkInput");
+          const currentUid =
+            (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId || "";
+          const link = (input?.value || "").trim() || buildUnifiedReferralLink(currentUid, getBotUsername);
+          if (!link) return;
+          if (typeof copyToClipboard === "function") {
+            await copyToClipboard(link);
+          } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(link);
+          }
+          notify(safeTranslate("copied", "Copied"), "success");
+        } catch (err) {
+          notify(err?.message || safeTranslate("copyLinkFailed", "Failed to copy link"), "error");
+        }
+      },
+      { bindingKey: "data-bound-referral-copy" }
+    );
+  });
 
   const shareButtons = [
     document.getElementById("shareReferralLinkBtn"),
@@ -1791,9 +1832,9 @@ export function bindReferralEvents(getUserId, getBotUsername) {
     bindOnceClick(
       btn,
       async () => {
-        const uid =
+        const currentUid =
           (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
-        await triggerReferralShare(uid, getBotUsername);
+        await triggerReferralShare(currentUid, getBotUsername);
       },
       { bindingKey: "data-bound-referral-share" }
     );
