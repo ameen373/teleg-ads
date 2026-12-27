@@ -14,7 +14,12 @@ import {
 import { BOT_TOKEN, BOT_USERNAME, TG_RATE_LIMIT_CONFIG } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import { telegramApi, clearTelegramTargetCooldown } from "../bot/telegramBot.js";
-import { buildOpenButtonMarkup, buildPlatformPromoText } from "./referralService.js";
+import { notifyChannelApprovedReferral } from "../bot/botNotifications.js";
+import {
+  buildOpenButtonMarkup,
+  buildPlatformPromoText,
+  buildReferralLink
+} from "./referralService.js";
 
 const SNAPSHOT_CACHE_TTL_MS = Math.max(
   15000,
@@ -427,6 +432,76 @@ export async function publishPlatformFreePromo(channelIdOrRef, channelData) {
   }
 }
 
+export async function approveChannel(channelIdOrRef, channelData = {}) {
+  const channelId =
+    typeof channelIdOrRef === "string"
+      ? channelIdOrRef
+      : String(channelIdOrRef?.id || channelData?.id || "");
+  const row = channelId ? await findChannelRowByIdOrChatId(channelId) : null;
+  const currentChannel = row ? { ...mapChannelRow(row), ...channelData } : channelData;
+  const targetChannelId = String(row?.id || channelId || currentChannel?.id || "");
+  if (!targetChannelId) {
+    throw createServiceError("Channel not found", 404, "CHANNEL_NOT_FOUND");
+  }
+
+  const nowTs = Date.now();
+  await query(
+    `UPDATE ${Tables.CHANNELS}
+     SET status = $1,
+         updated_at = $2
+     WHERE id = $3`,
+    [CHANNEL_STATUS.APPROVED || "approved", nowTs, targetChannelId]
+  );
+
+  const ownerId =
+    currentChannel?.ownerId ||
+    currentChannel?.owner_id ||
+    currentChannel?.ownerTelegramId ||
+    "";
+  const channelLanguage =
+    currentChannel?.language || currentChannel?.lang || "en";
+  const channelTitle = currentChannel?.title || currentChannel?.username || "";
+  const referralUrl =
+    currentChannel?.referralUrl ||
+    currentChannel?.referral_url ||
+    (ownerId && typeof buildReferralLink === "function"
+      ? buildReferralLink(ownerId)
+      : "");
+
+  const approvedChannel = {
+    ...currentChannel,
+    id: targetChannelId,
+    status: "approved",
+    updatedAt: nowTs
+  };
+
+  if (
+    approvedChannel.botHasAdmin &&
+    !approvedChannel.promoPostSent &&
+    !approvedChannel.welcomePostSent
+  ) {
+    await publishPlatformFreePromo(targetChannelId, approvedChannel);
+  }
+
+  if (ownerId && typeof notifyChannelApprovedReferral === "function") {
+    try {
+      await notifyChannelApprovedReferral({
+        ownerId,
+        channelId: targetChannelId,
+        chatId: approvedChannel.chatId || approvedChannel.chat_id,
+        channelTitle,
+        language: channelLanguage,
+        referralUrl,
+        translationKey: "channel_approved_referral_notice"
+      });
+    } catch (err) {
+      console.error("[TG Ads] Error sending channel approval referral notice:", err?.message || err);
+    }
+  }
+
+  return { ok: true, channel: approvedChannel };
+}
+
 export async function syncChannelFromTelegram(channelDocId, channelData) {
   const lockKey = String(channelDocId || channelData?.chatId || "");
   if (lockKey && inFlightSyncs.has(lockKey)) {
@@ -602,6 +677,35 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       !merged.welcomePostSent
     ) {
       await publishPlatformFreePromo(channelDocId, merged);
+    }
+
+    if (
+      merged.status === "approved" &&
+      channelData.status !== "approved"
+    ) {
+      const ownerId = merged.ownerId || merged.ownerTelegramId || "";
+      const channelLanguage = merged.language || merged.lang || "en";
+      const channelTitle = merged.title || merged.username || "";
+      const referralUrl =
+        ownerId && typeof buildReferralLink === "function"
+          ? buildReferralLink(ownerId)
+          : "";
+
+      if (ownerId && typeof notifyChannelApprovedReferral === "function") {
+        try {
+          await notifyChannelApprovedReferral({
+            ownerId,
+            channelId: String(channelDocId),
+            chatId: merged.chatId,
+            channelTitle,
+            language: channelLanguage,
+            referralUrl,
+            translationKey: "channel_approved_referral_notice"
+          });
+        } catch (err) {
+          console.error("[TG Ads] Error sending channel approval referral notice:", err?.message || err);
+        }
+      }
     }
 
     return { valid: true, channel: merged };
