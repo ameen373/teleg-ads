@@ -259,9 +259,21 @@ function resolveChannelCategory(rawCategory) {
 }
 
 function normalizeSyncStatus(rawStatus, isBotAdmin = true) {
-  const val = String(rawStatus || "").trim().toLowerCase();
+  const val = String(rawStatus || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
   if (Object.values(CHANNEL_SYNC_STATUS).includes(val)) {
     return val;
+  }
+  if (val === "removed" || val === "kicked" || val === "left" || val === "permission_lost") {
+    return CHANNEL_SYNC_STATUS.BOT_REMOVED;
+  }
+  if (val === "notfound" || val === "chat_not_found") {
+    return CHANNEL_SYNC_STATUS.NOT_FOUND;
+  }
+  if (val === "failed") {
+    return CHANNEL_SYNC_STATUS.ERROR;
   }
   return isBotAdmin ? CHANNEL_SYNC_STATUS.OK : CHANNEL_SYNC_STATUS.BOT_REMOVED;
 }
@@ -482,6 +494,11 @@ export function createDetectedChannelRecord(input = {}) {
   ).trim();
   const hasAdmin = Boolean(input.botHasAdmin ?? input.botIsAdmin ?? true);
   const preservedPhotoUrl = String(input.photoUrl ?? input.photo ?? "").trim();
+  const rawPhotoUniqueId = input.photoUniqueId ?? input.photo_unique_id;
+  const photoUniqueId =
+    rawPhotoUniqueId === null || rawPhotoUniqueId === undefined
+      ? null
+      : String(rawPhotoUniqueId).trim() || null;
 
   return {
     id: input.id || (chatId ? `${ownerId || "anon"}_${chatId}` : ""),
@@ -489,6 +506,8 @@ export function createDetectedChannelRecord(input = {}) {
     username: cleanUsername,
     title: String(input.title || cleanUsername || chatId || ""),
     photoUrl: preservedPhotoUrl,
+    photoUniqueId,
+    photo_unique_id: photoUniqueId,
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     ownerId,
     ownerTelegramId: ownerId,
@@ -529,7 +548,12 @@ export function createChannelSchema(input = {}) {
   const ownerId = String(input.ownerId ?? input.ownerTelegramId ?? "").trim();
   const matchedLanguage = resolveChannelLanguage(input.language);
   const matchedCategory = resolveChannelCategory(input.category);
-  const preservedPhotoUrl = String(input.photoUrl ?? input.photo ?? "").trim();
+  const preservedPhotoUrl = String(input.photoUrl ?? input.photo ?? input.photo_url ?? "").trim();
+  const rawPhotoUniqueId = input.photoUniqueId ?? input.photo_unique_id;
+  const photoUniqueId =
+    rawPhotoUniqueId === null || rawPhotoUniqueId === undefined
+      ? null
+      : String(rawPhotoUniqueId).trim() || null;
 
   const botHasAdmin = Boolean(
     input.botHasAdmin ?? input.botIsAdmin ?? input.isBotAdmin ?? input.is_bot_admin ?? true
@@ -544,6 +568,12 @@ export function createChannelSchema(input = {}) {
     input.syncStatus ?? input.sync_status,
     botHasAdmin
   );
+  const rawLastSyncError =
+    input.lastSyncError ?? input.last_sync_error ?? input.syncError ?? input.errorMessage ?? null;
+  const lastSyncError =
+    rawLastSyncError === null || rawLastSyncError === undefined
+      ? null
+      : String(rawLastSyncError).trim() || null;
 
   const resolvedStatus = deletedAt
     ? CHANNEL_STATUS.ARCHIVED
@@ -556,6 +586,9 @@ export function createChannelSchema(input = {}) {
     username: String(input.username || "").replace(/^@/, "").trim(),
     title: String(input.title || "").trim(),
     photoUrl: preservedPhotoUrl,
+    photo_url: preservedPhotoUrl,
+    photoUniqueId,
+    photo_unique_id: photoUniqueId,
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
     subscribersPrev24h,
     subscribers_prev_24h: subscribersPrev24h,
@@ -567,6 +600,8 @@ export function createChannelSchema(input = {}) {
     is_bot_admin: botHasAdmin,
     syncStatus,
     sync_status: syncStatus,
+    lastSyncError,
+    last_sync_error: lastSyncError,
     deletedAt,
     deleted_at: deletedAt,
     isArchived: Boolean(deletedAt || resolvedStatus === CHANNEL_STATUS.ARCHIVED),
@@ -609,6 +644,17 @@ export function mapChannelRow(row) {
   const lastSyncedAt = toIsoOrNull(row.last_synced_at);
   const deletedAt = toIsoOrNull(row.deleted_at);
   const syncStatus = normalizeSyncStatus(row.sync_status, botHasAdmin);
+  const photoUrl = String(row.photo_url ?? row.photoUrl ?? "").trim();
+  const rawPhotoUniqueId = row.photo_unique_id ?? row.photoUniqueId;
+  const photoUniqueId =
+    rawPhotoUniqueId === null || rawPhotoUniqueId === undefined
+      ? null
+      : String(rawPhotoUniqueId).trim() || null;
+  const rawLastSyncError = row.last_sync_error ?? row.lastSyncError;
+  const lastSyncError =
+    rawLastSyncError === null || rawLastSyncError === undefined
+      ? null
+      : String(rawLastSyncError).trim() || null;
   const status = deletedAt
     ? CHANNEL_STATUS.ARCHIVED
     : row.status || CHANNEL_STATUS.PENDING_ADMIN;
@@ -618,7 +664,10 @@ export function mapChannelRow(row) {
     chatId: String(row.chat_id || row.id),
     username: row.username || "",
     title: row.title || "",
-    photoUrl: row.photo_url || "",
+    photoUrl,
+    photo_url: photoUrl,
+    photoUniqueId,
+    photo_unique_id: photoUniqueId,
     subscribers,
     subscribersPrev24h,
     subscribers_prev_24h: subscribersPrev24h,
@@ -630,6 +679,8 @@ export function mapChannelRow(row) {
     is_bot_admin: botHasAdmin,
     syncStatus,
     sync_status: syncStatus,
+    lastSyncError,
+    last_sync_error: lastSyncError,
     deletedAt,
     deleted_at: deletedAt,
     isArchived: Boolean(deletedAt || status === CHANNEL_STATUS.ARCHIVED),
