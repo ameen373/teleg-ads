@@ -17,11 +17,10 @@ import {
   BOT_TOKEN,
   BOT_USERNAME,
   CRON_SECRET,
-  IS_VERCEL,
   TG_RATE_LIMIT_CONFIG,
   config
 } from "../config/envConfig.js";
-import { query, withTransaction, closePool, Tables } from "../config/neonConfig.js";
+import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import { telegramApi } from "../bot/telegramBot.js";
 import { sendSystemNotification } from "../bot/botNotifications.js";
 import { fetchTelegramChannelSnapshot } from "../services/channelService.js";
@@ -681,33 +680,12 @@ export async function unlockExhaustedCampaignBudgetRewards() {
 async function hasDuePassiveWork(nowIso) {
   try {
     const res = await query(
-      `SELECT (
-         EXISTS (
-           SELECT 1 FROM ${Tables.EARNING_HOLDS}
-           WHERE released = FALSE AND release_at <= $1::timestamptz
-         )
-         OR EXISTS (
-           SELECT 1 FROM ${Tables.CAMPAIGNS}
-           WHERE (
-             LOWER(COALESCE(status, '')) = 'scheduled'
-             AND (
-               (scheduled_at IS NOT NULL AND scheduled_at::text <> '' AND scheduled_at::timestamptz <= $1::timestamptz)
-               OR (schedule_at IS NOT NULL AND schedule_at::text <> '' AND schedule_at::timestamptz <= $1::timestamptz)
-             )
-           )
-           OR (
-             budget_reward_status = $2
-             AND COALESCE(budget_usd, 0)::numeric > 0
-             AND (
-               COALESCE(remaining_budget_usd, COALESCE(budget_usd, 0)::numeric - COALESCE(spent_budget_usd, 0)::numeric)::numeric <= 0
-               OR COALESCE(spent_budget_usd, 0)::numeric >= COALESCE(budget_usd, 0)::numeric
-             )
-           )
-         )
-       ) AS has_work`,
-      [nowIso, BUDGET_REWARD_STATUS.PENDING]
+      `SELECT 1 FROM ${Tables.EARNING_HOLDS}
+       WHERE released = FALSE AND release_at <= $1::timestamptz
+       LIMIT 1`,
+      [nowIso]
     );
-    return Boolean(res.rows?.[0]?.has_work);
+    return res.rows.length > 0;
   } catch {
     return true;
   }
@@ -751,9 +729,6 @@ export async function runFullMonitoringCycle() {
     if (activeFullCyclePromise === cyclePromise) {
       activeFullCyclePromise = null;
     }
-    if (IS_VERCEL) {
-      await closePool();
-    }
   });
 
   activeFullCyclePromise = cyclePromise;
@@ -774,10 +749,7 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
   );
 
   try {
-    const schedResult = await activateDueScheduledCampaigns();
-    const settleResult = await syncViewsAndSettle();
     const releaseResult = await releaseAllDueMatureEarnings();
-    const rewardResult = await unlockExhaustedCampaignBudgetRewards();
     let checkedChannels = 0;
     if (includeChannelPermissions) {
       const permResult = await monitorAllChannelsPermissions();
@@ -800,14 +772,14 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
 
     return {
       ok: true,
-      status: settleResult?.status === "partial_error" ? "partial_error" : "executed",
+      status: "executed",
       forced: Boolean(force),
       checkedChannels,
-      activatedCampaignsCount: schedResult?.activatedCount || 0,
-      syncedLogs: settleResult?.syncedLogs || 0,
-      unavailableViewLogs: settleResult?.unavailableViewLogs || 0,
+      activatedCampaignsCount: 0,
+      syncedLogs: 0,
+      unavailableViewLogs: 0,
       releasedUsersCount: releaseResult?.releasedUsersCount || 0,
-      unlockedRewardsCount: rewardResult?.unlockedCount || 0
+      unlockedRewardsCount: 0
     };
   } catch (err) {
     console.error("[TG Ads Passive Monitoring Error]:", err?.message || err);
@@ -950,9 +922,10 @@ export function startReleaseEarningsJob() {
   cron.schedule("*/10 * * * *", async () => {
     try {
       await triggerPassiveMonitoringIfDue({
-        includeChannelPermissions: true,
+        includeChannelPermissions: false,
         minIntervalMs: Math.max(AUTO_SYNC_INTERVAL_MS, 10 * 60 * 1000)
       });
+      await runFullMonitoringCycle();
     } catch (err) {
       console.error("[TG Ads releaseEarningsJob cron error]:", err?.message || err);
     }
