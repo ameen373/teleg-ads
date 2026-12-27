@@ -11,7 +11,9 @@ ALTER TABLE channels
     ADD COLUMN IF NOT EXISTS subscribers_delta_24h INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS is_bot_admin BOOLEAN NOT NULL DEFAULT TRUE,
     ADD COLUMN IF NOT EXISTS sync_status VARCHAR(32) NOT NULL DEFAULT 'ok',
-    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;
+    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL,
+    ADD COLUMN IF NOT EXISTS photo_unique_id TEXT NULL,
+    ADD COLUMN IF NOT EXISTS last_sync_error TEXT NULL;
 
 -- التحقق من سلامة قيم sync_status المسموح بها
 DO $$
@@ -39,6 +41,10 @@ CREATE INDEX IF NOT EXISTS idx_channels_deleted_at
 CREATE INDEX IF NOT EXISTS idx_channels_sync_status
     ON channels (sync_status)
     WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_channels_photo_unique_id
+    ON channels (photo_unique_id)
+    WHERE photo_unique_id IS NOT NULL;
 
 -- 2. إنشاء جدول channel_snapshots لتتبع التغيرات اليومية لكل قناة
 CREATE TABLE IF NOT EXISTS channel_snapshots (
