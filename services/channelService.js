@@ -31,6 +31,10 @@ const SNAPSHOT_CACHE_MAX_ENTRIES = Math.min(
 );
 const DEFAULT_COOLDOWN_SEC = Number(TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds || 2);
 const MAX_COOLDOWN_SEC = Number(TG_RATE_LIMIT_CONFIG.maxRetryAfterSeconds || 60);
+const NON_429_ERROR_COOLDOWN_SEC = Math.min(
+  10,
+  Math.max(2, Number(TG_RATE_LIMIT_CONFIG.errorCooldownSeconds || 5))
+);
 
 const snapshotCache = new Map();
 const channelCooldowns = new Map();
@@ -70,7 +74,17 @@ function recordChannelCooldownFromError(chatId, err) {
   const code = err?.code ?? err?.statusCode;
   const msg = String(err?.message || "");
   const isRateLimit = code === 429 || /429|too many requests|retry after/i.test(msg);
-  if (!isRateLimit) return;
+
+  if (!isRateLimit) {
+    // تقليل زمن التبريد للأخطاء غير 429 لتجنب حجب التحديثات اللاحقة
+    const existingExpiresAt = channelCooldowns.get(key) || 0;
+    const shortExpiresAt = Date.now() + NON_429_ERROR_COOLDOWN_SEC * 1000;
+    if (existingExpiresAt < shortExpiresAt) {
+      channelCooldowns.set(key, shortExpiresAt);
+      pruneMap(channelCooldowns, SNAPSHOT_CACHE_MAX_ENTRIES);
+    }
+    return;
+  }
 
   const rawRetryAfter = Number(err?.retryAfter);
   const match = msg.match(/retry after (\d+)/i);
@@ -315,8 +329,12 @@ export async function fetchTelegramChannelSnapshot(
   const key = String(chatId ?? "");
   const forceRefresh = Boolean(options?.forceRefresh);
   const safeExistingPhotoUrl = String(existingPhotoUrl || "").trim();
+  const fallbackSubscribers = Math.max(0, Number(options?.fallbackSubscribers ?? 0) || 0);
+  const fallbackBotHasAdmin = Boolean(options?.fallbackBotHasAdmin ?? false);
 
-  if (!forceRefresh) {
+  if (forceRefresh) {
+    invalidateChannelSnapshotCache(key, { clearTelegramCooldown: true });
+  } else {
     const cached = getCachedSnapshot(key);
     if (cached) {
       return {
@@ -327,14 +345,12 @@ export async function fetchTelegramChannelSnapshot(
   }
 
   const cooldownMs = getChannelCooldownRemainingMs(key);
-  if (cooldownMs > 0) {
+  if (cooldownMs > 0 && !forceRefresh) {
     const cached = getCachedSnapshot(key);
     if (cached) {
       return {
         ...cached,
-        photoUrl: forceRefresh
-          ? cached.photoUrl || safeExistingPhotoUrl || ""
-          : safeExistingPhotoUrl || cached.photoUrl || "",
+        photoUrl: safeExistingPhotoUrl || cached.photoUrl || "",
         fromCooldownCache: true
       };
     }
@@ -346,33 +362,81 @@ export async function fetchTelegramChannelSnapshot(
     throw coolErr;
   }
 
-  if (inFlightSnapshots.has(key)) {
+  if (inFlightSnapshots.has(key) && !forceRefresh) {
     const sharedSnapshot = await inFlightSnapshots.get(key);
     if (!sharedSnapshot) return sharedSnapshot;
     return {
       ...sharedSnapshot,
-      photoUrl: forceRefresh
-        ? sharedSnapshot.photoUrl || safeExistingPhotoUrl || ""
-        : safeExistingPhotoUrl || sharedSnapshot.photoUrl || ""
+      photoUrl: safeExistingPhotoUrl || sharedSnapshot.photoUrl || ""
     };
   }
 
   const task = (async () => {
     try {
       const resolvedBotId = botId || (await getResolvedBotId());
-      const [member, chatInfo, memberCount] = await Promise.all([
-        telegramApi("getChatMember", { chat_id: chatId, user_id: resolvedBotId }),
+
+      const [chatResult, memberResult, memberCountResult] = await Promise.allSettled([
         telegramApi("getChat", { chat_id: chatId }),
+        resolvedBotId
+          ? telegramApi("getChatMember", { chat_id: chatId, user_id: resolvedBotId })
+          : Promise.reject(new Error("Missing botId for getChatMember")),
         telegramApi("getChatMemberCount", { chat_id: chatId })
       ]);
+
+      const chatErr = chatResult.status === "rejected" ? chatResult.reason : null;
+      const memberErr = memberResult.status === "rejected" ? memberResult.reason : null;
+      const countErr = memberCountResult.status === "rejected" ? memberCountResult.reason : null;
+
+      if (chatErr && !chatResult.value) {
+        recordChannelCooldownFromError(key, chatErr);
+        throw chatErr;
+      }
+
+      if (memberErr) {
+        recordChannelCooldownFromError(key, memberErr);
+      }
+      if (countErr) {
+        recordChannelCooldownFromError(key, countErr);
+      }
+
+      const chatInfo = chatResult.status === "fulfilled" ? chatResult.value : null;
+      const member = memberResult.status === "fulfilled" ? memberResult.value : null;
+      const memberCount = memberCountResult.status === "fulfilled" ? memberCountResult.value : null;
+
+      const photoUniqueId =
+        chatInfo?.photo?.big_file_unique_id ||
+        chatInfo?.photo?.small_file_unique_id ||
+        null;
+
       const resolvedPhotoUrl = await resolveTelegramChatPhotoUrl(chatInfo, "");
-      const photoUrl = resolvedPhotoUrl || safeExistingPhotoUrl || "";
+      const photoUrl = forceRefresh
+        ? resolvedPhotoUrl || safeExistingPhotoUrl || ""
+        : resolvedPhotoUrl || safeExistingPhotoUrl || "";
+
+      const subscribers =
+        memberCountResult.status === "fulfilled" && memberCount !== undefined && memberCount !== null
+          ? Number(memberCount || 0)
+          : fallbackSubscribers;
+
+      const botHasAdmin =
+        memberResult.status === "fulfilled"
+          ? isBotMemberAuthorized(member)
+          : fallbackBotHasAdmin;
+
+      const partialErrors = [
+        memberErr ? `getChatMember: ${memberErr?.message || String(memberErr)}` : null,
+        countErr ? `getChatMemberCount: ${countErr?.message || String(countErr)}` : null
+      ].filter(Boolean);
+
       const snapshot = {
         chatInfo,
-        subscribers: Number(memberCount || 0),
-        botHasAdmin: isBotMemberAuthorized(member),
-        photoUrl
+        subscribers,
+        botHasAdmin,
+        photoUrl,
+        photoUniqueId,
+        partialError: partialErrors.length > 0 ? partialErrors.join(" | ") : null
       };
+
       setCachedSnapshot(key, {
         ...snapshot,
         photoUrl: resolvedPhotoUrl || safeExistingPhotoUrl || ""
@@ -388,7 +452,9 @@ export async function fetchTelegramChannelSnapshot(
     }
   })();
 
-  inFlightSnapshots.set(key, task);
+  if (!forceRefresh) {
+    inFlightSnapshots.set(key, task);
+  }
   return task;
 }
 
@@ -504,20 +570,22 @@ export async function approveChannel(channelIdOrRef, channelData = {}) {
 
 export async function syncChannelFromTelegram(channelDocId, channelData) {
   const lockKey = String(channelDocId || channelData?.chatId || "");
+  const wasArchived = Boolean(
+    (channelData.deletedAt ?? channelData.deleted_at) ||
+      String(channelData.status || "").trim() === "archived"
+  );
+
+  if (wasArchived) {
+    invalidateChannelSnapshotCache(channelData.chatId, { clearTelegramCooldown: true });
+  }
+
   if (lockKey && inFlightSyncs.has(lockKey)) {
     return inFlightSyncs.get(lockKey);
   }
 
   const task = (async () => {
     const chatId = channelData.chatId;
-    const wasArchived = Boolean(
-      (channelData.deletedAt ?? channelData.deleted_at) ||
-        String(channelData.status || "").trim() === "archived"
-    );
-
-    if (wasArchived) {
-      invalidateChannelSnapshotCache(chatId, { clearTelegramCooldown: true });
-    }
+    const nowTs = Date.now();
 
     const cooldownMs = getChannelCooldownRemainingMs(chatId);
     if (cooldownMs > 0) {
@@ -535,12 +603,30 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       chat = await telegramApi("getChat", { chat_id: chatId });
     } catch (err) {
       recordChannelCooldownFromError(chatId, err);
+      const errMsg = String(err?.message || "getChat failed").slice(0, 500);
+      const isNotFound =
+        err?.code === 400 && /chat not found|channel not found|peer_id_invalid/i.test(errMsg);
+      const failSyncStatus = isNotFound
+        ? CHANNEL_SYNC_STATUS.NOT_FOUND
+        : CHANNEL_SYNC_STATUS.ERROR;
+
+      try {
+        await query(
+          `UPDATE ${Tables.CHANNELS}
+           SET sync_status = $2,
+               last_sync_error = $3,
+               updated_at = $4
+           WHERE id = $1`,
+          [channelDocId, failSyncStatus, errMsg, nowTs]
+        );
+      } catch {
+        // تجاهل خطأ التحديث الاحتياطي
+      }
       throw err;
     }
 
-    const nowTs = Date.now();
-
-    if (chat.type !== "channel" || !chat.username) {
+    if (chat.type !== "channel") {
+      const errMsg = `Unsupported chat type: ${chat.type || "unknown"}`;
       await query(
         `UPDATE ${Tables.CHANNELS}
          SET status = 'rejected',
@@ -548,12 +634,13 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
              is_bot_admin = FALSE,
              permissions_verified = FALSE,
              sync_status = $2,
-             rejection_reason = 'private_or_non_public_channel',
-             updated_at = $3
+             last_sync_error = $3,
+             rejection_reason = 'non_channel_chat',
+             updated_at = $4
          WHERE id = $1`,
-        [channelDocId, CHANNEL_SYNC_STATUS.NOT_FOUND, nowTs]
+        [channelDocId, CHANNEL_SYNC_STATUS.NOT_FOUND, errMsg, nowTs]
       );
-      return { valid: false, reason: "private_or_non_public_channel" };
+      return { valid: false, reason: "non_channel_chat" };
     }
 
     const botId = await getResolvedBotId();
@@ -561,9 +648,21 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       chatId,
       botId,
       channelData.photoUrl || "",
-      { forceRefresh: true }
+      {
+        forceRefresh: true,
+        fallbackSubscribers: channelData.subscribers ?? 0,
+        fallbackBotHasAdmin: Boolean(
+          channelData.botHasAdmin ?? channelData.isBotAdmin ?? channelData.is_bot_admin ?? false
+        )
+      }
     );
-    const { subscribers, botHasAdmin: isAdmin, photoUrl } = snapshot;
+    const {
+      subscribers,
+      botHasAdmin: isAdmin,
+      photoUrl,
+      photoUniqueId,
+      partialError
+    } = snapshot;
 
     const isUnconfigured =
       channelData.status === "awaiting_setup" || channelData.status === "discovered";
@@ -588,7 +687,10 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
     }
 
     const nextTitle = chat.title || channelData.title;
+    const nextUsername = chat.username || channelData.username || "";
     const nextPhotoUrl = photoUrl || channelData.photoUrl || "";
+    const nextPhotoUniqueId =
+      photoUniqueId || channelData.photoUniqueId || channelData.photo_unique_id || null;
     const baseline24h = await resolveBaseline24hSubscribers(
       channelDocId,
       subscribers,
@@ -598,6 +700,7 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
     const syncStatus = isAdmin
       ? CHANNEL_SYNC_STATUS.OK
       : CHANNEL_SYNC_STATUS.BOT_REMOVED;
+    const nextSyncError = partialError ? String(partialError).slice(0, 500) : null;
     const shouldClearArchivedState = Boolean(wasArchived && isAdmin);
 
     await withTransaction(async (client) => {
@@ -606,29 +709,33 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
          SET title = $2,
              username = $3,
              photo_url = $4,
-             subscribers = $5,
-             subscribers_prev_24h = $6,
-             subscribers_delta_24h = $7,
+             photo_unique_id = COALESCE($5, photo_unique_id),
+             subscribers = $6,
+             subscribers_prev_24h = $7,
+             subscribers_delta_24h = $8,
              last_synced_at = NOW(),
-             bot_has_admin = $8,
-             is_bot_admin = $8,
-             permissions_verified = $8,
-             sync_status = $9,
-             status = $10,
-             updated_at = $11,
-             deleted_at = CASE WHEN $12 THEN NULL ELSE deleted_at END,
-             rejection_reason = CASE WHEN $12 THEN NULL ELSE rejection_reason END
+             bot_has_admin = $9,
+             is_bot_admin = $9,
+             permissions_verified = $9,
+             sync_status = $10,
+             last_sync_error = $11,
+             status = $12,
+             updated_at = $13,
+             deleted_at = CASE WHEN $14 THEN NULL ELSE deleted_at END,
+             rejection_reason = CASE WHEN $14 THEN NULL ELSE rejection_reason END
          WHERE id = $1`,
         [
           channelDocId,
           nextTitle,
-          chat.username,
+          nextUsername,
           nextPhotoUrl,
+          nextPhotoUniqueId,
           subscribers,
           baseline24h,
           delta24h,
           isAdmin,
           syncStatus,
+          nextSyncError,
           nextStatus,
           nowTs,
           shouldClearArchivedState
@@ -638,12 +745,12 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       await recordChannelSnapshotSafe(client, {
         channelId: channelDocId,
         title: nextTitle,
-        username: chat.username,
+        username: nextUsername,
         subscribersCount: subscribers,
         subscribersDelta: subscribers - Number(channelData.subscribers || 0),
         isBotAdmin: isAdmin,
         syncStatus,
-        errorMessage: null
+        errorMessage: nextSyncError
       });
     });
 
@@ -656,8 +763,10 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
       : {
           ...channelData,
           title: nextTitle,
-          username: chat.username,
+          username: nextUsername,
           photoUrl: nextPhotoUrl,
+          photoUniqueId: nextPhotoUniqueId,
+          photo_unique_id: nextPhotoUniqueId,
           subscribers,
           subscribersPrev24h: baseline24h,
           subscribersDelta24h: delta24h,
@@ -665,6 +774,8 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
           botIsAdmin: isAdmin,
           isBotAdmin: isAdmin,
           syncStatus,
+          lastSyncError: nextSyncError,
+          last_sync_error: nextSyncError,
           status: nextStatus,
           updatedAt: nowTs,
           id: channelDocId
