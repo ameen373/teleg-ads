@@ -24,7 +24,7 @@ import {
 } from "../middlewares/authMiddleware.js";
 import { telegramApi } from "../bot/telegramBot.js";
 import { sendSystemNotification } from "../bot/botNotifications.js";
-import { publishPlatformFreePromo } from "../services/channelService.js";
+import { approveChannel, publishPlatformFreePromo } from "../services/channelService.js";
 import {
   generateId,
   sortByCreatedAtDesc
@@ -286,12 +286,8 @@ router.post(
     }
 
     const data = mapChannelRow(chRes.rows[0]);
-    await query(
-      `UPDATE ${Tables.CHANNELS} SET status = $2, updated_at = $3 WHERE id = $1`,
-      [data.id, decision, Date.now()]
-    );
-
     const ownerId = data.ownerId || data.ownerTelegramId;
+
     await logSecurityEvent("ADMIN_CHANNEL_DECISION", {
       adminId: req.uid,
       channelId: data.id,
@@ -302,11 +298,16 @@ router.post(
     });
 
     if (decision === "approved") {
-      await publishPlatformFreePromo(data.id, {
+      await approveChannel(data.id, {
         ...data,
+        language: data.language || data.lang || "en",
         status: "approved"
       });
     } else {
+      await query(
+        `UPDATE ${Tables.CHANNELS} SET status = $2, updated_at = $3 WHERE id = $1`,
+        [data.id, decision, Date.now()]
+      );
       await notifyUserSafe(
         ownerId,
         "تم رفض القناة في TG Ads",
