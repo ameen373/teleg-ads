@@ -16,6 +16,7 @@ const NOTIFICATION_BATCH_SIZE = Math.max(
 const NOTIFICATION_BATCH_DELAY_MS = TG_RATE_LIMIT_CONFIG.batchDelayMs || 150;
 const DELIVERED_DEDUPE_TTL_MS = 30000;
 const recentDeliveries = new Map();
+const telegramTargetCooldowns = new Map();
 
 export const SUPPORTED_NOTIFICATION_LANGS = Object.freeze([
   "ar", "en", "zh", "hi", "es", "fr", "bn", "pt", "id", "ur",
@@ -31,6 +32,7 @@ export const NOTIFICATION_TYPES = Object.freeze({
   REFERRAL: "referral",
   BUDGET_REWARD_CLAIMABLE: "budget_reward_claimable",
   BUDGET_REWARD_CLAIMED: "budget_reward_claimed",
+  CHANNEL_APPROVED: "channel_approved",
   CHANNEL_TITLE_CHANGED: "channel_title_changed",
   CHANNEL_SUBSCRIBER_DROP: "channel_subscriber_drop",
   CHANNEL_ADMIN_LOST: "channel_admin_lost",
@@ -48,6 +50,123 @@ const PUBLISHER_CHAT_SUPPRESSED_TYPES = new Set([
 ]);
 
 const NOTIFICATION_MESSAGES = Object.freeze({
+  channel_approved_referral_notice: {
+    ar: {
+      defaultTitle: "القناة",
+      title: "تم اعتماد قناتك بنجاح",
+      body: (channelTitle, referralUrl) =>
+        `تم اعتماد قناتك ${channelTitle} بنجاح! قام البوت تلقائياً بنشر رابط الإحالة ${referralUrl} داخل القناة لبدء احتساب إحالاتك وأرباحك، وستحصل على 10% من أرباح الإحالة.`
+    },
+    en: {
+      defaultTitle: "Channel",
+      title: "Your Channel Has Been Approved",
+      body: (channelTitle, referralUrl) =>
+        `Your channel ${channelTitle} has been approved! The bot automatically posted your referral link ${referralUrl} in the channel to track referrals and earnings, and you will earn 10% of referral earnings.`
+    },
+    zh: {
+      defaultTitle: "频道",
+      title: "您的频道已获批准",
+      body: (channelTitle, referralUrl) =>
+        `您的频道 ${channelTitle} 已获批准！机器人已自动在频道内发布您的推荐链接 ${referralUrl} 以开始统计推荐和收益，您将获得 10% 的推荐收益。`
+    },
+    hi: {
+      defaultTitle: "चैनल",
+      title: "आपका चैनल स्वीकृत हो गया है",
+      body: (channelTitle, referralUrl) =>
+        `आपका चैनल ${channelTitle} स्वीकृत हो गया है! रेफ़रल और कमाई ट्रैक करने के लिए बॉट ने चैनल में आपका रेफ़रल लिंक ${referralUrl} स्वतः पोस्ट कर दिया है, और आपको रेफ़रल कमाई का 10% मिलेगा।`
+    },
+    es: {
+      defaultTitle: "Canal",
+      title: "Tu canal ha sido aprobado",
+      body: (channelTitle, referralUrl) =>
+        `¡Tu canal ${channelTitle} ha sido aprobado! El bot publicó automáticamente tu enlace de referido ${referralUrl} en el canal para registrar referidos y ganancias, y recibirás el 10% de las ganancias por referidos.`
+    },
+    fr: {
+      defaultTitle: "Chaîne",
+      title: "Votre chaîne a été approuvée",
+      body: (channelTitle, referralUrl) =>
+        `Votre chaîne ${channelTitle} a été approuvée ! Le bot a publié automatiquement votre lien de parrainage ${referralUrl} dans la chaîne pour suivre les parrainages et gains, et vous recevrez 10% des gains de parrainage.`
+    },
+    pt: {
+      defaultTitle: "Canal",
+      title: "Seu canal foi aprovado",
+      body: (channelTitle, referralUrl) =>
+        `Seu canal ${channelTitle} foi aprovado! O bot publicou automaticamente seu link de indicação ${referralUrl} no canal para acompanhar indicações e ganhos, e você receberá 10% dos ganhos de indicação.`
+    },
+    bn: {
+      defaultTitle: "চ্যানেল",
+      title: "আপনার চ্যানেল অনুমোদিত হয়েছে",
+      body: (channelTitle, referralUrl) =>
+        `আপনার চ্যানেল ${channelTitle} অনুমোদিত হয়েছে! রেফারেল ও আয় গণনা শুরু করতে বট চ্যানেলে আপনার রেফারেল লিংক ${referralUrl} স্বয়ংক্রিয়ভাবে প্রকাশ করেছে, এবং আপনি রেফারেল আয়ের 10% পাবেন।`
+    },
+    ru: {
+      defaultTitle: "Канал",
+      title: "Ваш канал одобрен",
+      body: (channelTitle, referralUrl) =>
+        `Ваш канал ${channelTitle} одобрен! Бот автоматически опубликовал вашу реферальную ссылку ${referralUrl} в канале для учёта рефералов и дохода, и вы будете получать 10% от реферального дохода.`
+    },
+    ur: {
+      defaultTitle: "چینل",
+      title: "آپ کا چینل منظور ہو گیا ہے",
+      body: (channelTitle, referralUrl) =>
+        `آپ کا چینل ${channelTitle} منظور ہو گیا ہے! ریفرلز اور آمدنی کا حساب شروع کرنے کے لیے بوٹ نے چینل میں آپ کا ریفرل لنک ${referralUrl} خودکار طور پر شائع کر دیا ہے، اور آپ کو ریفرل آمدنی کا 10% ملے گا۔`
+    },
+    id: {
+      defaultTitle: "Kanal",
+      title: "Saluran Anda telah disetujui",
+      body: (channelTitle, referralUrl) =>
+        `Saluran ${channelTitle} Anda telah disetujui! Bot otomatis memposting tautan referral ${referralUrl} di saluran untuk melacak referral dan pendapatan, dan Anda akan mendapatkan 10% dari pendapatan referral.`
+    },
+    pcm: {
+      defaultTitle: "Channel",
+      title: "Dem Don Approve Your Channel",
+      body: (channelTitle, referralUrl) =>
+        `Dem don approve your channel ${channelTitle}! Bot don automatically post your referral link ${referralUrl} inside di channel to start count referrals and earnings, and you go get 10% of referral earnings.`
+    },
+    ja: {
+      defaultTitle: "チャンネル",
+      title: "チャンネルが承認されました",
+      body: (channelTitle, referralUrl) =>
+        `チャンネル ${channelTitle} が承認されました！紹介と収益を集計するため、ボットがチャンネル内に紹介リンク ${referralUrl} を自動投稿しました。紹介収益の 10% を獲得できます。`
+    },
+    de: {
+      defaultTitle: "Kanal",
+      title: "Dein Kanal wurde genehmigt",
+      body: (channelTitle, referralUrl) =>
+        `Dein Kanal ${channelTitle} wurde genehmigt! Der Bot hat deinen Empfehlungslink ${referralUrl} automatisch im Kanal veröffentlicht, um Empfehlungen und Einnahmen zu erfassen, und du erhältst 10% der Empfehlungseinnahmen.`
+    },
+    te: {
+      defaultTitle: "ఛానెల్",
+      title: "మీ ఛానెల్ ఆమోదించబడింది",
+      body: (channelTitle, referralUrl) =>
+        `మీ ఛానెల్ ${channelTitle} ఆమోదించబడింది! రెఫరల్స్ మరియు ఆదాయాలను లెక్కించడానికి బాట్ ఛానెల్‌లో మీ రెఫరల్ లింక్ ${referralUrl} ను స్వయంచాలకంగా పోస్ట్ చేసింది, మరియు మీకు రెఫరల్ ఆదాయంలో 10% లభిస్తుంది.`
+    },
+    vi: {
+      defaultTitle: "Kênh",
+      title: "Kênh của bạn đã được duyệt",
+      body: (channelTitle, referralUrl) =>
+        `Kênh ${channelTitle} của bạn đã được duyệt! Bot đã tự động đăng liên kết giới thiệu ${referralUrl} vào kênh để ghi nhận lượt giới thiệu và doanh thu, và bạn sẽ nhận 10% doanh thu giới thiệu.`
+    },
+    mr: {
+      defaultTitle: "चॅनेल",
+      title: "तुमचे चॅनेल मंजूर झाले आहे",
+      body: (channelTitle, referralUrl) =>
+        `तुमचे चॅनेल ${channelTitle} मंजूर झाले आहे! रेफरल्स आणि कमाई मोजण्यासाठी बॉटने चॅनेलमध्ये तुमची रेफरल लिंक ${referralUrl} आपोआप पोस्ट केली आहे, आणि तुम्हाला रेफरल कमाईतील 10% मिळतील.`
+    },
+    tr: {
+      defaultTitle: "Kanal",
+      title: "Kanalınız onaylandı",
+      body: (channelTitle, referralUrl) =>
+        `${channelTitle} kanalınız onaylandı! Yönlendirmeleri ve kazançları saymak için bot, referans bağlantınız ${referralUrl} bilgisini kanalda otomatik paylaştı ve referans kazançlarının 10% kısmını alacaksınız.`
+    },
+    sw: {
+      defaultTitle: "Kituo",
+      title: "Kituo chako kimeidhinishwa",
+      body: (channelTitle, referralUrl) =>
+        `Kituo chako ${channelTitle} kimeidhinishwa! Boti imechapisha kiotomatiki kiungo chako cha rufaa ${referralUrl} ndani ya kituo ili kuanza kuhesabu rufaa na mapato, na utapata 10% ya mapato ya rufaa.`
+    }
+  },
+
   quick_ad_created: {
     ar: {
       defaultTitle: "إعلان سريع",
@@ -992,7 +1111,7 @@ const NOTIFICATION_MESSAGES = Object.freeze({
       title: "ఛానెల్ సబ్‌స్క్రైబర్ల భారీ తగ్గుదల హెచ్చరిక",
       body: (channelTitle, handleText, previousSubscribers, currentSubscribers, delta) =>
         `TG Ads "${channelTitle}"${handleText} సబ్‌స్క్రైబర్లలో భారీ తగ్గుదలను గుర్తించింది.\n` +
-        `• முந்தைய సంఖ్య: ${previousSubscribers}\n` +
+        `• ముந்தைய సంఖ్య: ${previousSubscribers}\n` +
         `• ప్రస్తుత సంఖ్య: ${currentSubscribers}\n` +
         `• మార్పు: ${delta}`
     },
@@ -1482,6 +1601,43 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 }
 
+function getTelegramTargetCooldownRemainingMs(targetStr) {
+  const key = String(targetStr ?? "").trim();
+  if (!key) return 0;
+  const now = Date.now();
+  const expiresAt = telegramTargetCooldowns.get(key);
+  if (!expiresAt || expiresAt <= now) {
+    telegramTargetCooldowns.delete(key);
+    return 0;
+  }
+  return expiresAt - now;
+}
+
+function recordTelegramTargetCooldownFromError(targetStr, err) {
+  const key = String(targetStr ?? "").trim();
+  if (!key) return;
+  const code = err?.code ?? err?.statusCode ?? err?.response?.error_code;
+  const msg = String(err?.message || err?.description || "");
+  const isRateLimit = code === 429 || /429|too many requests|retry after/i.test(msg);
+  if (!isRateLimit) return;
+
+  const rawRetryAfter = Number(
+    err?.retryAfter ?? err?.retry_after ?? err?.parameters?.retry_after
+  );
+  const match = msg.match(/retry after (\d+)/i);
+  const parsedSec =
+    Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
+      ? rawRetryAfter
+      : match && match[1]
+        ? Number(match[1])
+        : Number(TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds || 2);
+
+  const maxSec = Number(TG_RATE_LIMIT_CONFIG.maxRetryAfterSeconds || 60);
+  const minSec = Number(TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds || 2);
+  const clampedSec = Math.min(maxSec, Math.max(minSec, parsedSec));
+  telegramTargetCooldowns.set(key, Date.now() + clampedSec * 1000);
+}
+
 function shouldSkipDuplicateDelivery(targetStr, dedupeKeyPart) {
   const now = Date.now();
   for (const [key, expiresAt] of recentDeliveries.entries()) {
@@ -1530,6 +1686,10 @@ async function deliverTelegramMessage(
   customDelivery = null
 ) {
   if (!BOT_TOKEN || !targetStr || targetStr === "ADMIN" || !/^\d+$/.test(targetStr)) {
+    return;
+  }
+
+  if (getTelegramTargetCooldownRemainingMs(targetStr) > 0) {
     return;
   }
 
@@ -1593,7 +1753,8 @@ async function deliverTelegramMessage(
         ...(replyMarkup ? { reply_markup: replyMarkup } : {})
       });
     }
-  } catch {
+  } catch (err) {
+    recordTelegramTargetCooldownFromError(targetStr, err);
     // Ignore direct delivery errors (blocked bot, unstarted chat, or transient API limits)
   }
 }
@@ -1690,6 +1851,55 @@ export async function sendSystemNotification(
     );
   } catch (err) {
     console.error("[TG Ads sendSystemNotification Error]:", err?.message || err);
+  }
+}
+
+export async function notifyChannelApprovedReferral(details = {}) {
+  const ownerId = String(
+    details?.ownerId || details?.owner_id || details?.userId || ""
+  ).trim();
+  if (!ownerId) return;
+
+  try {
+    const lang = normalizeLanguage(details?.language ?? details?.lang, "en");
+    const bundle = getMessageBundle("channel_approved_referral_notice", lang);
+    const channelTitle = String(
+      details?.channelTitle || details?.channel_title || details?.title || bundle.defaultTitle
+    ).trim();
+    const referralUrl = String(
+      details?.referralUrl || details?.referral_url || WEBAPP_URL || ""
+    ).trim();
+
+    const title = bundle.title;
+    const message = bundle.body(channelTitle, referralUrl);
+    const replyMarkup = referralUrl
+      ? {
+          inline_keyboard: [[{ text: referralUrl, url: referralUrl }]]
+        }
+      : null;
+
+    await sendSystemNotification(
+      ownerId,
+      title,
+      message,
+      NOTIFICATION_TYPES.CHANNEL_APPROVED,
+      {
+        extraPayload: {
+          translationKey: "channel_approved_referral_notice",
+          language: lang,
+          channelId: details?.channelId || null,
+          chatId: details?.chatId || null,
+          referralUrl: referralUrl || null,
+          referralCommissionPct: 10
+        },
+        replyMarkup,
+        linkPreviewOptions: referralUrl
+          ? { is_disabled: true, show_above_text: false }
+          : { is_disabled: true, show_above_text: false }
+      }
+    );
+  } catch (err) {
+    console.error("[TG Ads notifyChannelApprovedReferral Error]:", err?.message || err);
   }
 }
 
