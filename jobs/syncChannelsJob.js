@@ -14,7 +14,7 @@ import {
 } from "../models.js";
 import { resolveTelegramChatPhotoUrl } from "../services/channelService.js";
 
-const SYNC_INTERVAL_HOURS = 48;
+const SYNC_INTERVAL_HOURS = 24;
 const DEFAULT_BATCH_SIZE = Math.min(10, Math.max(1, Number(VIEWS_SYNC_BATCH_SIZE) || 10));
 const ANOMALY_DROP_RATIO = 0.35;
 const ANOMALY_SPIKE_RATIO = 2.5;
@@ -60,7 +60,7 @@ async function callTelegramApi(method, params = {}, attempt = 0) {
 
     const data = await res.json().catch(() => null);
 
-    if (res.status === 429 && attempt < 2) {
+    if (res.status === 429) {
       const retryAfterSec = Math.min(
         Number(TG_RATE_LIMIT_CONFIG?.maxRetryAfterSeconds) || 60,
         Math.max(
@@ -70,8 +70,17 @@ async function callTelegramApi(method, params = {}, attempt = 0) {
             2
         )
       );
-      await sleep(retryAfterSec * 1000);
-      return callTelegramApi(method, params, attempt + 1);
+      if (attempt < 2) {
+        await sleep(retryAfterSec * 1000);
+        return callTelegramApi(method, params, attempt + 1);
+      }
+      return {
+        ok: false,
+        code: "RATE_LIMITED",
+        status: 429,
+        retryAfter: retryAfterSec,
+        error: String(data?.description || `Too Many Requests: retry after ${retryAfterSec}`)
+      };
     }
 
     if (!res.ok || !data?.ok) {
@@ -105,7 +114,7 @@ async function callTelegramApi(method, params = {}, attempt = 0) {
   } catch (err) {
     const isAbort = err?.name === "AbortError";
     if (!isAbort && attempt < 1) {
-      await sleep(300);
+      await sleep(250);
       return callTelegramApi(method, params, attempt + 1);
     }
     return {
@@ -138,6 +147,7 @@ function isTransientTelegramError(code) {
   return (
     code === "TIMEOUT" ||
     code === "NETWORK_ERROR" ||
+    code === "RATE_LIMITED" ||
     code === "TRANSIENT_HTTP" ||
     code === "TELEGRAM_ERROR" ||
     code === "BOT_TOKEN_MISSING"
@@ -153,27 +163,50 @@ function getChatPhotoSignature(chat) {
   ].join(":");
 }
 
-async function resolvePreservedPhotoUrl(chat, row) {
+function getPrimaryPhotoUniqueId(chat) {
+  const photo = chat?.photo;
+  if (!photo || typeof photo !== "object") return null;
+  const uniqueId = String(
+    photo.big_file_unique_id || photo.small_file_unique_id || ""
+  ).trim();
+  return uniqueId || null;
+}
+
+async function resolvePreservedPhoto(chat, row) {
   const currentPhotoUrl = String(row?.photo_url || "").trim();
+  const prevUniqueId = String(row?.photo_unique_id || "").trim();
   const chatPhoto = chat?.photo;
 
   if (!chatPhoto || typeof chatPhoto !== "object") {
-    return currentPhotoUrl;
+    return {
+      photoUrl: currentPhotoUrl,
+      photoUniqueId: prevUniqueId || null
+    };
   }
 
   const prevSignature = String(row?.photo_unique_id || row?.chat_photo_signature || "").trim();
   const nextSignature = getChatPhotoSignature(chat);
+  const nextUniqueId = getPrimaryPhotoUniqueId(chat) || prevUniqueId || null;
 
   if (currentPhotoUrl && prevSignature && nextSignature && prevSignature === nextSignature) {
-    return currentPhotoUrl;
+    return {
+      photoUrl: currentPhotoUrl,
+      photoUniqueId: nextUniqueId
+    };
   }
 
   try {
     const resolved = await resolveTelegramChatPhotoUrl(chat, currentPhotoUrl);
     const cleanResolved = String(resolved || "").trim();
-    return cleanResolved || currentPhotoUrl;
+    return {
+      photoUrl: cleanResolved || currentPhotoUrl,
+      photoUniqueId: nextUniqueId
+    };
   } catch {
-    return currentPhotoUrl;
+    return {
+      photoUrl: currentPhotoUrl,
+      photoUniqueId: nextUniqueId
+    };
   }
 }
 
@@ -301,6 +334,7 @@ async function syncSingleChannel(row, botInfo) {
     const prevCount = Math.max(0, Number(row.subscribers || 0));
     const delta24h = 0;
     const shouldSuspend = !isTransientError && (isBotRemoved || isNotFound);
+    const errorText = String(chatRes.error || chatRes.code || "Sync failed").slice(0, 500);
 
     const updated = await withTransaction(async (client) => {
       const nextStatus = shouldSuspend
@@ -314,10 +348,11 @@ async function syncSingleChannel(row, botInfo) {
             `UPDATE ${Tables.CHANNELS}
              SET last_synced_at = NOW(),
                  sync_status = $1,
-                 updated_at = $2
-             WHERE id = $3
+                 last_sync_error = $2,
+                 updated_at = $3
+             WHERE id = $4
              RETURNING *`,
-            [syncStatus, Date.now(), row.id]
+            [syncStatus, errorText, Date.now(), row.id]
           )
         : await client.query(
             `UPDATE ${Tables.CHANNELS}
@@ -328,11 +363,12 @@ async function syncSingleChannel(row, botInfo) {
                  bot_has_admin = FALSE,
                  permissions_verified = FALSE,
                  sync_status = $3,
-                 status = $4,
-                 updated_at = $5
-             WHERE id = $6
+                 last_sync_error = $4,
+                 status = $5,
+                 updated_at = $6
+             WHERE id = $7
              RETURNING *`,
-            [prevCount, delta24h, syncStatus, nextStatus, Date.now(), row.id]
+            [prevCount, delta24h, syncStatus, errorText, nextStatus, Date.now(), row.id]
           );
 
       let pausedCampaigns = 0;
@@ -348,7 +384,7 @@ async function syncSingleChannel(row, botInfo) {
         subscribersDelta: delta24h,
         isBotAdmin: isTransientError ? existingIsBotAdmin : false,
         syncStatus,
-        errorMessage: chatRes.error
+        errorMessage: errorText
       });
 
       return { row: updRes.rows?.[0] || row, pausedCampaigns };
@@ -372,7 +408,7 @@ async function syncSingleChannel(row, botInfo) {
       subscribersDelta24h: delta24h,
       anomaly: null,
       pausedCampaigns: updated.pausedCampaigns,
-      error: chatRes.error
+      error: errorText
     };
   }
 
@@ -381,14 +417,18 @@ async function syncSingleChannel(row, botInfo) {
   const nextUsername = String(chat.username || row.username || "")
     .replace(/^@/, "")
     .trim();
-  const nextPhotoUrl = await resolvePreservedPhotoUrl(chat, row);
+  const { photoUrl: nextPhotoUrl, photoUniqueId: nextPhotoUniqueId } =
+    await resolvePreservedPhoto(chat, row);
 
   let nextSubscribers = Math.max(0, Number(row.subscribers || 0));
+  let countError = null;
   const countRes = await callTelegramApi("getChatMemberCount", {
     chat_id: chat.id ?? chatIdentifier
   });
   if (countRes.ok && typeof countRes.result === "number") {
     nextSubscribers = Math.max(0, countRes.result);
+  } else if (!countRes.ok) {
+    countError = `getChatMemberCount: ${countRes.error || countRes.code}`;
   }
 
   let isBotAdmin = existingIsBotAdmin;
@@ -409,7 +449,7 @@ async function syncSingleChannel(row, botInfo) {
       adminCheckConfirmed = true;
     } else {
       adminCheckTransient = isTransientTelegramError(memberRes.code);
-      adminCheckError = memberRes.error;
+      adminCheckError = `getChatMember: ${memberRes.error || memberRes.code}`;
     }
   }
 
@@ -430,6 +470,9 @@ async function syncSingleChannel(row, botInfo) {
       ? CHANNEL_SYNC_STATUS.ERROR
       : CHANNEL_SYNC_STATUS.OK;
 
+  const combinedError = [adminCheckError, countError].filter(Boolean).join(" | ") || null;
+  const nextSyncError = combinedError ? String(combinedError).slice(0, 500) : null;
+
   const updated = await withTransaction(async (client) => {
     const nextStatus = accessConfirmedLost
       ? CHANNEL_STATUS.BOT_REMOVED
@@ -445,27 +488,31 @@ async function syncSingleChannel(row, botInfo) {
        SET title = $1,
            username = $2,
            photo_url = $3,
-           subscribers = $4,
-           subscribers_prev_24h = $5,
-           subscribers_delta_24h = $6,
+           photo_unique_id = COALESCE($4, photo_unique_id),
+           subscribers = $5,
+           subscribers_prev_24h = $6,
+           subscribers_delta_24h = $7,
            last_synced_at = NOW(),
-           is_bot_admin = $7,
-           bot_has_admin = $7,
-           permissions_verified = $7,
-           sync_status = $8,
-           status = $9,
-           updated_at = $10
-       WHERE id = $11
+           is_bot_admin = $8,
+           bot_has_admin = $8,
+           permissions_verified = $8,
+           sync_status = $9,
+           last_sync_error = $10,
+           status = $11,
+           updated_at = $12
+       WHERE id = $13
        RETURNING *`,
       [
         nextTitle,
         nextUsername,
         nextPhotoUrl,
+        nextPhotoUniqueId,
         nextSubscribers,
         baseline24h,
         delta24h,
         isBotAdmin,
         syncStatus,
+        nextSyncError,
         nextStatus,
         Date.now(),
         row.id
@@ -485,7 +532,7 @@ async function syncSingleChannel(row, botInfo) {
       subscribersDelta: nextSubscribers - Number(row.subscribers || 0),
       isBotAdmin,
       syncStatus,
-      errorMessage: adminCheckError
+      errorMessage: nextSyncError
     });
 
     return { row: updRes.rows?.[0] || row, pausedCampaigns };
@@ -517,6 +564,7 @@ async function syncSingleChannel(row, botInfo) {
     title: nextTitle,
     username: nextUsername,
     photoUrl: nextPhotoUrl,
+    photoUniqueId: nextPhotoUniqueId,
     status: syncStatus,
     channelStatus: updated.row?.status || channel.status,
     isBotAdmin,
@@ -525,7 +573,7 @@ async function syncSingleChannel(row, botInfo) {
     subscribersDelta24h: delta24h,
     anomaly: anomaly.flagged ? anomaly : null,
     pausedCampaigns: updated.pausedCampaigns,
-    ...(adminCheckError ? { error: adminCheckError } : {})
+    ...(nextSyncError ? { error: nextSyncError } : {})
   };
 }
 
@@ -544,16 +592,19 @@ export async function runChannelsSyncJob(options = {}) {
   const startedAt = Date.now();
   const batchSize = Math.max(
     1,
-    Math.min(50, Number(options.batchSize) || DEFAULT_BATCH_SIZE)
+    Math.min(25, Number(options.batchSize) || DEFAULT_BATCH_SIZE)
   );
   const forceAll = Boolean(options.forceAll);
   const maxDurationMs = Math.max(
     3000,
-    Number(options.maxDurationMs) ||
-      Number(TG_RATE_LIMIT_CONFIG?.syncBudgetMs) ||
-      20000
+    Math.min(
+      9500,
+      Number(options.maxDurationMs) ||
+        Number(TG_RATE_LIMIT_CONFIG?.syncBudgetMs) ||
+        9000
+    )
   );
-  const batchDelayMs = Math.min(250, Number(TG_RATE_LIMIT_CONFIG?.batchDelayMs) || 100);
+  const batchDelayMs = Math.min(150, Number(TG_RATE_LIMIT_CONFIG?.batchDelayMs) || 60);
 
   try {
     const sql = forceAll
@@ -627,15 +678,28 @@ export async function runChannelsSyncJob(options = {}) {
         }
       } catch (err) {
         failed += 1;
+        const errMsg = String(err?.message || "Unexpected sync error").slice(0, 500);
+        try {
+          await query(
+            `UPDATE ${Tables.CHANNELS}
+             SET sync_status = $2,
+                 last_sync_error = $3,
+                 updated_at = $4
+             WHERE id = $1`,
+            [row.id, CHANNEL_SYNC_STATUS.ERROR, errMsg, Date.now()]
+          );
+        } catch {
+          // تجاهل خطأ التحديث الاحتياطي
+        }
         results.push({
           channelId: String(row.id),
           status: CHANNEL_SYNC_STATUS.ERROR,
           isBotAdmin: fallbackIsBotAdmin,
-          error: err?.message || "Unexpected sync error"
+          error: errMsg
         });
       }
 
-      if (batchDelayMs > 0) {
+      if (batchDelayMs > 0 && Date.now() - startedAt < maxDurationMs) {
         await sleep(batchDelayMs);
       }
     }
