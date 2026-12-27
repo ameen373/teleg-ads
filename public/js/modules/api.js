@@ -644,9 +644,9 @@ export class ApiService {
     });
   }
 
-  fetchReferrals(userId = "") {
+  fetchReferrals(userId = "", lang = "") {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId });
+    const qs = buildQueryString({ userId: resolvedUserId, lang });
 
     return this.request(`/referrals${qs}`, {
       headers: buildUserIdHeader(resolvedUserId)
@@ -829,7 +829,7 @@ export const api = {
     getSharedApiClient(userId).createDepositRequest(userId, amountUsd, txid),
   createWithdrawalRequest: (userId = "", amountUsd, trc20WalletAddress = "") =>
     getSharedApiClient(userId).createWithdrawalRequest(userId, amountUsd, trc20WalletAddress),
-  fetchReferrals: (userId = "") => getSharedApiClient(userId).fetchReferrals(userId),
+  fetchReferrals: (userId = "", lang = "") => getSharedApiClient(userId).fetchReferrals(userId, lang),
   getNotifications: (userId = "") => getSharedApiClient(userId).getNotifications(userId),
   markNotificationsRead: (userId = "") => getSharedApiClient(userId).markNotificationsRead(userId),
   markNotificationRead: (notificationId, userId = "") =>
@@ -1133,8 +1133,8 @@ export function createWithdrawalRequest(userId, amountUsd, trc20WalletAddress) {
   return getSharedApiClient(userId).createWithdrawalRequest(userId, amountUsd, trc20WalletAddress);
 }
 
-export function fetchReferrals(userId) {
-  return getSharedApiClient(userId).fetchReferrals(userId);
+export function fetchReferrals(userId, lang = "") {
+  return getSharedApiClient(userId).fetchReferrals(userId, lang);
 }
 
 export function fetchPendingAdminChannels(adminTelegramId) {
