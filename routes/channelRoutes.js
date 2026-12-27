@@ -10,6 +10,7 @@ import {
 import { telegramApi } from "../bot/telegramBot.js";
 import { sendSystemNotification, notifyAdmins } from "../bot/botNotifications.js";
 import {
+  approveChannel,
   fetchTelegramChannelSnapshot,
   invalidateChannelSnapshotCache,
   publishPlatformFreePromo,
@@ -103,12 +104,10 @@ function resolveChannelAdminFlag(row, mapped) {
     row?.permissions_verified
   ];
 
-  // إذا وُجد أي عمود/حقل صريح بـ true نعتبر الصلاحية متاحة لتفادي عدم تطابق الأعمدة القديمة
   if (explicitFlags.some((v) => v === true)) {
     return true;
   }
 
-  // إذا كانت جميع الأعمدة الصريحة غير معرّفة (null/undefined) في قناة معتمدة، لا نسقطها
   const hasAnyExplicitBoolean = explicitFlags.some((v) => typeof v === "boolean");
   if (!hasAnyExplicitBoolean) {
     return true;
@@ -146,7 +145,6 @@ function respondServiceError(res, err, fallbackMessage = "Request failed") {
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-// القنوات المكتشفة في TG Ads (اعتماداً على الكاش/الفترات الزمنية لتجنب الفحص الفوري المتكرر)
 router.get(
   "/channels/detected",
   telegramAuthMiddleware,
@@ -876,7 +874,7 @@ router.post(
       photoUrl,
       subscribers,
       cpmPrice: priceNum,
-      language,
+      language: language || data.language || "en",
       category,
       botHasAdmin: true,
       isBotAdmin: true,
@@ -884,7 +882,7 @@ router.post(
     };
 
     if (nextStatus === "approved") {
-      await publishPlatformFreePromo(data.id, updatedData);
+      await approveChannel(data.id, updatedData);
     } else {
       await sendSystemNotification(
         req.uid,
