@@ -12,6 +12,7 @@ import { query, Tables } from "../config/neonConfig.js";
 import { telegramApi } from "./telegramBot.js";
 import {
   sendSystemNotification,
+  notifyChannelApprovedReferral,
   notifyChannelTitleChanged,
   notifyChannelSubscriberDrop,
   notifyChannelAdminAccessLost,
@@ -771,7 +772,7 @@ async function processBotMyChatMemberUpdate(update) {
       nextStatus === "approved" &&
       !prev.promoPostSent
     ) {
-      await publishPlatformFreePromo(prev.id, {
+      const approvedChannel = {
         ...prev,
         ownerId,
         title: nextTitle,
@@ -780,7 +781,19 @@ async function processBotMyChatMemberUpdate(update) {
         subscribers: subscribersCount,
         botHasAdmin: true,
         status: "approved"
-      });
+      };
+      await publishPlatformFreePromo(prev.id, approvedChannel);
+      if (ownerId) {
+        await notifyChannelApprovedReferral({
+          ownerId,
+          channelId: String(prev.id),
+          chatId: prev.chatId || prev.chat_id || channelDocId,
+          channelTitle: nextTitle || chat.username || String(prev.id),
+          language: prev.language || prev.lang || "en",
+          referralUrl: buildReferralLink(ownerId),
+          translationKey: "channel_approved_referral_notice"
+        });
+      }
     }
   } catch (err) {
     console.error("[TG Ads handleBotMyChatMemberUpdate Error]:", err?.message || err);
