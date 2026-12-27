@@ -409,6 +409,11 @@ function applyMetaToSelects(meta, currentBotUsername) {
 async function renderReferralSection(userId, botUsername = "adTelega_bot") {
   if (!userId) return;
   try {
+    const initialLinkInput = document.getElementById("referralLinkInput");
+    if (initialLinkInput) {
+      initialLinkInput.value = getUnifiedReferralLink(userId, botUsername);
+    }
+
     const activeLang = typeof getLang === "function" ? getLang() : "ar";
     const data =
       typeof fetchReferrals === "function"
@@ -1207,19 +1212,6 @@ export async function bootstrapApp() {
         }
       } catch (err) {
         if (typeof showAlert === "function") showAlert(err.message, "error");
-      }
-    });
-  }
-
-  const copyRefBtn = document.getElementById("copyReferralLinkBtn");
-  if (copyRefBtn && typeof copyToClipboard === "function") {
-    copyRefBtn.addEventListener("click", async () => {
-      const val =
-        document.getElementById("referralLinkInput")?.value ||
-        getUnifiedReferralLink(currentUserId, botUsername);
-      await copyToClipboard(val);
-      if (typeof showAlert === "function") {
-        showAlert(tr("copied", {}, "Copied"), "success");
       }
     });
   }
