@@ -42,11 +42,12 @@ const POSITIVE_TX_TYPES = new Set([
   "budget_reward"
 ]);
 
-const LIVE_STATS_POLL_INTERVAL_MS = 15 * 1000;
+const LIVE_STATS_POLL_INTERVAL_MS = 60 * 1000;
 const DEFAULT_WITHDRAWAL_FEE_USD = 3;
 const DEFAULT_MIN_WITHDRAWAL_USD = 30;
 const DEFAULT_BOT_USERNAME = "TGAds_bot";
 const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
+const LIGHT_SYNC_OPTIONS = Object.freeze({ forceSync: false });
 
 let activeUserId = null;
 let activeBotUsername = DEFAULT_BOT_USERNAME;
@@ -62,6 +63,12 @@ let liveStatsVisibilityBound = false;
 let externalWalletEventBound = false;
 let pendingReleaseModalBound = false;
 let budgetRewardCardBound = false;
+let liveStatsInFlightPromise = null;
+let liveStatsInFlightUserId = "";
+let walletRefreshInFlightPromise = null;
+let walletRefreshInFlightKey = "";
+let walletModuleInitialized = false;
+let walletAndReferralInitializedForUser = "";
 
 // حالة السجلات عند الطلب فقط — لا يتم عرض أي شيء تلقائياً دون ضغط الزر
 let activeHistoryTab = null; // null | "deposits" | "withdrawals"
@@ -620,7 +627,7 @@ function bindBudgetRewardCardToggle(triggerRefresh) {
       const card = document.getElementById("wallet-budget-rewards-card");
       card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       if (typeof triggerRefresh === "function") {
-        triggerRefresh().catch((err) => {
+        triggerRefresh(FORCE_SYNC_OPTIONS).catch((err) => {
           console.error("[wallet] Failed to refresh budget rewards:", err);
         });
       }
@@ -999,14 +1006,14 @@ export async function claimBudgetRewardForCampaign(campaignId, onRefresh = null)
       const txListEl = document.getElementById("transactions-list");
       const recentEl = document.getElementById("recentTransactionsList");
       if (txListEl || recentEl) {
-        await refreshWallet(uid).catch((err) => {
+        await refreshWallet(uid, "", FORCE_SYNC_OPTIONS).catch((err) => {
           console.error("[wallet] Failed to refresh wallet after reward claim:", err);
         });
       }
     }
 
     if (typeof onRefresh === "function") {
-      await onRefresh().catch((err) => {
+      await onRefresh(FORCE_SYNC_OPTIONS).catch((err) => {
         console.error("[wallet] onRefresh callback failed after reward claim:", err);
       });
     }
@@ -1516,37 +1523,63 @@ function bindExternalWalletUpdateListener() {
   });
 }
 
-export async function syncLiveWalletStats(userId = "") {
-  try {
-    const targetUserId = userId || activeUserId || "";
-    if (!targetUserId) return null;
-    activeUserId = targetUserId;
+export async function syncLiveWalletStats(userId = "", options = LIGHT_SYNC_OPTIONS) {
+  const targetUserId = String(userId || activeUserId || "").trim();
+  if (!targetUserId) return null;
+  activeUserId = targetUserId;
 
-    const stats = await fetchLiveStats(targetUserId, FORCE_SYNC_OPTIONS);
-    if (!stats) return null;
+  const forceSync = Boolean(options?.forceSync);
+  const requestOptions = forceSync ? FORCE_SYNC_OPTIONS : LIGHT_SYNC_OPTIONS;
 
-    if (stats.rules) {
-      updateWalletRulesCache(stats.rules);
+  // منع تشغيل طلب متداخل لنفس المستخدم إذا كان هناك طلب قيد التنفيذ
+  if (liveStatsInFlightPromise && liveStatsInFlightUserId === targetUserId) {
+    if (!forceSync) {
+      return liveStatsInFlightPromise;
     }
-
-    if (stats.wallet) {
-      renderBalances(stats.wallet);
-    }
-
     try {
-      window.dispatchEvent(
-        new CustomEvent("tgads:live-stats-updated", {
-          detail: stats
-        })
-      );
+      await liveStatsInFlightPromise;
     } catch {
-      // تجاهل أخطاء الحدث
+      // المتابعة لتنفيذ المزامنة الصريحة المطلوبة
     }
-
-    return stats;
-  } catch {
-    return null;
   }
+
+  const runPromise = (async () => {
+    try {
+      const stats = await fetchLiveStats(targetUserId, requestOptions);
+      if (!stats) return null;
+
+      if (stats.rules) {
+        updateWalletRulesCache(stats.rules);
+      }
+
+      if (stats.wallet) {
+        renderBalances(stats.wallet);
+      }
+
+      try {
+        window.dispatchEvent(
+          new CustomEvent("tgads:live-stats-updated", {
+            detail: stats
+          })
+        );
+      } catch {
+        // تجاهل أخطاء الحدث
+      }
+
+      return stats;
+    } catch {
+      return null;
+    } finally {
+      if (liveStatsInFlightPromise === runPromise) {
+        liveStatsInFlightPromise = null;
+        liveStatsInFlightUserId = "";
+      }
+    }
+  })();
+
+  liveStatsInFlightPromise = runPromise;
+  liveStatsInFlightUserId = targetUserId;
+  return runPromise;
 }
 
 function startLiveStatsPolling(userId = "") {
@@ -1559,7 +1592,10 @@ function startLiveStatsPolling(userId = "") {
     liveStatsVisibilityBound = true;
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && activeUserId) {
-        syncLiveWalletStats(activeUserId).catch(() => {});
+        if (liveStatsInFlightPromise && liveStatsInFlightUserId === String(activeUserId)) {
+          return;
+        }
+        syncLiveWalletStats(activeUserId, LIGHT_SYNC_OPTIONS).catch(() => {});
       }
     });
   }
@@ -1574,9 +1610,11 @@ function startLiveStatsPolling(userId = "") {
       return;
     }
     const uid = activeUserId || targetUserId;
-    if (uid) {
-      syncLiveWalletStats(uid).catch(() => {});
+    if (!uid) return;
+    if (liveStatsInFlightPromise && liveStatsInFlightUserId === String(uid)) {
+      return;
     }
+    syncLiveWalletStats(uid, LIGHT_SYNC_OPTIONS).catch(() => {});
   }, LIVE_STATS_POLL_INTERVAL_MS);
 }
 
@@ -1705,77 +1743,98 @@ function renderWithdrawalTracker(withdrawals) {
     .join("");
 }
 
-export async function refreshWallet(userId, referredBy = "") {
+export async function refreshWallet(userId, referredBy = "", options = LIGHT_SYNC_OPTIONS) {
   try {
     if (!userId) return null;
     activeUserId = userId;
 
-    const data = await fetchWalletOverview(userId, referredBy, FORCE_SYNC_OPTIONS);
-    if (!data) return null;
+    const forceSync = Boolean(options?.forceSync);
+    const requestOptions = forceSync ? FORCE_SYNC_OPTIONS : LIGHT_SYNC_OPTIONS;
+    const requestKey = `${String(userId)}::${String(referredBy || "")}::${forceSync ? "1" : "0"}`;
 
-    if (data.botUsername) {
-      activeBotUsername =
-        String(data.botUsername).replace(/^@/, "") || activeBotUsername;
-    }
-    if (data.referral) {
-      setInvitePayloadCache(data.referral);
-      renderReferralLinkInput(userId, activeBotUsername);
+    if (walletRefreshInFlightPromise && walletRefreshInFlightKey === requestKey) {
+      return walletRefreshInFlightPromise;
     }
 
-    if (data.rules) {
-      updateWalletRulesCache(data.rules);
-      if (data.rules.depositAddress) {
-        const depAddrInput = document.getElementById("depositAddressInput");
-        if (depAddrInput) {
-          depAddrInput.value = data.rules.depositAddress;
+    const runPromise = (async () => {
+      try {
+        const data = await fetchWalletOverview(userId, referredBy, requestOptions);
+        if (!data) return null;
+
+        if (data.botUsername) {
+          activeBotUsername =
+            String(data.botUsername).replace(/^@/, "") || activeBotUsername;
+        }
+        if (data.referral) {
+          setInvitePayloadCache(data.referral);
+          renderReferralLinkInput(userId, activeBotUsername);
+        }
+
+        if (data.rules) {
+          updateWalletRulesCache(data.rules);
+          if (data.rules.depositAddress) {
+            const depAddrInput = document.getElementById("depositAddressInput");
+            if (depAddrInput) {
+              depAddrInput.value = data.rules.depositAddress;
+            }
+          }
+          const withdrawAmountInput = document.getElementById("withdrawAmountInput");
+          if (withdrawAmountInput) {
+            updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
+          }
+        }
+
+        if (Array.isArray(data.deposits)) {
+          cachedDeposits = data.deposits;
+          hasLoadedDeposits = true;
+        }
+        if (Array.isArray(data.withdrawals)) {
+          cachedWithdrawals = data.withdrawals;
+          hasLoadedWithdrawals = true;
+        }
+
+        if (data.budgetRewards) {
+          latestBudgetRewardsPayload = data.budgetRewards;
+        }
+
+        renderBalances(data.wallet);
+        renderBudgetRewardsSection(latestBudgetRewardsPayload, data.wallet || null);
+        renderTransactionsList(data.recentTransactions || data.transactions || []);
+        renderRecentTransactions(data.recentTransactions || []);
+        renderWithdrawalTracker(data.withdrawals || []);
+
+        if (activeHistoryTab === "deposits") {
+          renderDepositsTableRows(cachedDeposits);
+        } else if (activeHistoryTab === "withdrawals") {
+          renderWithdrawalsTableRows(cachedWithdrawals);
+        } else {
+          hideWalletHistoryPanels();
+        }
+
+        try {
+          window.dispatchEvent(
+            new CustomEvent("tgads:live-stats-updated", {
+              detail: data
+            })
+          );
+        } catch {
+          // تجاهل أخطاء الحدث
+        }
+
+        startLiveStatsPolling(userId);
+
+        return data;
+      } finally {
+        if (walletRefreshInFlightPromise === runPromise) {
+          walletRefreshInFlightPromise = null;
+          walletRefreshInFlightKey = "";
         }
       }
-      const withdrawAmountInput = document.getElementById("withdrawAmountInput");
-      if (withdrawAmountInput) {
-        updateWithdrawNetPreview(withdrawAmountInput.value, activeWalletRules);
-      }
-    }
+    })();
 
-    if (Array.isArray(data.deposits)) {
-      cachedDeposits = data.deposits;
-      hasLoadedDeposits = true;
-    }
-    if (Array.isArray(data.withdrawals)) {
-      cachedWithdrawals = data.withdrawals;
-      hasLoadedWithdrawals = true;
-    }
-
-    if (data.budgetRewards) {
-      latestBudgetRewardsPayload = data.budgetRewards;
-    }
-
-    renderBalances(data.wallet);
-    renderBudgetRewardsSection(latestBudgetRewardsPayload, data.wallet || null);
-    renderTransactionsList(data.recentTransactions || data.transactions || []);
-    renderRecentTransactions(data.recentTransactions || []);
-    renderWithdrawalTracker(data.withdrawals || []);
-
-    if (activeHistoryTab === "deposits") {
-      renderDepositsTableRows(cachedDeposits);
-    } else if (activeHistoryTab === "withdrawals") {
-      renderWithdrawalsTableRows(cachedWithdrawals);
-    } else {
-      hideWalletHistoryPanels();
-    }
-
-    try {
-      window.dispatchEvent(
-        new CustomEvent("tgads:live-stats-updated", {
-          detail: data
-        })
-      );
-    } catch {
-      // تجاهل أخطاء الحدث
-    }
-
-    startLiveStatsPolling(userId);
-
-    return data;
+    walletRefreshInFlightPromise = runPromise;
+    walletRefreshInFlightKey = requestKey;
+    return await runPromise;
   } catch (err) {
     notify(err?.message || safeTranslate("walletRefreshFailed", "Failed to refresh wallet data"), "error");
     return null;
@@ -1783,7 +1842,7 @@ export async function refreshWallet(userId, referredBy = "") {
 }
 
 export async function loadAndRenderWallet(userId) {
-  return refreshWallet(userId);
+  return refreshWallet(userId, "", LIGHT_SYNC_OPTIONS);
 }
 
 export function bindReferralEvents(getUserId, getBotUsername) {
@@ -1844,11 +1903,11 @@ export function bindReferralEvents(getUserId, getBotUsername) {
 export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   const resolveUserId = () =>
     (typeof getUserId === "function" ? getUserId() : getUserId) || activeUserId;
-  const triggerRefresh = async () => {
+  const triggerRefresh = async (syncOptions = FORCE_SYNC_OPTIONS) => {
     if (typeof onRefresh === "function") {
-      await onRefresh();
+      await onRefresh(syncOptions);
     } else if (resolveUserId()) {
-      await refreshWallet(resolveUserId());
+      await refreshWallet(resolveUserId(), "", syncOptions);
     }
   };
 
@@ -1862,7 +1921,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
   bindOnceClick(
     document.getElementById("refreshWalletBtn"),
     () => {
-      triggerRefresh().catch((err) => {
+      triggerRefresh(FORCE_SYNC_OPTIONS).catch((err) => {
         console.error("[wallet] Failed to refresh wallet:", err);
       });
     },
@@ -1919,7 +1978,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     }
     await updateTrc20Address(uid, address);
     notify(safeTranslate("trc20SavedSuccess", "USDT - TRC20 wallet address saved successfully"), "success");
-    await triggerRefresh();
+    await triggerRefresh(FORCE_SYNC_OPTIONS);
   });
 
   bindFormSubmit("depositForm", async (form) => {
@@ -1937,7 +1996,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     form.reset();
     openWalletActionPanel(null);
     notify(safeTranslate("depositSubmittedSuccess", "Deposit request submitted for admin review"), "success");
-    await triggerRefresh();
+    await triggerRefresh(FORCE_SYNC_OPTIONS);
   });
 
   bindFormSubmit("withdrawForm", async (form) => {
@@ -1964,7 +2023,7 @@ export function bindWalletEvents(getUserId, onRefresh, getBotUsername = "") {
     updateWithdrawNetPreview(0, activeWalletRules);
     openWalletActionPanel(null);
     notify(safeTranslate("withdrawSubmittedSuccess", "Withdrawal request submitted via USDT - TRC20"), "success");
-    await triggerRefresh();
+    await triggerRefresh(FORCE_SYNC_OPTIONS);
   });
 }
 
@@ -1983,34 +2042,45 @@ export function initWalletModule(ctx) {
     renderBalances(ctx.user);
   }
 
-  hideWalletHistoryPanels();
-  toggleBudgetRewardCard(false);
-  bindWalletEvents(
-    () => activeUserId || uid,
-    () => (activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)),
-    () => activeBotUsername
-  );
+  const targetUid = activeUserId || uid;
+  const alreadyInitialized = walletModuleInitialized;
 
-  if (activeUserId || uid) {
-    startLiveStatsPolling(activeUserId || uid);
-    syncLiveWalletStats(activeUserId || uid).catch(() => {});
+  if (!alreadyInitialized) {
+    walletModuleInitialized = true;
+    hideWalletHistoryPanels();
+    toggleBudgetRewardCard(false);
+    bindWalletEvents(
+      () => activeUserId || uid,
+      (syncOpts = LIGHT_SYNC_OPTIONS) =>
+        activeUserId || uid
+          ? refreshWallet(activeUserId || uid, "", syncOpts)
+          : Promise.resolve(null),
+      () => activeBotUsername
+    );
+
+    const walletNavBtn = document.querySelector('[data-target="section-wallet"]');
+    if (walletNavBtn && !hasDatasetBinding(walletNavBtn, "wallet-refresh-bound")) {
+      setDatasetBinding(walletNavBtn, "wallet-refresh-bound");
+      walletNavBtn.addEventListener("click", () => {
+        hideWalletHistoryPanels();
+        if (latestWalletSnapshot) {
+          renderBalances(latestWalletSnapshot, { emitEvent: false });
+        }
+        const currentUid = activeUserId || uid;
+        if (currentUid) {
+          refreshWallet(currentUid, "", LIGHT_SYNC_OPTIONS).catch((err) => {
+            console.error("[wallet] Failed to refresh wallet on nav click:", err);
+          });
+        }
+      });
+    }
   }
 
-  const walletNavBtn = document.querySelector('[data-target="section-wallet"]');
-  if (walletNavBtn && !hasDatasetBinding(walletNavBtn, "wallet-refresh-bound")) {
-    setDatasetBinding(walletNavBtn, "wallet-refresh-bound");
-    walletNavBtn.addEventListener("click", () => {
-      hideWalletHistoryPanels();
-      if (ctx && typeof ctx === "object" && ctx.user) {
-        renderBalances(ctx.user);
-      }
-      const targetUid = activeUserId || uid;
-      if (targetUid) {
-        refreshWallet(targetUid).catch((err) => {
-          console.error("[wallet] Failed to refresh wallet on nav click:", err);
-        });
-      }
-    });
+  if (targetUid && (!alreadyInitialized || walletAndReferralInitializedForUser !== String(targetUid))) {
+    startLiveStatsPolling(targetUid);
+    if (!walletRefreshInFlightPromise) {
+      syncLiveWalletStats(targetUid, LIGHT_SYNC_OPTIONS).catch(() => {});
+    }
   }
 
   return {
@@ -2021,33 +2091,54 @@ export function initWalletModule(ctx) {
     openPendingReleaseModal,
     closePendingReleaseModal,
     claimBudgetReward: claimBudgetRewardForCampaign,
-    syncLiveStats: () =>
-      activeUserId || uid ? syncLiveWalletStats(activeUserId || uid) : Promise.resolve(null),
-    renderWallet: () =>
-      activeUserId || uid ? refreshWallet(activeUserId || uid) : Promise.resolve(null)
+    syncLiveStats: (opts = FORCE_SYNC_OPTIONS) =>
+      activeUserId || uid
+        ? syncLiveWalletStats(activeUserId || uid, opts)
+        : Promise.resolve(null),
+    renderWallet: (opts = LIGHT_SYNC_OPTIONS) =>
+      activeUserId || uid
+        ? refreshWallet(activeUserId || uid, "", opts)
+        : Promise.resolve(null)
   };
 }
 
 export async function initWalletAndReferralModule(userInternalId, botUsername, referredBy = "") {
-  activeUserId = userInternalId;
+  const uid = String(userInternalId || "").trim();
+  if (uid) {
+    activeUserId = uid;
+  }
   if (botUsername) {
     resolveBotUsername(botUsername);
   }
-  const getUid = () => activeUserId || userInternalId;
-  const doRefresh = () => refreshWallet(getUid(), referredBy);
+  const getUid = () => activeUserId || uid;
+  const doRefresh = (syncOpts = LIGHT_SYNC_OPTIONS) =>
+    refreshWallet(getUid(), referredBy, syncOpts);
 
-  hideWalletHistoryPanels();
-  toggleBudgetRewardCard(false);
-  bindWalletEvents(getUid, doRefresh, () => activeBotUsername);
+  if (!walletModuleInitialized) {
+    walletModuleInitialized = true;
+    hideWalletHistoryPanels();
+    toggleBudgetRewardCard(false);
+    bindWalletEvents(getUid, doRefresh, () => activeBotUsername);
+  } else {
+    renderReferralLinkInput(getUid(), () => activeBotUsername);
+  }
 
-  if (!userInternalId) {
+  if (!uid) {
     return null;
   }
 
+  const alreadyBootstrappedForUser = walletAndReferralInitializedForUser === uid;
+  walletAndReferralInitializedForUser = uid;
+
   try {
-    startLiveStatsPolling(userInternalId);
-    await fetchLatestInviteFromServer(userInternalId);
-    return await doRefresh();
+    startLiveStatsPolling(uid);
+    if (!alreadyBootstrappedForUser && !latestInvitePayload) {
+      await fetchLatestInviteFromServer(uid);
+    }
+    if (alreadyBootstrappedForUser && walletRefreshInFlightPromise) {
+      return await walletRefreshInFlightPromise;
+    }
+    return await doRefresh(LIGHT_SYNC_OPTIONS);
   } catch {
     return null;
   }
