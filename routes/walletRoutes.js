@@ -86,18 +86,43 @@ async function insertTransactionInClient(txRec, nowIso, client) {
   );
 }
 
+async function hasDueEarningHoldsForUser(userId, nowIso) {
+  try {
+    const res = await query(
+      `SELECT 1 FROM ${Tables.EARNING_HOLDS}
+       WHERE user_id = $1 AND released = FALSE AND release_at <= $2::timestamptz
+       LIMIT 1`,
+      [userId, nowIso]
+    );
+    return res.rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 router.get(
   "/stats/live",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue({
-      minIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS,
-      force: isForceSyncRequested(req)
-    });
-    const userDocData = await ensureUserDoc(req.uid);
-    const releaseRes = await releaseMatureEarningsForUser(req.uid);
+    const forceSync = isForceSyncRequested(req);
+    if (forceSync) {
+      await triggerPassiveMonitoringIfDue({
+        minIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS,
+        force: true
+      });
+    }
 
-    const [uRes, campRes, chRes, logsRes] = await Promise.all([
+    const nowIso = new Date().toISOString();
+    const [userDocData, hasDueHolds] = await Promise.all([
+      ensureUserDoc(req.uid),
+      forceSync ? Promise.resolve(true) : hasDueEarningHoldsForUser(req.uid, nowIso)
+    ]);
+
+    const releaseRes = hasDueHolds
+      ? await releaseMatureEarningsForUser(req.uid)
+      : { releasedHoldsCount: 0 };
+
+    const [uRes, campRes, chRes, pubLogsRes, advLogsRes] = await Promise.all([
       releaseRes?.releasedHoldsCount > 0 || !userDocData
         ? query(`SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 LIMIT 1`, [req.uid])
         : Promise.resolve({ rows: [] }),
@@ -118,9 +143,16 @@ router.get(
       query(
         `SELECT id, status, extra
          FROM ${Tables.POST_LOGS}
-         WHERE extra->>'publisherId' = $1 OR extra->>'advertiserId' = $1
+         WHERE extra->>'publisherId' = $1
          LIMIT $2`,
-        [req.uid, STATS_COLLECTION_LIMIT * 2]
+        [req.uid, STATS_COLLECTION_LIMIT]
+      ),
+      query(
+        `SELECT id, status, extra
+         FROM ${Tables.POST_LOGS}
+         WHERE extra->>'advertiserId' = $1
+         LIMIT $2`,
+        [req.uid, STATS_COLLECTION_LIMIT]
       )
     ]);
 
@@ -165,13 +197,16 @@ router.get(
     channelEarningsUsd = roundMoney(channelEarningsUsd);
 
     let activePublishedPostsCount = 0;
-    let advLogsCount = 0;
-
-    for (const row of logsRes.rows) {
+    for (const row of pubLogsRes.rows) {
       const l = mapPostLogRow(row);
       if (l.publisherId === req.uid && String(l.status || "").toLowerCase() === "published") {
         activePublishedPostsCount += 1;
       }
+    }
+
+    let advLogsCount = 0;
+    for (const row of advLogsRes.rows) {
+      const l = mapPostLogRow(row);
       if (l.advertiserId === req.uid) {
         advLogsCount += 1;
       }
@@ -227,11 +262,22 @@ router.get(
   "/wallet/overview",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
-    const userDocData = await ensureUserDoc(req.uid, {
-      referredBy: req.query?.ref || req.query?.referredBy
-    });
-    const releaseRes = await releaseMatureEarningsForUser(req.uid);
+    const forceSync = isForceSyncRequested(req);
+    if (forceSync) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
+
+    const nowIso = new Date().toISOString();
+    const [userDocData, hasDueHolds] = await Promise.all([
+      ensureUserDoc(req.uid, {
+        referredBy: req.query?.ref || req.query?.referredBy
+      }),
+      forceSync ? Promise.resolve(true) : hasDueEarningHoldsForUser(req.uid, nowIso)
+    ]);
+
+    const releaseRes = hasDueHolds
+      ? await releaseMatureEarningsForUser(req.uid)
+      : { releasedHoldsCount: 0 };
 
     const txLimit = Math.max(
       1,
@@ -330,7 +376,9 @@ router.post(
       return res.status(400).json({ error: "معرف الحملة مطلوب للمطالبة بالمكافأة" });
     }
 
-    await triggerPassiveMonitoringIfDue({ force: isForceSyncRequested(req) });
+    if (isForceSyncRequested(req)) {
+      await triggerPassiveMonitoringIfDue({ force: true });
+    }
 
     try {
       const claimResult = await claimBudgetReward(req.uid, campaignId);
