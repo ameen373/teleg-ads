@@ -1,3 +1,4 @@
+// public/js/language/en.js
 export const en = {
   // General & Header
   appName: "TG Ads",
@@ -25,6 +26,8 @@ export const en = {
   switchedAccount: "Switched to account: {uid}",
   dataRefreshedLive: "Data refreshed live",
   copied: "Copied",
+  copyLink: "Copy Link",
+  copyLinkFailed: "Failed to copy link",
   appReady: "TG Ads is ready",
   lang_not_ready: "This language is not ready yet.",
   modal_select_lang: "Select Language",
@@ -393,6 +396,7 @@ export const en = {
   // Referral Section
   referralTitle: "Referral",
   referralDesc: "Automatically earn <strong>10%</strong> of total profits from publisher friends referred via your invite link.",
+  referralLinkLabel: "Your Referral Link",
   btn_share_ref_link: "Share Referral Link",
   referredFriendsCount: "Referred Friends",
   totalReferralCommission: "Referral Commission (10%)",
@@ -578,6 +582,7 @@ export const en = {
   reject: "Reject",
   channelApprovedFreeAd: "Approved and published the free TG Ads ad",
   channelApproved: "Channel approved in TG Ads",
+  channelApprovedReferralNotice: "Your channel {channel_title} has been approved! The bot automatically posted your referral link {referral_url} in the channel to track referrals and earnings, and you will earn 10% of referral earnings.",
   channelRejected: "Channel rejected",
   decisionError: "Failed to execute decision",
   pendingChannelsShowError: "Failed to display pending channels",
