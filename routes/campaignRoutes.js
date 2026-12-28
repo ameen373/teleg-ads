@@ -33,8 +33,7 @@ import {
   getAdvertiserBudgetRewards,
   syncCampaignPublishedStats,
   removeCampaignPostsFromChannels,
-  dispatchCampaign,
-  syncViewsAndSettle
+  dispatchCampaign
 } from "../services/campaignService.js";
 import { fetchQuickAdPreview } from "../services/quickAdPreviewService.js";
 import { buildQuickAdPayload } from "../services/quickAdFormatterService.js";
@@ -202,6 +201,20 @@ async function insertTransactionInClient(txRec, nowIso, client) {
   );
 }
 
+function formatFundingSplitTag(fromBalance, fromEarnings) {
+  return `[funding_split: balance=${roundMoney(fromBalance)}, earnings=${roundMoney(fromEarnings)}]`;
+}
+
+function parseFundingSplitFromNotes(notes) {
+  const text = String(notes || "");
+  const match = text.match(/\[funding_split:\s*balance=([0-9.]+),\s*earnings=([0-9.]+)\]/i);
+  if (!match) return null;
+  const balance = roundMoney(Number(match[1]));
+  const earnings = roundMoney(Number(match[2]));
+  if (!Number.isFinite(balance) || !Number.isFinite(earnings)) return null;
+  return { balance, earnings };
+}
+
 async function debitAdvertiserWalletInTx({
   client,
   userId,
@@ -236,6 +249,10 @@ async function debitAdvertiserWalletInTx({
   const fromEarnings = roundMoney(Math.max(0, amountUsd - fromBalance));
   const nextBalance = Math.max(0, roundMoney(balance - fromBalance));
   const nextEarnings = Math.max(0, roundMoney(earnings - fromEarnings));
+  const splitTag = formatFundingSplitTag(fromBalance, fromEarnings);
+  const annotatedNotes = String(notes || "").includes("[funding_split:")
+    ? String(notes || "")
+    : `${String(notes || "").trim()} ${splitTag}`.trim();
 
   const txRec = createTransactionRecord({
     id: txId,
@@ -248,7 +265,7 @@ async function debitAdvertiserWalletInTx({
     feeUsd: 0,
     netAmountUsd: amountUsd,
     campaignId,
-    notes,
+    notes: annotatedNotes,
     createdAt: nowIso,
     updatedAt: nowIso
   });
@@ -273,6 +290,71 @@ async function debitAdvertiserWalletInTx({
   return txRec;
 }
 
+async function resolveRefundSplitInTx({ client, userId, campaignId, refundAmountUsd }) {
+  const spendRes = await query(
+    `SELECT amount_usd, notes
+     FROM ${Tables.TRANSACTIONS}
+     WHERE user_id = $1
+       AND campaign_id = $2
+       AND type = $3
+       AND status = $4
+     ORDER BY created_at DESC`,
+    [userId, campaignId, TRANSACTION_TYPES.CAMPAIGN_SPEND, TRANSACTION_STATUS.COMPLETED],
+    client
+  );
+
+  const refundRes = await query(
+    `SELECT amount_usd, notes
+     FROM ${Tables.TRANSACTIONS}
+     WHERE user_id = $1
+       AND campaign_id = $2
+       AND type = $3
+       AND status = $4`,
+    [userId, campaignId, TRANSACTION_TYPES.CAMPAIGN_REFUND, TRANSACTION_STATUS.COMPLETED],
+    client
+  );
+
+  let totalSpendBalance = 0;
+  let totalSpendEarnings = 0;
+  let hasSpendSplit = false;
+
+  for (const row of spendRes.rows) {
+    const split = parseFundingSplitFromNotes(row.notes);
+    if (split) {
+      hasSpendSplit = true;
+      totalSpendBalance = roundMoney(totalSpendBalance + split.balance);
+      totalSpendEarnings = roundMoney(totalSpendEarnings + split.earnings);
+    }
+  }
+
+  if (!hasSpendSplit) {
+    return { fromBalance: refundAmountUsd, fromEarnings: 0 };
+  }
+
+  let totalRefundedBalance = 0;
+  let totalRefundedEarnings = 0;
+  for (const row of refundRes.rows) {
+    const split = parseFundingSplitFromNotes(row.notes);
+    if (split) {
+      totalRefundedBalance = roundMoney(totalRefundedBalance + split.balance);
+      totalRefundedEarnings = roundMoney(totalRefundedEarnings + split.earnings);
+    }
+  }
+
+  const remainingSpendBalance = Math.max(0, roundMoney(totalSpendBalance - totalRefundedBalance));
+  const remainingSpendEarnings = Math.max(0, roundMoney(totalSpendEarnings - totalRefundedEarnings));
+
+  const fromBalance = Math.min(refundAmountUsd, remainingSpendBalance);
+  const leftover = roundMoney(Math.max(0, refundAmountUsd - fromBalance));
+  const fromEarnings = Math.min(leftover, remainingSpendEarnings);
+  const overflowToBalance = roundMoney(Math.max(0, leftover - fromEarnings));
+
+  return {
+    fromBalance: roundMoney(fromBalance + overflowToBalance),
+    fromEarnings
+  };
+}
+
 async function refundAdvertiserWalletInTx({
   client,
   userId,
@@ -286,7 +368,7 @@ async function refundAdvertiserWalletInTx({
   if (refundAmountUsd <= 0) return null;
 
   const uRes = await query(
-    `SELECT telegram_user_id, balance_usd, total_spent_usd
+    `SELECT telegram_user_id, balance_usd, available_earnings_usd, total_spent_usd
      FROM ${Tables.USERS}
      WHERE telegram_user_id = $1
      FOR UPDATE`,
@@ -299,18 +381,34 @@ async function refundAdvertiserWalletInTx({
 
   const userData = mapUserRow(uRes.rows[0]);
   const currentBal = roundMoney(userData.balanceUsd ?? 0);
-  const nextBal = roundMoney(currentBal + refundAmountUsd);
+  const currentEarnings = roundMoney(userData.availableEarningsUsd ?? 0);
+
+  const { fromBalance, fromEarnings } = await resolveRefundSplitInTx({
+    client,
+    userId,
+    campaignId,
+    refundAmountUsd
+  });
+
+  const nextBal = roundMoney(currentBal + fromBalance);
+  const nextEarnings = roundMoney(currentEarnings + fromEarnings);
   const nextTotalSpent = adjustTotalSpent
     ? roundMoney(Math.max(0, (userData.totalSpentUsd || 0) - refundAmountUsd))
     : roundMoney(userData.totalSpentUsd || 0);
 
+  const splitTag = formatFundingSplitTag(fromBalance, fromEarnings);
+  const annotatedNotes = String(notes || "").includes("[funding_split:")
+    ? String(notes || "")
+    : `${String(notes || "").trim()} ${splitTag}`.trim();
+
   await query(
     `UPDATE ${Tables.USERS}
      SET balance_usd = $2,
-         total_spent_usd = $3,
-         updated_at = $4::timestamptz
+         available_earnings_usd = $3,
+         total_spent_usd = $4,
+         updated_at = $5::timestamptz
      WHERE telegram_user_id = $1`,
-    [userId, nextBal, nextTotalSpent, nowIso],
+    [userId, nextBal, nextEarnings, nextTotalSpent, nowIso],
     client
   );
 
@@ -325,7 +423,7 @@ async function refundAdvertiserWalletInTx({
     feeUsd: 0,
     netAmountUsd: refundAmountUsd,
     campaignId,
-    notes,
+    notes: annotatedNotes,
     createdAt: nowIso,
     updatedAt: nowIso
   });
@@ -334,22 +432,54 @@ async function refundAdvertiserWalletInTx({
   return refundTx;
 }
 
-async function runLightSettleBeforeClose(campaignId) {
+async function runScopedSettleCheckBeforeClose(campaignId) {
   let timerId = null;
   try {
     await Promise.race([
-      syncViewsAndSettle(),
+      query(
+        `SELECT COALESCE(SUM(earned_usd), 0) AS total_earned_usd,
+                COALESCE(SUM(views), 0) AS total_views
+         FROM ${Tables.POST_LOGS}
+         WHERE campaign_id = $1`,
+        [campaignId]
+      ),
       new Promise((resolve) => {
         timerId = setTimeout(resolve, SETTLE_SYNC_TIMEOUT_MS);
       })
     ]);
   } catch (err) {
     console.warn(
-      `[TG Ads settle pre-sync warning] (${campaignId}):`,
+      `[TG Ads scoped settle check warning] (${campaignId}):`,
       err?.message || err
     );
   } finally {
     if (timerId) clearTimeout(timerId);
+  }
+}
+
+async function updateQuickAdColumnsIfPresent(client, campaignId, data, contextLabel) {
+  try {
+    await query(
+      `UPDATE ${Tables.CAMPAIGNS}
+       SET ad_format = $2,
+           target_url = $3,
+           cta_key = $4,
+           preview_payload = $5::jsonb
+       WHERE id = $1`,
+      [
+        campaignId,
+        data.adFormat,
+        data.targetUrl || null,
+        data.ctaKey || null,
+        JSON.stringify(data.previewPayload || {})
+      ],
+      client
+    );
+  } catch (err) {
+    console.warn(
+      `[TG Ads ${contextLabel} quick_ad columns skipped/warning] (${campaignId}):`,
+      err?.message || err
+    );
   }
 }
 
@@ -496,63 +626,71 @@ router.get(
       return res.json({ campaigns: [], platform: "TG Ads" });
     }
 
-    const campaigns = await Promise.all(
-      campRes.rows.map(async (row) => {
-        const docData = mapCampaignRow(row);
-        const storedStats = docData.stats || {};
+    const campaignsMapped = campRes.rows.map((row) => mapCampaignRow(row));
+    const logsByCampaignId = new Map();
 
-        if (!includeLogs) {
-          return {
-            ...docData,
-            stats: {
-              ...storedStats,
-              channelsPublished: Number(storedStats.channelsPublished ?? 0)
-            }
-          };
-        }
-
-        const logsRes = await query(
-          `SELECT id, campaign_id, channel_id, chat_id, message_id, views, earned_usd, status, extra, created_at, updated_at
+    if (includeLogs) {
+      const campaignIds = campaignsMapped.map((c) => c.id);
+      const logsRes = await query(
+        `SELECT id, campaign_id, channel_id, chat_id, message_id, views, earned_usd, status, extra, created_at, updated_at
+         FROM (
+           SELECT id, campaign_id, channel_id, chat_id, message_id, views, earned_usd, status, extra, created_at, updated_at,
+                  ROW_NUMBER() OVER (PARTITION BY campaign_id ORDER BY updated_at DESC NULLS LAST) AS rn
            FROM ${Tables.POST_LOGS}
-           WHERE campaign_id = $1
-           ORDER BY updated_at DESC NULLS LAST
-           LIMIT $2`,
-          [docData.id, POST_LOGS_PER_CAMPAIGN_LIMIT]
-        );
+           WHERE campaign_id = ANY($1::text[])
+         ) ranked
+         WHERE rn <= $2`,
+        [campaignIds, POST_LOGS_PER_CAMPAIGN_LIMIT]
+      );
 
-        const postLogs = logsRes.rows.map((lRow) => {
-          const logData = mapPostLogRow(lRow);
-          return {
-            id: logData.id,
-            campaignId: logData.campaignId,
-            channelId: logData.channelId,
-            chatId: logData.chatId,
-            messageId: logData.messageId,
-            views: logData.views ?? 0,
-            countedViews: logData.countedViews ?? logData.trackedViews ?? logData.views ?? 0,
-            settledAmount: logData.settledAmount ?? logData.earnedUsd ?? 0,
-            earnedUsd: logData.earnedUsd ?? logData.settledAmount ?? 0,
-            status: logData.status || "published",
-            publishedAt: logData.publishedAt || logData.createdAt || null,
-            updatedAt: logData.updatedAt || null
-          };
+      for (const lRow of logsRes.rows) {
+        const logData = mapPostLogRow(lRow);
+        const list = logsByCampaignId.get(logData.campaignId) || [];
+        list.push({
+          id: logData.id,
+          campaignId: logData.campaignId,
+          channelId: logData.channelId,
+          chatId: logData.chatId,
+          messageId: logData.messageId,
+          views: logData.views ?? 0,
+          countedViews: logData.countedViews ?? logData.trackedViews ?? logData.views ?? 0,
+          settledAmount: logData.settledAmount ?? logData.earnedUsd ?? 0,
+          earnedUsd: logData.earnedUsd ?? logData.settledAmount ?? 0,
+          status: logData.status || "published",
+          publishedAt: logData.publishedAt || logData.createdAt || null,
+          updatedAt: logData.updatedAt || null
         });
+        logsByCampaignId.set(logData.campaignId, list);
+      }
+    }
 
-        const actualPublishedCount = postLogs.filter(
-          (l) => String(l.status || "").toLowerCase() === "published"
-        ).length;
-
+    const campaigns = campaignsMapped.map((docData) => {
+      const storedStats = docData.stats || {};
+      if (!includeLogs) {
         return {
           ...docData,
           stats: {
             ...storedStats,
-            channelsPublished: actualPublishedCount
-          },
-          logs: postLogs,
-          postLogs
+            channelsPublished: Number(storedStats.channelsPublished ?? 0)
+          }
         };
-      })
-    );
+      }
+
+      const postLogs = logsByCampaignId.get(docData.id) || [];
+      const actualPublishedCount = postLogs.filter(
+        (l) => String(l.status || "").toLowerCase() === "published"
+      ).length;
+
+      return {
+        ...docData,
+        stats: {
+          ...storedStats,
+          channelsPublished: actualPublishedCount
+        },
+        logs: postLogs,
+        postLogs
+      };
+    });
 
     res.json({ campaigns: sortByCreatedAtDesc(campaigns), platform: "TG Ads" });
   })
@@ -710,6 +848,11 @@ router.post(
           });
         }
 
+        const initialStats = {
+          ...(campaignRecord.stats || {}),
+          pendingDraftDebitUsd: isDraft && budgetUsd > 0 ? budgetUsd : 0
+        };
+
         await query(
           `INSERT INTO ${Tables.CAMPAIGNS} (
             id, advertiser_id, title, ad_text, media_url, media_type, button_text, button_url,
@@ -752,31 +895,20 @@ router.post(
             campaignRecord.scheduledAt,
             campaignRecord.status,
             campaignRecord.totalViews,
-            JSON.stringify(campaignRecord.stats || {}),
+            JSON.stringify(initialStats),
             campaignRecord.createdAt,
             campaignRecord.updatedAt
           ],
           client
         );
 
-        // تحديث حقول quick_ad الاختيارية إن كانت موجودة في الجدول بعد الترحيل
         if (adFormat === "quick_ad") {
-          await query(
-            `UPDATE ${Tables.CAMPAIGNS}
-             SET ad_format = $2,
-                 target_url = $3,
-                 cta_key = $4,
-                 preview_payload = $5::jsonb
-             WHERE id = $1`,
-            [
-              campaignId,
-              adFormat,
-              targetUrl || null,
-              ctaKey || null,
-              JSON.stringify(previewPayload || {})
-            ],
-            client
-          ).catch(() => {});
+          await updateQuickAdColumnsIfPresent(
+            client,
+            campaignId,
+            { adFormat, targetUrl, ctaKey, previewPayload },
+            "POST /campaigns"
+          );
         }
 
         return { id: campaignId, campaign: campaignRecord, transaction: spendTx };
@@ -920,6 +1052,9 @@ router.patch(
           curr.remainingBudgetUsd ?? Math.max(0, currBudget - currSpent)
         );
 
+        const currStats = { ...(curr.stats || {}) };
+        let pendingDraftDebit = Math.max(0, roundMoney(currStats.pendingDraftDebitUsd ?? 0));
+
         let nextBudget = currBudget;
         let nextRemaining = currRemaining;
         const targetOwnerId = String(curr.advertiserId || req.uid);
@@ -928,7 +1063,9 @@ router.patch(
           const diff = roundMoney(requestedBudget - currBudget);
 
           if (diff > 0) {
-            if (nextStatusLower !== "draft") {
+            if (nextStatusLower === "draft") {
+              pendingDraftDebit = roundMoney(pendingDraftDebit + diff);
+            } else {
               await debitAdvertiserWalletInTx({
                 client,
                 userId: targetOwnerId,
@@ -947,14 +1084,18 @@ router.patch(
             nextBudget = roundMoney(Math.max(currSpent, currBudget - maxReducible));
             nextRemaining = roundMoney(Math.max(0, currRemaining - maxReducible));
 
+            const coveredByPending = Math.min(maxReducible, pendingDraftDebit);
+            pendingDraftDebit = roundMoney(Math.max(0, pendingDraftDebit - coveredByPending));
+            const refundableAmount = roundMoney(Math.max(0, maxReducible - coveredByPending));
+
             if (
-              maxReducible > 0 &&
+              refundableAmount > 0 &&
               (currStatusLower === "draft" || currStatusLower === "paused")
             ) {
               await refundAdvertiserWalletInTx({
                 client,
                 userId: targetOwnerId,
-                refundAmountUsd: maxReducible,
+                refundAmountUsd: refundableAmount,
                 txId: budgetTxId,
                 campaignId,
                 notes: `استرداد فرق تقليل ميزانية الحملة في TG Ads: ${curr.title || campaignId}`,
@@ -964,6 +1105,22 @@ router.patch(
             }
           }
         }
+
+        // عند الانتقال من مسودة إلى حالة غير مسودة، خصم أي فرق ميزانية لم يُخصم مسبقاً
+        if (nextStatusLower !== "draft" && pendingDraftDebit > 0) {
+          await debitAdvertiserWalletInTx({
+            client,
+            userId: targetOwnerId,
+            amountUsd: pendingDraftDebit,
+            txId: generateId("tx"),
+            campaignId,
+            notes: `خصم ميزانية المسودة عند التفعيل في TG Ads: ${curr.title || campaignId}`,
+            nowIso
+          });
+          pendingDraftDebit = 0;
+        }
+
+        currStats.pendingDraftDebitUsd = pendingDraftDebit;
 
         const nextTitle =
           quickUpdate?.title ??
@@ -1041,7 +1198,8 @@ router.patch(
                targeting = $11::jsonb,
                schedule_type = $12,
                scheduled_at = $13,
-               updated_at = $14
+               stats = $14::jsonb,
+               updated_at = $15
            WHERE id = $1`,
           [
             campaignId,
@@ -1057,28 +1215,24 @@ router.patch(
             JSON.stringify(mergedTargeting),
             nextScheduleType,
             nextScheduledAt,
+            JSON.stringify(currStats),
             Date.now()
           ],
           client
         );
 
         if (quickUpdate) {
-          await query(
-            `UPDATE ${Tables.CAMPAIGNS}
-             SET ad_format = $2,
-                 target_url = $3,
-                 cta_key = $4,
-                 preview_payload = $5::jsonb
-             WHERE id = $1`,
-            [
-              campaignId,
+          await updateQuickAdColumnsIfPresent(
+            client,
+            campaignId,
+            {
               adFormat,
-              quickUpdate.targetUrl,
-              quickUpdate.ctaKey,
-              JSON.stringify(quickUpdate.previewPayload || {})
-            ],
-            client
-          ).catch(() => {});
+              targetUrl: quickUpdate.targetUrl,
+              ctaKey: quickUpdate.ctaKey,
+              previewPayload: quickUpdate.previewPayload
+            },
+            "PATCH /campaigns/:id"
+          );
         }
       });
 
@@ -1180,6 +1334,21 @@ router.post(
         const targetOwnerId = String(camp.advertiserId || req.uid);
         const currBudget = roundMoney(camp.budgetUsd ?? 0);
         const currRemaining = roundMoney(camp.remainingBudgetUsd ?? 0);
+        const currStats = { ...(camp.stats || {}) };
+        const pendingDraftDebit = Math.max(0, roundMoney(currStats.pendingDraftDebitUsd ?? 0));
+
+        if (pendingDraftDebit > 0) {
+          await debitAdvertiserWalletInTx({
+            client,
+            userId: targetOwnerId,
+            amountUsd: pendingDraftDebit,
+            txId: generateId("tx"),
+            campaignId,
+            notes: `خصم ميزانية المسودة عند الاستئناف في TG Ads: ${camp.title || campaignId}`,
+            nowIso
+          });
+          currStats.pendingDraftDebitUsd = 0;
+        }
 
         if (addBudget > 0) {
           const nextBudget = roundMoney(currBudget + addBudget);
@@ -1201,9 +1370,10 @@ router.post(
              SET budget_usd = $2,
                  remaining_budget_usd = $3,
                  status = 'active',
-                 updated_at = $4
+                 stats = $4::jsonb,
+                 updated_at = $5
              WHERE id = $1`,
-            [campaignId, nextBudget, nextRemaining, Date.now()],
+            [campaignId, nextBudget, nextRemaining, JSON.stringify(currStats), Date.now()],
             client
           );
 
@@ -1215,8 +1385,10 @@ router.post(
         }
 
         await query(
-          `UPDATE ${Tables.CAMPAIGNS} SET status = 'active', updated_at = $2 WHERE id = $1`,
-          [campaignId, Date.now()],
+          `UPDATE ${Tables.CAMPAIGNS}
+           SET status = 'active', stats = $2::jsonb, updated_at = $3
+           WHERE id = $1`,
+          [campaignId, JSON.stringify(currStats), Date.now()],
           client
         );
         return { nextTotalBudget: currBudget };
@@ -1276,8 +1448,14 @@ router.post(
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
     const campaignId = (req.params.campaignId || "").toString().trim();
-    const providedSpentUsd =
-      req.body?.spentUsd !== undefined ? roundMoney(req.body.spentUsd) : null;
+    const hasAdminSpentOverride =
+      Boolean(req.isAdmin) && req.body?.spentUsd !== undefined;
+    const providedAdminSpentUsd = hasAdminSpentOverride
+      ? roundMoney(req.body.spentUsd)
+      : null;
+    const adminOverrideReason = String(
+      req.body?.overrideReason || req.body?.reason || ""
+    ).trim();
 
     if (!campaignId) {
       return res.status(400).json({ error: "معرف الحملة مطلوب", platform: "TG Ads" });
@@ -1298,8 +1476,8 @@ router.post(
       return res.status(400).json({ error: "تمت تسوية هذه الحملة مسبقاً", platform: "TG Ads" });
     }
 
-    // تسوية خفيفة وآمنة للمشاهدات غير المسوّاة قبل إغلاق الحملة وحساب الاسترداد
-    await runLightSettleBeforeClose(campaignId);
+    // فحص وتسوية محصورة بالحملة المطلوبة فقط قبل إغلاقها
+    await runScopedSettleCheckBeforeClose(campaignId);
     await removeCampaignPostsFromChannels(campaignId, "ended");
 
     const nowIso = new Date().toISOString();
@@ -1327,8 +1505,8 @@ router.post(
         const budgetUsd = roundMoney(campaignData.budgetUsd ?? 0);
         const settledSpentUsd = roundMoney(campaignData.spentUsd ?? 0);
         const spentUsd =
-          providedSpentUsd !== null
-            ? Math.min(budgetUsd, Math.max(settledSpentUsd, providedSpentUsd))
+          hasAdminSpentOverride && Number.isFinite(providedAdminSpentUsd)
+            ? Math.min(budgetUsd, Math.max(0, providedAdminSpentUsd))
             : settledSpentUsd;
 
         const refundAmount = roundMoney(Math.max(0, budgetUsd - spentUsd));
@@ -1347,13 +1525,17 @@ router.post(
           client
         );
 
+        const overrideNote = hasAdminSpentOverride
+          ? ` [admin_spent_override: from=${settledSpentUsd} to=${spentUsd}, reason=${adminOverrideReason || "not_provided"}]`
+          : "";
+
         const refundTx = await refundAdvertiserWalletInTx({
           client,
           userId: campaignData.advertiserId,
           refundAmountUsd: refundAmount,
           txId: refundTxId,
           campaignId,
-          notes: `إعادة الميزانية المتبقية تلقائياً في TG Ads بعد انتهاء الحملة: ${campaignData.title || campaignId}`,
+          notes: `إعادة الميزانية المتبقية تلقائياً في TG Ads بعد انتهاء الحملة: ${campaignData.title || campaignId}${overrideNote}`,
           nowIso,
           adjustTotalSpent: true
         });
@@ -1433,23 +1615,30 @@ router.delete(
         const freshIsDraft = freshStatusLower === "draft";
         const remainingBudgetUsd = roundMoney(freshCampaign.remainingBudgetUsd ?? 0);
         const notSettled = !freshCampaign.settled;
+        const pendingDraftDebit = Math.max(
+          0,
+          roundMoney(freshCampaign.stats?.pendingDraftDebitUsd ?? 0)
+        );
+        const refundableRemaining = roundMoney(
+          Math.max(0, remainingBudgetUsd - pendingDraftDebit)
+        );
 
         let refundedAmountUsd = 0;
         let refundTransaction = null;
 
-        if (!freshIsDraft && notSettled && remainingBudgetUsd > 0) {
+        if (!freshIsDraft && notSettled && refundableRemaining > 0) {
           const targetOwnerId = String(freshCampaign.advertiserId || req.uid);
           refundTransaction = await refundAdvertiserWalletInTx({
             client,
             userId: targetOwnerId,
-            refundAmountUsd: remainingBudgetUsd,
+            refundAmountUsd: refundableRemaining,
             txId: refundTxId,
             campaignId,
             notes: `إعادة الميزانية المتبقية في TG Ads عند حذف الحملة: ${freshCampaign.title || campaignId}`,
             nowIso,
             adjustTotalSpent: true
           });
-          refundedAmountUsd = remainingBudgetUsd;
+          refundedAmountUsd = refundableRemaining;
         }
 
         await query(`DELETE FROM ${Tables.CAMPAIGNS} WHERE id = $1`, [campaignId], client);
