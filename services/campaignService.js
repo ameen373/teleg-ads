@@ -182,7 +182,7 @@ function parseFormattedViewsCount(rawText) {
     if (!Number.isFinite(baseNum) || baseNum < 0) return null;
     const suffix = suffixMatch[2].toUpperCase();
     const multiplier = suffix === "M" ? 1000000 : 1000;
-    return Math.floor(baseNum * multiplier);
+    return Math.round(baseNum * multiplier);
   }
 
   if (/^\d+$/.test(normalized)) {
@@ -210,7 +210,9 @@ function extractViewsFromEmbedHtml(htmlText) {
   if (viewsClassMatch && viewsClassMatch[1]) {
     const textOnly = viewsClassMatch[1].replace(/<[^>]+>/g, " ").trim();
     const parsed = parseFormattedViewsCount(textOnly);
-    if (parsed !== null) return parsed;
+    if (parsed !== null) {
+      return { views: parsed, sourceKind: "embed_html_views" };
+    }
   }
 
   const dataViewsMatch = htmlText.match(
@@ -218,7 +220,9 @@ function extractViewsFromEmbedHtml(htmlText) {
   );
   if (dataViewsMatch && dataViewsMatch[1]) {
     const parsed = parseFormattedViewsCount(dataViewsMatch[1]);
-    if (parsed !== null) return parsed;
+    if (parsed !== null) {
+      return { views: parsed, sourceKind: "embed_html_data_views" };
+    }
   }
 
   return null;
@@ -246,7 +250,11 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
 
     const htmlBody = await res.text();
     return extractViewsFromEmbedHtml(htmlBody);
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[TG Ads embed views warning] (log=${safeLogId}, chat=${safeChatId}, msg=${numericMessageId}):`,
+      err?.message || err
+    );
     return null;
   } finally {
     clearTimeout(timeoutId);
@@ -799,7 +807,6 @@ export async function removeCampaignPostsFromChannels(campaignId, mode = "paused
         const prevExtra = parseJsonSafe(lockedRow.extra, {});
         const currentStatus = String(lockedLog.status || "").toLowerCase();
 
-        // إذا بدأت دورة نشر جديدة بعد بدء الحذف، لا نكسر حالة النشر الجديدة
         if (currentStatus === "publishing" && !lockedLog.messageId) {
           return;
         }
@@ -1258,7 +1265,12 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     await query(
       `UPDATE ${Tables.POST_LOGS} SET status = $2, extra = $3::jsonb, updated_at = NOW() WHERE id = $1`,
       [logId, prevStatus, JSON.stringify(revertExtra)]
-    ).catch(() => {});
+    ).catch((err) => {
+      console.warn(
+        `[TG Ads publishCampaignToChannel revert warning] (${logId}):`,
+        err?.message || err
+      );
+    });
     throw sendErr;
   }
 
@@ -1280,6 +1292,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     deletedFromChannel: false,
     publishingStartedAt: null,
     publishedAt: isRepublish ? nowTs : baseExtra.publishedAt || nowTs,
+    republishedAt: isRepublish ? nowTs : baseExtra.republishedAt || null,
     lastCheckedAt: nowTs,
     lastViewSyncAt: nowTs,
     updatedAt: nowTs
@@ -1294,7 +1307,6 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     const currentCampStatus = String(campCheckRes.rows[0]?.status || "").toLowerCase();
 
     if (currentCampStatus !== "active") {
-      // الحملة أوقفت أو حُذفت أثناء الإرسال: نحذف الرسالة فوراً لمنع سباق التحديث
       if (BOT_TOKEN && channel.chatId && sentMessage?.message_id) {
         await telegramApi("deleteMessage", {
           chat_id: channel.chatId,
@@ -1579,13 +1591,10 @@ export async function fetchForwardedMessageViews(
   const chatIdValid = isValidTelegramChatId(channelChatId);
   const messageIdValid = isValidTelegramMessageId(messageId);
   if (!chatIdValid || !messageIdValid) {
-    const invalidReason = !chatIdValid
-      ? "invalid_channel_chat_id"
-      : "invalid_message_id";
     return {
       views: null,
       deletedFromChannel: false,
-      reason: invalidReason
+      reason: !chatIdValid ? "invalid_channel_chat_id" : "invalid_message_id"
     };
   }
 
@@ -1660,17 +1669,17 @@ export async function fetchForwardedMessageViews(
         }
 
         if (canTryEmbedFallback) {
-          const embedViews = await fetchEmbedMessageViews(
+          const embedRes = await fetchEmbedMessageViews(
             cleanUsername,
             normalizedMessageId,
             safeLogId,
             safeChatId
           );
-          if (embedViews !== null) {
+          if (embedRes && embedRes.views !== null) {
             const result = {
-              views: embedViews,
+              views: embedRes.views,
               deletedFromChannel: false,
-              sourceKind: "embed_html",
+              sourceKind: embedRes.sourceKind || "embed_html",
               reason: "ok"
             };
             setCachedViewResult(cacheKey, result);
@@ -1839,9 +1848,16 @@ function computeActualPostDeltaViews({
   let deltaMode = "steady";
 
   if (isDifferentMessageRun) {
-    // منشور جديد بعد إعادة نشر: لا نجمع previousRunViews فوق قراءة المنشور الحالي
-    deltaViews = rawForwardedViews;
-    nextRecordedViews = Math.max(previousRecordedViews, previousRecordedViews + deltaViews);
+    // إعادة نشر: القراءة الفعلية الحالية هي rawForwardedViews فقط (بدون جمع previousRunViews فوقها)
+    const baselineBeforeRepublish = Math.max(
+      0,
+      Number(prevExtra.lastObservedRawViews ?? 0)
+    );
+    deltaViews =
+      lastObservedMessageId && lastObservedMessageId !== currentMessageId
+        ? rawForwardedViews
+        : Math.max(0, rawForwardedViews - Math.min(rawForwardedViews, baselineBeforeRepublish));
+    nextRecordedViews = Math.max(previousRecordedViews, deltaViews);
     deltaMode = "republish_actual_reads";
   } else if (prevObservedRawViews !== null) {
     if (rawForwardedViews >= prevObservedRawViews) {
@@ -1849,17 +1865,12 @@ function computeActualPostDeltaViews({
       nextRecordedViews = Math.max(previousRecordedViews, previousRecordedViews + deltaViews);
       deltaMode = "observed_diff";
     } else {
-      // في حال انخفاض أو إعادة ضبط عداد المنشور في تيليجرام، نحسب الزيادة الآمنة فقط دون تضخيم
       deltaViews = 0;
       nextRecordedViews = previousRecordedViews;
       deltaMode = "counter_reset_guarded";
     }
   } else {
-    // أول قراءة فعلية للمنشور الحالي: نعتبرها القراءة الفعلية الحالية دون جمع تراكمات قديمة
-    const baselineViews = Math.max(
-      0,
-      Number(prevExtra.previousRunViews ?? 0)
-    );
+    const baselineViews = Math.max(0, Number(prevExtra.previousRunViews ?? 0));
     deltaViews = Math.max(0, rawForwardedViews - Math.min(rawForwardedViews, baselineViews));
     nextRecordedViews = Math.max(previousRecordedViews, rawForwardedViews);
     deltaMode = "initial_actual_reads";
@@ -1955,7 +1966,7 @@ export async function syncViewsAndSettle() {
     })
     .slice(0, batchLimit);
 
-  for (const { rawRow, data: log } of eligibleLogs) {
+  for (const { data: log } of eligibleLogs) {
     if (Date.now() - syncStartedAt >= effectiveTimeBudgetMs) {
       stoppedByBudget = true;
       break;
@@ -2014,9 +2025,7 @@ export async function syncViewsAndSettle() {
         }
       }
 
-      if (!campaign || !channel) {
-        continue;
-      }
+      if (!campaign || !channel) continue;
 
       const campaignStatusLower = String(campaign.status || "").toLowerCase();
       const isCampaignActive = campaignStatusLower === "active";
@@ -2030,9 +2039,7 @@ export async function syncViewsAndSettle() {
       const campaignRemaining = Number(campaign.remainingBudgetUsd ?? 0);
 
       if (!isCampaignActive || isCampaignEnded || campaignRemaining <= 0) {
-        if (campaignRemaining <= 0) {
-          exhaustedCampaignIds.add(campaignId);
-        }
+        if (campaignRemaining <= 0) exhaustedCampaignIds.add(campaignId);
         continue;
       }
 
@@ -2104,9 +2111,7 @@ export async function syncViewsAndSettle() {
 
       const parsedForwardedViews = parseNonNegativeIntSafe(forwardedViews);
       const effectiveReason =
-        parsedForwardedViews === null
-          ? fetchReason || "views_unavailable"
-          : null;
+        parsedForwardedViews === null ? fetchReason || "views_unavailable" : null;
 
       if (parsedForwardedViews === null) {
         unavailableViewLogs += 1;
@@ -2155,7 +2160,6 @@ export async function syncViewsAndSettle() {
         const freshLogData = mapPostLogRow(freshLogRaw);
         const freshStatusLower = String(freshLogData.status || "").toLowerCase();
 
-        // منع سباق التحديث مع الإيقاف أو الحذف أو إعادة النشر
         if (
           freshStatusLower !== "published" ||
           !freshLogData.messageId ||
@@ -2391,38 +2395,6 @@ export async function syncViewsAndSettle() {
           client
         );
 
-        if (shouldUnlockReward && advertiserId) {
-          if (advertiserId === txPublisherId && publisherData) {
-            publisherData = {
-              ...publisherData,
-              claimableBudgetRewardsUsd: roundMoney(
-                Number(publisherData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd
-              )
-            };
-          } else {
-            const advRes = await query(
-              `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-              [advertiserId],
-              client
-            );
-            if (advRes.rows.length > 0) {
-              const advData = mapUserRow(advRes.rows[0]);
-              await query(
-                `UPDATE ${Tables.USERS}
-                 SET claimable_budget_rewards_usd = $2,
-                     updated_at = $3::timestamptz
-                 WHERE telegram_user_id = $1`,
-                [
-                  advertiserId,
-                  roundMoney(Number(advData.claimableBudgetRewardsUsd || 0) + rewardAmountUsd),
-                  nowIso
-                ],
-                client
-              );
-            }
-          }
-        }
-
         await query(
           `UPDATE ${Tables.CHANNELS}
            SET total_views_delivered = $2,
@@ -2445,16 +2417,14 @@ export async function syncViewsAndSettle() {
           const nextTotalEarned = roundMoney(
             (publisherData.totalEarnedUsd || 0) + netPublisherEarnings
           );
-          const nextClaimableRewards = roundMoney(publisherData.claimableBudgetRewardsUsd || 0);
 
           await query(
             `UPDATE ${Tables.USERS}
              SET pending_earnings_usd = $2,
                  total_earned_usd = $3,
-                 claimable_budget_rewards_usd = $4,
-                 updated_at = $5::timestamptz
+                 updated_at = $4::timestamptz
              WHERE telegram_user_id = $1`,
-            [txPublisherId, nextPending, nextTotalEarned, nextClaimableRewards, nowIso],
+            [txPublisherId, nextPending, nextTotalEarned, nowIso],
             client
           );
 
@@ -2594,6 +2564,28 @@ export async function syncViewsAndSettle() {
         }
 
         if (shouldUnlockReward && advertiserId) {
+          const rewardLockRes = await query(
+            `SELECT telegram_user_id, claimable_budget_rewards_usd
+             FROM ${Tables.USERS}
+             WHERE telegram_user_id = $1
+             FOR UPDATE`,
+            [advertiserId],
+            client
+          );
+          if (rewardLockRes.rows.length > 0) {
+            const currentClaimable = roundMoney(
+              rewardLockRes.rows[0].claimable_budget_rewards_usd || 0
+            );
+            await query(
+              `UPDATE ${Tables.USERS}
+               SET claimable_budget_rewards_usd = $2,
+                   updated_at = $3::timestamptz
+               WHERE telegram_user_id = $1`,
+              [advertiserId, roundMoney(currentClaimable + rewardAmountUsd), nowIso],
+              client
+            );
+          }
+
           newlyUnlockedRewardInfo = {
             campaignId: log.campaignId,
             advertiserId,
@@ -2642,14 +2634,12 @@ export async function syncViewsAndSettle() {
       stoppedByBudget = true;
       break;
     }
-    if (exhaustedCampaignId) {
-      try {
-        await removeCampaignPostsFromChannels(exhaustedCampaignId, "paused");
-      } catch (removeErr) {
-        console.error(
-          `[TG Ads syncViewsAndSettle error] (campaign=${exhaustedCampaignId}): Failed pausing/removing posts after budget exhaustion -> ${removeErr?.message || removeErr}`
-        );
-      }
+    try {
+      await removeCampaignPostsFromChannels(exhaustedCampaignId, "paused");
+    } catch (removeErr) {
+      console.error(
+        `[TG Ads syncViewsAndSettle error] (campaign=${exhaustedCampaignId}): Failed pausing/removing posts after budget exhaustion -> ${removeErr?.message || removeErr}`
+      );
     }
   }
 
