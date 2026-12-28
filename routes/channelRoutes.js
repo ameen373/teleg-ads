@@ -63,12 +63,12 @@ function getCachedUserChannels(uid) {
     memoryCache.userChannels.delete(cleanUid);
     return null;
   }
-  return entry.data;
+  return Array.isArray(entry.data) ? entry.data : null;
 }
 
 function setCachedUserChannels(uid, channels) {
   const cleanUid = String(uid || "").trim();
-  if (!cleanUid) return;
+  if (!cleanUid || !Array.isArray(channels)) return;
   memoryCache.userChannels.set(cleanUid, {
     data: channels,
     expiresAt: Date.now() + USER_CHANNELS_CACHE_TTL_MS
@@ -82,35 +82,91 @@ function getCachedVerifiedChannels() {
     memoryCache.verifiedChannels = null;
     return null;
   }
-  return entry.data;
+  return Array.isArray(entry.data) ? entry.data : null;
 }
 
 function setCachedVerifiedChannels(channels) {
+  if (!Array.isArray(channels) || channels.length === 0) {
+    memoryCache.verifiedChannels = null;
+    return;
+  }
   memoryCache.verifiedChannels = {
     data: channels,
     expiresAt: Date.now() + VERIFIED_CHANNELS_CACHE_TTL_MS
   };
 }
 
-function resolveChannelAdminFlag(row, mapped) {
-  const candidates = [
-    row?.is_bot_admin,
-    row?.bot_has_admin,
-    row?.bot_is_admin,
-    row?.permissions_verified,
-    mapped?.isBotAdmin,
-    mapped?.botHasAdmin,
-    mapped?.botIsAdmin,
-    mapped?.permissionsVerified
-  ];
+function parseOptionalBool(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    if (value === 1) return true;
+    if (value === 0) return false;
+    return null;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === "true" || normalized === "t" || normalized === "1" || normalized === "yes") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "f" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  return null;
+}
 
-  for (const val of candidates) {
-    if (typeof val === "boolean") {
-      return val;
+function resolveChannelAdminFlag(row, mapped) {
+  const status = String(row?.status ?? mapped?.status ?? "").trim().toLowerCase();
+  const isArchived = Boolean(row?.deleted_at ?? mapped?.deletedAt) || status === "archived";
+  if (isArchived) return false;
+
+  const rowFlags = [
+    parseOptionalBool(row?.is_bot_admin),
+    parseOptionalBool(row?.bot_has_admin),
+    parseOptionalBool(row?.bot_is_admin)
+  ].filter((v) => v !== null);
+
+  const permissionsVerified =
+    parseOptionalBool(row?.permissions_verified) ??
+    parseOptionalBool(mapped?.permissionsVerified);
+
+  const syncStatus = String(row?.sync_status ?? mapped?.syncStatus ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (rowFlags.length > 0) {
+    const hasTrue = rowFlags.includes(true);
+    const hasFalse = rowFlags.includes(false);
+    if (hasTrue && hasFalse) {
+      // عند تعارض أعلام قديمة، لا نسقط القناة المعتمدة أو المؤكدة حديثاً
+      if (
+        status === "approved" ||
+        permissionsVerified === true ||
+        syncStatus === "ok"
+      ) {
+        return true;
+      }
+      return parseOptionalBool(mapped?.botHasAdmin ?? mapped?.isBotAdmin) ?? false;
     }
+    if (hasFalse && (status === "approved" || permissionsVerified === true || syncStatus === "ok")) {
+      return true;
+    }
+    return hasTrue;
   }
 
-  return false;
+  if (typeof mapped?.botHasAdmin === "boolean") {
+    if (!mapped.botHasAdmin && (status === "approved" || permissionsVerified === true)) {
+      return true;
+    }
+    return mapped.botHasAdmin;
+  }
+  if (typeof mapped?.isBotAdmin === "boolean") {
+    return mapped.isBotAdmin;
+  }
+  if (permissionsVerified === true) {
+    return true;
+  }
+
+  return status === "approved";
 }
 
 function createHttpError(statusCode, message, code = null) {
@@ -370,7 +426,7 @@ router.get(
               subscribers, subscribers_prev_24h, subscribers_delta_24h,
               last_synced_at, is_bot_admin, sync_status, last_sync_error,
               deleted_at, cpm_price, language, category, status,
-              bot_has_admin, bot_is_admin, promo_post_sent, welcome_post_sent,
+              bot_has_admin, bot_is_admin, permissions_verified, promo_post_sent, welcome_post_sent,
               total_views_delivered, total_earned, created_at, updated_at
        FROM ${Tables.CHANNELS}
        WHERE owner_id = $1
@@ -380,7 +436,7 @@ router.get(
               subscribers, subscribers_prev_24h, subscribers_delta_24h,
               last_synced_at, is_bot_admin, sync_status, last_sync_error,
               deleted_at, cpm_price, language, category, status,
-              bot_has_admin, bot_is_admin, promo_post_sent, welcome_post_sent,
+              bot_has_admin, bot_is_admin, permissions_verified, promo_post_sent, welcome_post_sent,
               total_views_delivered, total_earned, created_at, updated_at
        FROM ${Tables.CHANNELS}
        WHERE owner_id = $1
@@ -426,8 +482,10 @@ router.get(
           toTimeMs(b.createdAt || b.updatedAt) - toTimeMs(a.createdAt || a.updatedAt)
       );
 
-    if (!includeArchived) {
+    if (!includeArchived && chRes.rows.length > 0) {
       setCachedUserChannels(req.uid, channels);
+    } else if (!includeArchived) {
+      memoryCache.userChannels.delete(String(req.uid || "").trim());
     }
     res.json({ channels, platform: "TG Ads" });
   })
@@ -461,7 +519,7 @@ router.post(
         const existingRes = await query(
           `SELECT id, chat_id, owner_id, photo_url, photo_unique_id, cpm_price,
                   language, category, status, bot_has_admin, bot_is_admin,
-                  is_bot_admin, deleted_at, updated_at
+                  is_bot_admin, permissions_verified, deleted_at, updated_at
            FROM ${Tables.CHANNELS}
            WHERE id = $1 OR chat_id = $1
            LIMIT 1`,
@@ -1060,15 +1118,25 @@ router.get(
     const category = String(req.query.category || "");
     const minPrice = Number(req.query.minPrice || CONFIG.MIN_CPM_PRICE);
     const maxPrice = Number(req.query.maxPrice || CONFIG.MAX_CPM_PRICE);
+    const includeUnverifiedAdmin =
+      String(req.query.includeUnverifiedAdmin || "").toLowerCase() === "true";
     const forceRefresh = isForceSyncRequested(req);
 
-    let verifiedBase = forceRefresh ? null : getCachedVerifiedChannels();
+    const hasFilters = Boolean(
+      search ||
+        (language && language !== "all" && language !== "ALL") ||
+        (category && category !== "all" && category !== "ALL") ||
+        Number(req.query.minPrice) > CONFIG.MIN_CPM_PRICE ||
+        (req.query.maxPrice !== undefined && Number(req.query.maxPrice) < CONFIG.MAX_CPM_PRICE)
+    );
+
+    let verifiedBase = forceRefresh || includeUnverifiedAdmin ? null : getCachedVerifiedChannels();
     if (!verifiedBase) {
       const chRes = await query(
         `SELECT id, username, title, photo_url, photo_unique_id, subscribers,
                 subscribers_prev_24h, subscribers_delta_24h, last_synced_at,
                 is_bot_admin, sync_status, last_sync_error, cpm_price,
-                language, category, bot_has_admin, bot_is_admin,
+                language, category, status, deleted_at, bot_has_admin, bot_is_admin,
                 permissions_verified
          FROM ${Tables.CHANNELS}
          WHERE status = 'approved'
@@ -1095,20 +1163,22 @@ router.get(
           cpmPrice: c.cpmPrice || CONFIG.MIN_CPM_PRICE,
           language: c.language || "ar",
           category: c.category || "other",
+          status: c.status || "approved",
+          deletedAt: c.deletedAt || null,
           botHasAdmin,
           isBotAdmin: botHasAdmin
         };
       });
 
-      if (verifiedBase.length > 0) {
+      if (!includeUnverifiedAdmin && verifiedBase.length > 0) {
         setCachedVerifiedChannels(verifiedBase);
-      } else {
+      } else if (!includeUnverifiedAdmin) {
         memoryCache.verifiedChannels = null;
       }
     }
 
     const list = verifiedBase.filter((c) => {
-      if (c.botHasAdmin === false) return false;
+      if (!includeUnverifiedAdmin && c.botHasAdmin === false) return false;
       if (search && !String(c.title || "").toLowerCase().includes(search)) return false;
       if (language && language !== "all" && language !== "ALL" && c.language !== language)
         return false;
@@ -1118,7 +1188,11 @@ router.get(
       return true;
     });
 
-    res.json({ channels: list, platform: "TG Ads" });
+    res.json({
+      channels: list,
+      platform: "TG Ads",
+      ...(includeUnverifiedAdmin ? { diagnostic: true, filtered: hasFilters } : {})
+    });
   })
 );
 
