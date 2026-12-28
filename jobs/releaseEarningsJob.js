@@ -35,7 +35,10 @@ const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
 const HARD_MIN_INTERVAL_MS = 120 * 1000;
-const CRON_MIN_COOLDOWN_MS = 12 * 60 * 60 * 1000;
+const CRON_MIN_COOLDOWN_MS = Math.max(
+  HARD_MIN_INTERVAL_MS,
+  Number(TG_RATE_LIMIT_CONFIG?.cronMinCooldownMs || 5 * 60 * 1000)
+);
 const PASSIVE_LOCK_STALE_MS = 90 * 1000;
 const CHANNELS_QUERY_LIMIT = 25;
 const SCHEDULED_CAMPAIGNS_QUERY_LIMIT = 25;
@@ -49,6 +52,14 @@ const CHANNEL_RECHECK_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CYCLE_TIME_BUDGET_MS = Math.max(
   10000,
   Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
+);
+const PASSIVE_CAMPAIGN_SYNC_BUDGET_MS = Math.min(
+  8000,
+  Math.max(3000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.35))
+);
+const FULL_CYCLE_DEADLINE_MS = Math.min(
+  45000,
+  Math.max(15000, CYCLE_TIME_BUDGET_MS + 12000)
 );
 
 let inMemoryLastSyncAt = 0;
@@ -176,6 +187,64 @@ function isLockStale(startedAt, nowMs = Date.now()) {
   return nowMs - startMs >= PASSIVE_LOCK_STALE_MS;
 }
 
+async function readMonitoringLockState(nowMs = Date.now()) {
+  try {
+    const lockRes = await query(
+      `SELECT payload, updated_at FROM ${Tables.SYSTEM_STATE} WHERE id = 'monitoring_lock' LIMIT 1`
+    );
+    if (!lockRes.rows.length) {
+      return {
+        ok: true,
+        payload: {},
+        lastRunAt: 0,
+        startedAt: 0,
+        completedAt: 0,
+        isRemoteActive: false
+      };
+    }
+
+    const row = lockRes.rows[0];
+    const payload = parseJsonSafe(row?.payload, {});
+    const updatedAtMs = row?.updated_at ? Date.parse(String(row.updated_at)) : 0;
+    const lastRunAt = Math.max(
+      Number(payload?.lastRunAt || 0),
+      Number(payload?.completedAt || 0)
+    );
+    const startedAt = Number(payload?.startedAt || 0);
+    const completedAt = Number(payload?.completedAt || 0);
+    const effectiveStart = startedAt || (Number.isFinite(updatedAtMs) ? updatedAtMs : 0);
+    const isRemoteActive =
+      startedAt > 0 &&
+      completedAt < startedAt &&
+      !isLockStale(effectiveStart, nowMs);
+
+    return {
+      ok: true,
+      payload,
+      lastRunAt,
+      startedAt,
+      completedAt,
+      isRemoteActive
+    };
+  } catch (lockReadErr) {
+    if (nowMs - inMemoryLockWarnAt >= LOCK_WARN_COOLDOWN_MS) {
+      inMemoryLockWarnAt = nowMs;
+      console.warn(
+        "[TG Ads Monitoring lock read warning]:",
+        lockReadErr?.message || lockReadErr
+      );
+    }
+    return {
+      ok: false,
+      payload: {},
+      lastRunAt: 0,
+      startedAt: 0,
+      completedAt: 0,
+      isRemoteActive: false
+    };
+  }
+}
+
 async function upsertMonitoringLockSafely(payload, nowMs = Date.now(), logWarning = false) {
   try {
     await query(
@@ -194,6 +263,22 @@ async function upsertMonitoringLockSafely(payload, nowMs = Date.now(), logWarnin
       );
     }
     return false;
+  }
+}
+
+async function runWithBudget(promise, budgetMs, label) {
+  let timerId = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timerId = setTimeout(() => {
+          resolve({ timedOut: true, label });
+        }, Math.max(1000, Number(budgetMs) || 5000));
+      })
+    ]);
+  } finally {
+    if (timerId) clearTimeout(timerId);
   }
 }
 
@@ -438,7 +523,14 @@ export async function activateDueScheduledCampaigns() {
 
     if (activatedCampaign) {
       activatedCount += 1;
-      await dispatchCampaign(activatedCampaign);
+      try {
+        await dispatchCampaign(activatedCampaign);
+      } catch (dispatchErr) {
+        console.error(
+          `[TG Ads dispatchCampaign Error] (${activatedCampaign.id}):`,
+          dispatchErr?.message || dispatchErr
+        );
+      }
     }
   }
 
@@ -493,19 +585,30 @@ export async function releaseAllDueMatureEarnings() {
   let releasedUsersCount = 0;
   let releasedHoldsCount = 0;
 
-  for (const [uid, breakdown] of usersToRelease.entries()) {
-    if (breakdown.netAmountUsd <= 0) continue;
-    try {
-      const res = await releaseMatureEarningsForUser(uid);
-      const count = Number(res?.releasedHoldsCount || 0);
+  const userEntries = Array.from(usersToRelease.entries()).filter(
+    ([, breakdown]) => breakdown.netAmountUsd > 0
+  );
+
+  const releaseResults = await Promise.allSettled(
+    userEntries.map(async ([uid]) => ({
+      uid,
+      res: await releaseMatureEarningsForUser(uid)
+    }))
+  );
+
+  for (let i = 0; i < releaseResults.length; i += 1) {
+    const outcome = releaseResults[i];
+    const uid = userEntries[i][0];
+    if (outcome.status === "fulfilled") {
+      const count = Number(outcome.value?.res?.releasedHoldsCount || 0);
       if (count > 0) {
         releasedUsersCount += 1;
         releasedHoldsCount += count;
       }
-    } catch (err) {
+    } else {
       console.error(
         `[TG Ads releaseAllDueMatureEarnings Error] (${uid}):`,
-        err?.message || err
+        outcome.reason?.message || outcome.reason
       );
     }
   }
@@ -679,13 +782,20 @@ export async function unlockExhaustedCampaignBudgetRewards() {
 
 async function hasDuePassiveWork(nowIso) {
   try {
-    const res = await query(
-      `SELECT 1 FROM ${Tables.EARNING_HOLDS}
-       WHERE released = FALSE AND release_at <= $1::timestamptz
-       LIMIT 1`,
-      [nowIso]
-    );
-    return res.rows.length > 0;
+    const [holdsRes, campaignsRes] = await Promise.all([
+      query(
+        `SELECT 1 FROM ${Tables.EARNING_HOLDS}
+         WHERE released = FALSE AND release_at <= $1::timestamptz
+         LIMIT 1`,
+        [nowIso]
+      ),
+      query(
+        `SELECT 1 FROM ${Tables.CAMPAIGNS}
+         WHERE LOWER(COALESCE(status, '')) IN ('active', 'scheduled')
+         LIMIT 1`
+      )
+    ]);
+    return holdsRes.rows.length > 0 || campaignsRes.rows.length > 0;
   } catch {
     return true;
   }
@@ -696,10 +806,28 @@ export async function runFullMonitoringCycle() {
     return activeFullCyclePromise;
   }
 
+  const cycleStartedAt = Date.now();
+  await upsertMonitoringLockSafely(
+    {
+      lastRunAt: inMemoryLastSyncAt || cycleStartedAt,
+      startedAt: cycleStartedAt,
+      mode: "full_cycle"
+    },
+    cycleStartedAt,
+    true
+  );
+
   const cyclePromise = (async () => {
+    const deadlineAt = cycleStartedAt + FULL_CYCLE_DEADLINE_MS;
+    const isBudgetExhausted = () => Date.now() >= deadlineAt;
+
     let channelsSyncResult = null;
     try {
-      channelsSyncResult = await runChannelsSyncJob({ forceAll: false });
+      channelsSyncResult = await runWithBudget(
+        runChannelsSyncJob({ forceAll: false }),
+        Math.min(12000, Math.floor(FULL_CYCLE_DEADLINE_MS * 0.35)),
+        "channels_sync"
+      );
     } catch (syncErr) {
       console.warn(
         "[TG Ads runFullMonitoringCycle syncChannelsJob warning]:",
@@ -707,10 +835,84 @@ export async function runFullMonitoringCycle() {
       );
     }
 
-    const schedResult = await activateDueScheduledCampaigns();
-    const settleResult = await syncViewsAndSettle();
-    const releaseResult = await releaseAllDueMatureEarnings();
-    const rewardResult = await unlockExhaustedCampaignBudgetRewards();
+    let schedResult = { activatedCount: 0 };
+    if (!isBudgetExhausted()) {
+      try {
+        schedResult = await activateDueScheduledCampaigns();
+      } catch (schedErr) {
+        console.warn(
+          "[TG Ads runFullMonitoringCycle activateDueScheduledCampaigns warning]:",
+          schedErr?.message || schedErr
+        );
+      }
+    }
+
+    let settleResult = {
+      syncedLogs: 0,
+      failedLogs: 0,
+      unavailableViewLogs: 0,
+      status: "skipped_budget"
+    };
+    if (!isBudgetExhausted()) {
+      try {
+        const remainingMs = Math.max(3000, deadlineAt - Date.now());
+        const outcome = await runWithBudget(
+          syncViewsAndSettle(),
+          Math.min(18000, remainingMs),
+          "sync_views_and_settle"
+        );
+        if (outcome && !outcome.timedOut) {
+          settleResult = outcome;
+        } else {
+          settleResult = {
+            syncedLogs: 0,
+            failedLogs: 0,
+            unavailableViewLogs: 0,
+            status: "budget_capped"
+          };
+        }
+      } catch (settleErr) {
+        console.warn(
+          "[TG Ads runFullMonitoringCycle syncViewsAndSettle warning]:",
+          settleErr?.message || settleErr
+        );
+      }
+    }
+
+    let releaseResult = { releasedUsersCount: 0, releasedHoldsCount: 0 };
+    try {
+      releaseResult = await releaseAllDueMatureEarnings();
+    } catch (relErr) {
+      console.warn(
+        "[TG Ads runFullMonitoringCycle releaseAllDueMatureEarnings warning]:",
+        relErr?.message || relErr
+      );
+    }
+
+    let rewardResult = { unlockedCount: 0 };
+    if (!isBudgetExhausted()) {
+      try {
+        rewardResult = await unlockExhaustedCampaignBudgetRewards();
+      } catch (rewErr) {
+        console.warn(
+          "[TG Ads runFullMonitoringCycle unlockExhaustedCampaignBudgetRewards warning]:",
+          rewErr?.message || rewErr
+        );
+      }
+    }
+
+    const completedAt = Date.now();
+    inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, completedAt);
+    await upsertMonitoringLockSafely(
+      {
+        lastRunAt: completedAt,
+        startedAt: cycleStartedAt,
+        completedAt,
+        mode: "full_cycle"
+      },
+      completedAt,
+      false
+    );
 
     return {
       checkedChannels: channelsSyncResult?.processed || 0,
@@ -742,18 +944,64 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
     {
       lastRunAt: inMemoryLastSyncAt || now,
       startedAt: now,
-      forced: Boolean(force)
+      forced: Boolean(force),
+      mode: "passive"
     },
     now,
     true
   );
 
   try {
-    const releaseResult = await releaseAllDueMatureEarnings();
+    const [releaseOutcome, schedOutcome] = await Promise.allSettled([
+      releaseAllDueMatureEarnings(),
+      activateDueScheduledCampaigns()
+    ]);
+
+    const releaseResult =
+      releaseOutcome.status === "fulfilled"
+        ? releaseOutcome.value
+        : { releasedUsersCount: 0, releasedHoldsCount: 0 };
+    const schedResult =
+      schedOutcome.status === "fulfilled"
+        ? schedOutcome.value
+        : { activatedCount: 0 };
+
+    let syncedLogs = 0;
+    let unavailableViewLogs = 0;
+    try {
+      const syncOutcome = await runWithBudget(
+        syncViewsAndSettle(),
+        PASSIVE_CAMPAIGN_SYNC_BUDGET_MS,
+        "passive_campaign_sync"
+      );
+      if (syncOutcome && !syncOutcome.timedOut) {
+        syncedLogs = Number(syncOutcome.syncedLogs || 0);
+        unavailableViewLogs = Number(syncOutcome.unavailableViewLogs || 0);
+      }
+    } catch (syncErr) {
+      console.warn(
+        "[TG Ads Passive Monitoring light campaign sync warning]:",
+        syncErr?.message || syncErr
+      );
+    }
+
     let checkedChannels = 0;
     if (includeChannelPermissions) {
-      const permResult = await monitorAllChannelsPermissions();
-      checkedChannels = permResult?.checkedChannels || 0;
+      try {
+        const permOutcome = await runWithBudget(
+          monitorAllChannelsPermissions(),
+          Math.min(10000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.5)),
+          "passive_channel_permissions"
+        );
+        if (permOutcome && !permOutcome.timedOut) {
+          checkedChannels = permOutcome?.checkedChannels || 0;
+        }
+      } catch (permErr) {
+        console.warn(
+          "[TG Ads Passive Monitoring channel permissions warning]:",
+          permErr?.message || permErr
+        );
+      }
     }
 
     const finishedAt = Date.now();
@@ -764,7 +1012,8 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
         lastRunAt: finishedAt,
         startedAt: now,
         completedAt: finishedAt,
-        forced: Boolean(force)
+        forced: Boolean(force),
+        mode: "passive"
       },
       finishedAt,
       false
@@ -775,9 +1024,9 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
       status: "executed",
       forced: Boolean(force),
       checkedChannels,
-      activatedCampaignsCount: 0,
-      syncedLogs: 0,
-      unavailableViewLogs: 0,
+      activatedCampaignsCount: schedResult?.activatedCount || 0,
+      syncedLogs,
+      unavailableViewLogs,
       releasedUsersCount: releaseResult?.releasedUsersCount || 0,
       unlockedRewardsCount: 0
     };
@@ -824,36 +1073,23 @@ export async function triggerPassiveMonitoringIfDue({
       inMemoryCycleStartedAt = 0;
     }
 
-    if (now - inMemoryLastSyncAt < effectiveIntervalMs) {
-      return { ok: true, status: "skipped", reason: "interval_not_elapsed" };
+    const lockState = await readMonitoringLockState(now);
+    if (lockState.ok && lockState.isRemoteActive) {
+      return { ok: true, status: "skipped", reason: "remote_cycle_active" };
     }
 
-    try {
-      const lockRes = await query(
-        `SELECT payload FROM ${Tables.SYSTEM_STATE} WHERE id = 'monitoring_lock' LIMIT 1`
-      );
-      const lockPayload = parseJsonSafe(lockRes.rows[0]?.payload, {});
-      const lastRunAt = Number(lockPayload?.lastRunAt || 0);
-      const remoteStartedAt = Number(lockPayload?.startedAt || 0);
-      const remoteCompletedAt = Number(lockPayload?.completedAt || 0);
+    const remoteLastRunAt = lockState.ok ? lockState.lastRunAt : 0;
+    if (remoteLastRunAt > 0) {
+      inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, remoteLastRunAt);
+    }
 
-      if (
-        remoteStartedAt > 0 &&
-        remoteCompletedAt < remoteStartedAt &&
-        !isLockStale(remoteStartedAt, now)
-      ) {
-        return { ok: true, status: "skipped", reason: "remote_cycle_active" };
-      }
-
-      if (lastRunAt > 0 && now - lastRunAt < effectiveIntervalMs) {
-        inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, lastRunAt);
-        return { ok: true, status: "skipped", reason: "db_interval_not_elapsed" };
-      }
-    } catch (lockReadErr) {
-      console.warn(
-        "[TG Ads Passive Monitoring lock read warning]: Proceeding without lock read ->",
-        lockReadErr?.message || lockReadErr
-      );
+    const referenceLastSync = Math.max(inMemoryLastSyncAt, remoteLastRunAt);
+    if (referenceLastSync > 0 && now - referenceLastSync < effectiveIntervalMs) {
+      return {
+        ok: true,
+        status: "skipped",
+        reason: remoteLastRunAt > 0 ? "db_interval_not_elapsed" : "interval_not_elapsed"
+      };
     }
 
     const hasWork = await hasDuePassiveWork(new Date(now).toISOString());
@@ -887,7 +1123,27 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
 
   const forced = isForceSyncRequested(req);
   const now = Date.now();
-  if (!forced && inMemoryLastSyncAt > 0 && now - inMemoryLastSyncAt < CRON_MIN_COOLDOWN_MS) {
+  const lockState = await readMonitoringLockState(now);
+  const effectiveLastSync = Math.max(
+    inMemoryLastSyncAt,
+    lockState.ok ? lockState.lastRunAt : 0
+  );
+
+  if (!forced && lockState.ok && lockState.isRemoteActive) {
+    return res.json({
+      ok: true,
+      platform: "TG Ads",
+      skipped: true,
+      reason: "remote_cycle_active",
+      timestamp: now
+    });
+  }
+
+  if (
+    !forced &&
+    effectiveLastSync > 0 &&
+    now - effectiveLastSync < CRON_MIN_COOLDOWN_MS
+  ) {
     return res.json({
       ok: true,
       platform: "TG Ads",
@@ -902,7 +1158,9 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
   }
 
   const viewSync = await runFullMonitoringCycle();
-  inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, Date.now());
+  const finishedAt = Date.now();
+  inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, finishedAt);
+
   res.json({
     ok: true,
     platform: "TG Ads",
@@ -911,7 +1169,7 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
     unavailableViewLogs: viewSync.unavailableViewLogs,
     releasedUsersCount: viewSync.releasedUsersCount,
     unlockedRewardsCount: viewSync.unlockedRewardsCount,
-    timestamp: Date.now()
+    timestamp: finishedAt
   });
 });
 
