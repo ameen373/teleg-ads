@@ -194,6 +194,47 @@ function toIsoOrNull(value) {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
+function toTimestampMs(value) {
+  if (value === null || value === undefined || value === "") return 0;
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? 0 : value.getTime();
+  }
+  const num = Number(value);
+  if (Number.isFinite(num) && num > 0) return num;
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function parseOptionalBoolean(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    if (value === 1) return true;
+    if (value === 0) return false;
+    return null;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === "true" || normalized === "t" || normalized === "1" || normalized === "yes") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "f" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  return null;
+}
+
+function normalizeChannelStatusValue(rawStatus) {
+  const normalized = String(rawStatus || "").trim().toLowerCase();
+  if (!normalized) return null;
+  if (Object.values(CHANNEL_STATUS).includes(normalized)) {
+    return normalized;
+  }
+  return null;
+}
+
 export function normalizeCampaignFormat(rawFormat) {
   const normalized = String(rawFormat || "")
     .trim()
@@ -258,16 +299,27 @@ function resolveChannelCategory(rawCategory) {
   return matched ? matched.id : normalized;
 }
 
-function normalizeSyncStatus(rawStatus, isBotAdmin = true) {
+function normalizeSyncStatus(rawStatus, isBotAdmin = true, channelStatus = null) {
+  const normalizedStatus = normalizeChannelStatusValue(channelStatus);
   const val = String(rawStatus || "")
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, "_");
+
   if (Object.values(CHANNEL_SYNC_STATUS).includes(val)) {
+    if (val === CHANNEL_SYNC_STATUS.BOT_REMOVED && isBotAdmin === true) {
+      return CHANNEL_SYNC_STATUS.OK;
+    }
     return val;
   }
-  if (val === "removed" || val === "kicked" || val === "left" || val === "permission_lost") {
-    return CHANNEL_SYNC_STATUS.BOT_REMOVED;
+  if (val === "removed" || val === "kicked" || val === "left") {
+    return isBotAdmin === true ? CHANNEL_SYNC_STATUS.OK : CHANNEL_SYNC_STATUS.BOT_REMOVED;
+  }
+  if (val === "permission_lost") {
+    if (normalizedStatus === CHANNEL_STATUS.APPROVED && isBotAdmin !== false) {
+      return CHANNEL_SYNC_STATUS.OK;
+    }
+    return isBotAdmin === true ? CHANNEL_SYNC_STATUS.OK : CHANNEL_SYNC_STATUS.BOT_REMOVED;
   }
   if (val === "notfound" || val === "chat_not_found") {
     return CHANNEL_SYNC_STATUS.NOT_FOUND;
@@ -275,7 +327,10 @@ function normalizeSyncStatus(rawStatus, isBotAdmin = true) {
   if (val === "failed") {
     return CHANNEL_SYNC_STATUS.ERROR;
   }
-  return isBotAdmin ? CHANNEL_SYNC_STATUS.OK : CHANNEL_SYNC_STATUS.BOT_REMOVED;
+  if (normalizedStatus === CHANNEL_STATUS.ARCHIVED) {
+    return isBotAdmin === false ? CHANNEL_SYNC_STATUS.BOT_REMOVED : CHANNEL_SYNC_STATUS.OK;
+  }
+  return isBotAdmin !== false ? CHANNEL_SYNC_STATUS.OK : CHANNEL_SYNC_STATUS.BOT_REMOVED;
 }
 
 export function buildBotStartChannelUrl(botUsername = CONFIG.BOT_USERNAME, startParam = "") {
@@ -555,18 +610,40 @@ export function createChannelSchema(input = {}) {
       ? null
       : String(rawPhotoUniqueId).trim() || null;
 
-  const botHasAdmin = Boolean(
-    input.botHasAdmin ?? input.botIsAdmin ?? input.isBotAdmin ?? input.is_bot_admin ?? true
+  const explicitBotAdmin = [
+    parseOptionalBoolean(input.is_bot_admin),
+    parseOptionalBoolean(input.isBotAdmin),
+    parseOptionalBoolean(input.botHasAdmin),
+    parseOptionalBoolean(input.botIsAdmin)
+  ].find((v) => v !== null);
+  const explicitPermissionsVerified = parseOptionalBoolean(
+    input.permissionsVerified ?? input.permissions_verified
   );
+
+  const botHasAdmin =
+    explicitBotAdmin !== null
+      ? explicitBotAdmin
+      : explicitPermissionsVerified !== null
+        ? explicitPermissionsVerified
+        : true;
+
   const promoPostSent = Boolean(input.promoPostSent ?? input.welcomePostSent ?? false);
   const onboardingStep = Number(
     input.onboardingStep ?? CHANNEL_ONBOARDING_STEPS.CONFIRM_REGISTRATION
   );
   const deletedAt = toIsoOrNull(input.deletedAt ?? input.deleted_at ?? null);
   const lastSyncedAt = toIsoOrNull(input.lastSyncedAt ?? input.last_synced_at ?? null);
+
+  const requestedStatus = normalizeChannelStatusValue(input.status);
+  const resolvedStatus = deletedAt
+    ? CHANNEL_STATUS.ARCHIVED
+    : requestedStatus ||
+      (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN);
+
   const syncStatus = normalizeSyncStatus(
     input.syncStatus ?? input.sync_status,
-    botHasAdmin
+    botHasAdmin,
+    resolvedStatus
   );
   const rawLastSyncError =
     input.lastSyncError ?? input.last_sync_error ?? input.syncError ?? input.errorMessage ?? null;
@@ -575,10 +652,10 @@ export function createChannelSchema(input = {}) {
       ? null
       : String(rawLastSyncError).trim() || null;
 
-  const resolvedStatus = deletedAt
-    ? CHANNEL_STATUS.ARCHIVED
-    : input.status ||
-      (isAutoApproved ? CHANNEL_STATUS.APPROVED : CHANNEL_STATUS.PENDING_ADMIN);
+  const permissionsVerified =
+    explicitPermissionsVerified !== null
+      ? explicitPermissionsVerified || (resolvedStatus === CHANNEL_STATUS.APPROVED && botHasAdmin)
+      : botHasAdmin;
 
   return {
     id: String(input.id || input.chatId || "").trim(),
@@ -614,7 +691,7 @@ export function createChannelSchema(input = {}) {
     onboardingStep,
     botHasAdmin,
     botIsAdmin: botHasAdmin,
-    permissionsVerified: Boolean(input.permissionsVerified ?? botHasAdmin),
+    permissionsVerified,
     discoveredViaEvent: Boolean(input.discoveredViaEvent ?? false),
     promoPostSent,
     welcomePostSent: promoPostSent,
@@ -629,11 +706,75 @@ export function createChannelSchema(input = {}) {
 
 export function mapChannelRow(row) {
   if (!row) return null;
-  const rawBotAdmin =
-    row.is_bot_admin !== undefined && row.is_bot_admin !== null
-      ? Boolean(row.is_bot_admin)
-      : Boolean(row.bot_has_admin);
-  const botHasAdmin = rawBotAdmin;
+
+  const isBotAdminFlag = parseOptionalBoolean(row.is_bot_admin);
+  const botHasAdminFlag = parseOptionalBoolean(row.bot_has_admin);
+  const botIsAdminFlag = parseOptionalBoolean(row.bot_is_admin);
+  const permissionsVerifiedFlag = parseOptionalBoolean(row.permissions_verified);
+
+  const rawStatus = normalizeChannelStatusValue(row.status);
+  const deletedAt = toIsoOrNull(row.deleted_at);
+  const lastSyncedAt = toIsoOrNull(row.last_synced_at);
+
+  const createdAtMs = toTimestampMs(row.created_at);
+  const updatedAtMs = toTimestampMs(row.updated_at);
+  const lastSyncedAtMs = toTimestampMs(row.last_synced_at);
+  const latestActivityMs = Math.max(updatedAtMs, lastSyncedAtMs, createdAtMs);
+
+  const adminFlags = [isBotAdminFlag, botHasAdminFlag, botIsAdminFlag].filter(
+    (v) => v !== null
+  );
+  const hasAnyTrueAdminFlag = adminFlags.includes(true);
+  const hasAnyFalseAdminFlag = adminFlags.includes(false);
+
+  let botHasAdmin;
+  if (adminFlags.length > 0) {
+    if (hasAnyTrueAdminFlag && hasAnyFalseAdminFlag) {
+      // إذا تعارضت الأعلام القديمة والجديدة، لا نسقط القناة المعتمدة أو المؤكدة حديثاً
+      const isStaleFalse =
+        lastSyncedAtMs > 0 && updatedAtMs > 0 && lastSyncedAtMs < updatedAtMs;
+      const normalizedSync = String(row.sync_status || "").trim().toLowerCase();
+      const syncConfirmsOk = normalizedSync === CHANNEL_SYNC_STATUS.OK;
+      if (
+        syncConfirmsOk ||
+        isStaleFalse ||
+        rawStatus === CHANNEL_STATUS.APPROVED ||
+        permissionsVerifiedFlag === true
+      ) {
+        botHasAdmin = true;
+      } else {
+        botHasAdmin = isBotAdminFlag ?? botHasAdminFlag ?? botIsAdminFlag;
+      }
+    } else {
+      botHasAdmin = hasAnyTrueAdminFlag;
+    }
+  } else if (permissionsVerifiedFlag !== null) {
+    botHasAdmin = permissionsVerifiedFlag;
+  } else {
+    botHasAdmin = rawStatus === CHANNEL_STATUS.APPROVED;
+  }
+
+  // الحفاظ على حالة القناة المعتمدة أو المؤرشفة من القلب الخاطئ إذا لم يكن هناك حذف فعلي
+  let status;
+  if (deletedAt) {
+    status = CHANNEL_STATUS.ARCHIVED;
+  } else if (rawStatus === CHANNEL_STATUS.ARCHIVED) {
+    status = CHANNEL_STATUS.ARCHIVED;
+  } else if (rawStatus) {
+    status = rawStatus;
+  } else {
+    status = CHANNEL_STATUS.PENDING_ADMIN;
+  }
+
+  const permissionsVerified =
+    permissionsVerifiedFlag === true
+      ? true
+      : permissionsVerifiedFlag === false
+        ? botHasAdmin && status === CHANNEL_STATUS.APPROVED && latestActivityMs > 0
+          ? true
+          : false
+        : botHasAdmin;
+
   const promoPostSent = Boolean(row.promo_post_sent);
   const subscribers = Number(row.subscribers || 0);
   const subscribersPrev24h = Number(row.subscribers_prev_24h ?? subscribers);
@@ -641,9 +782,7 @@ export function mapChannelRow(row) {
     row.subscribers_delta_24h !== undefined && row.subscribers_delta_24h !== null
       ? Number(row.subscribers_delta_24h)
       : subscribers - subscribersPrev24h;
-  const lastSyncedAt = toIsoOrNull(row.last_synced_at);
-  const deletedAt = toIsoOrNull(row.deleted_at);
-  const syncStatus = normalizeSyncStatus(row.sync_status, botHasAdmin);
+  const syncStatus = normalizeSyncStatus(row.sync_status, botHasAdmin, status);
   const photoUrl = String(row.photo_url ?? row.photoUrl ?? "").trim();
   const rawPhotoUniqueId = row.photo_unique_id ?? row.photoUniqueId;
   const photoUniqueId =
@@ -655,9 +794,6 @@ export function mapChannelRow(row) {
     rawLastSyncError === null || rawLastSyncError === undefined
       ? null
       : String(rawLastSyncError).trim() || null;
-  const status = deletedAt
-    ? CHANNEL_STATUS.ARCHIVED
-    : row.status || CHANNEL_STATUS.PENDING_ADMIN;
 
   return {
     id: String(row.id),
@@ -693,7 +829,7 @@ export function mapChannelRow(row) {
     onboardingStep: Number(row.onboarding_step || CHANNEL_ONBOARDING_STEPS.CONFIRM_REGISTRATION),
     botHasAdmin,
     botIsAdmin: botHasAdmin,
-    permissionsVerified: Boolean(row.permissions_verified ?? botHasAdmin),
+    permissionsVerified,
     discoveredViaEvent: Boolean(row.discovered_via_event ?? false),
     promoPostSent,
     welcomePostSent: promoPostSent,
@@ -701,8 +837,8 @@ export function mapChannelRow(row) {
     rejectionReason: row.rejection_reason || null,
     totalViewsDelivered: Number(row.total_views_delivered || 0),
     totalEarned: roundMoney(row.total_earned ?? 0),
-    createdAt: Number(row.created_at || 0),
-    updatedAt: Number(row.updated_at || 0)
+    createdAt: createdAtMs,
+    updatedAt: updatedAtMs
   };
 }
 
