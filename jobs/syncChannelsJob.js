@@ -41,7 +41,7 @@ async function callTelegramApi(method, params = {}, attempt = 0) {
     };
   }
 
-  const timeoutMs = Number(TG_RATE_LIMIT_CONFIG?.requestTimeoutMs) || 8000;
+  const timeoutMs = Number(TG_RATE_LIMIT_CONFIG?.requestTimeoutMs) || 7000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -70,8 +70,8 @@ async function callTelegramApi(method, params = {}, attempt = 0) {
             2
         )
       );
-      if (attempt < 2) {
-        await sleep(retryAfterSec * 1000);
+      if (attempt < 1) {
+        await sleep(Math.min(retryAfterSec * 1000, 2500));
         return callTelegramApi(method, params, attempt + 1);
       }
       return {
@@ -114,7 +114,7 @@ async function callTelegramApi(method, params = {}, attempt = 0) {
   } catch (err) {
     const isAbort = err?.name === "AbortError";
     if (!isAbort && attempt < 1) {
-      await sleep(250);
+      await sleep(200);
       return callTelegramApi(method, params, attempt + 1);
     }
     return {
@@ -148,6 +148,7 @@ function isTransientTelegramError(code) {
     code === "TIMEOUT" ||
     code === "NETWORK_ERROR" ||
     code === "RATE_LIMITED" ||
+    code === "429" ||
     code === "TRANSIENT_HTTP" ||
     code === "TELEGRAM_ERROR" ||
     code === "BOT_TOKEN_MISSING"
@@ -281,7 +282,7 @@ async function insertChannelSnapshot(client, snapshot) {
   }
 }
 
-async function pauseActiveCampaignsForChannel(client, channel) {
+export async function pauseActiveCampaignsForChannel(client, channel) {
   const channelId = String(channel.id);
   const chatId = String(channel.chat_id || channel.id);
 
@@ -314,6 +315,7 @@ async function syncSingleChannel(row, botInfo) {
   const channel = mapChannelRow(row);
   const channelId = String(row.id);
   const chatIdentifier = String(row.chat_id || row.username || row.id).trim();
+  const isApprovedChannel = String(row.status || "") === CHANNEL_STATUS.APPROVED;
 
   const existingIsBotAdmin = Boolean(
     row.is_bot_admin ?? row.bot_has_admin ?? row.permissions_verified ?? false
@@ -372,7 +374,7 @@ async function syncSingleChannel(row, botInfo) {
           );
 
       let pausedCampaigns = 0;
-      if (shouldSuspend) {
+      if (shouldSuspend && nextStatus !== CHANNEL_STATUS.APPROVED) {
         pausedCampaigns = await pauseActiveCampaignsForChannel(client, row);
       }
 
@@ -464,6 +466,10 @@ async function syncSingleChannel(row, botInfo) {
   );
 
   const accessConfirmedLost = adminCheckConfirmed && !isBotAdmin;
+  const preserveAdminOnTransientError =
+    adminCheckTransient && (existingIsBotAdmin || isApprovedChannel);
+  const effectiveIsBotAdmin = preserveAdminOnTransientError ? true : isBotAdmin;
+
   const syncStatus = accessConfirmedLost
     ? CHANNEL_SYNC_STATUS.BOT_REMOVED
     : adminCheckTransient
@@ -474,14 +480,20 @@ async function syncSingleChannel(row, botInfo) {
   const nextSyncError = combinedError ? String(combinedError).slice(0, 500) : null;
 
   const updated = await withTransaction(async (client) => {
-    const nextStatus = accessConfirmedLost
-      ? CHANNEL_STATUS.BOT_REMOVED
-      : adminCheckConfirmed &&
-          isBotAdmin &&
-          (row.status === CHANNEL_STATUS.BOT_REMOVED ||
-            row.status === CHANNEL_STATUS.PERMISSION_LOST)
+    let nextStatus = row.status;
+    if (accessConfirmedLost) {
+      nextStatus = CHANNEL_STATUS.BOT_REMOVED;
+    } else if (
+      adminCheckConfirmed &&
+      isBotAdmin &&
+      (row.status === CHANNEL_STATUS.BOT_REMOVED ||
+        row.status === CHANNEL_STATUS.PERMISSION_LOST)
+    ) {
+      // لا ننزل القناة المعتمدة إلى pending_review إذا لم يكن هناك سبب رفض صريح
+      nextStatus = row.rejection_reason
         ? CHANNEL_STATUS.PENDING_REVIEW
-        : row.status;
+        : CHANNEL_STATUS.APPROVED;
+    }
 
     const updRes = await client.query(
       `UPDATE ${Tables.CHANNELS}
@@ -510,7 +522,7 @@ async function syncSingleChannel(row, botInfo) {
         nextSubscribers,
         baseline24h,
         delta24h,
-        isBotAdmin,
+        effectiveIsBotAdmin,
         syncStatus,
         nextSyncError,
         nextStatus,
@@ -520,7 +532,7 @@ async function syncSingleChannel(row, botInfo) {
     );
 
     let pausedCampaigns = 0;
-    if (accessConfirmedLost) {
+    if (accessConfirmedLost && nextStatus !== CHANNEL_STATUS.APPROVED) {
       pausedCampaigns = await pauseActiveCampaignsForChannel(client, row);
     }
 
@@ -530,7 +542,7 @@ async function syncSingleChannel(row, botInfo) {
       username: nextUsername,
       subscribersCount: nextSubscribers,
       subscribersDelta: nextSubscribers - Number(row.subscribers || 0),
-      isBotAdmin,
+      isBotAdmin: effectiveIsBotAdmin,
       syncStatus,
       errorMessage: nextSyncError
     });
@@ -567,7 +579,7 @@ async function syncSingleChannel(row, botInfo) {
     photoUniqueId: nextPhotoUniqueId,
     status: syncStatus,
     channelStatus: updated.row?.status || channel.status,
-    isBotAdmin,
+    isBotAdmin: effectiveIsBotAdmin,
     subscribers: nextSubscribers,
     subscribersPrev24h: baseline24h,
     subscribersDelta24h: delta24h,
@@ -592,19 +604,22 @@ export async function runChannelsSyncJob(options = {}) {
   const startedAt = Date.now();
   const batchSize = Math.max(
     1,
-    Math.min(25, Number(options.batchSize) || DEFAULT_BATCH_SIZE)
+    Math.min(50, Number(options.batchSize) || DEFAULT_BATCH_SIZE)
   );
   const forceAll = Boolean(options.forceAll);
   const maxDurationMs = Math.max(
     3000,
     Math.min(
-      9500,
+      25000,
       Number(options.maxDurationMs) ||
         Number(TG_RATE_LIMIT_CONFIG?.syncBudgetMs) ||
-        9000
+        12000
     )
   );
-  const batchDelayMs = Math.min(150, Number(TG_RATE_LIMIT_CONFIG?.batchDelayMs) || 60);
+  const batchDelayMs = Math.max(
+    0,
+    Math.min(120, Number(TG_RATE_LIMIT_CONFIG?.batchDelayMs) || 35)
+  );
 
   try {
     const sql = forceAll
@@ -612,7 +627,9 @@ export async function runChannelsSyncJob(options = {}) {
          FROM ${Tables.CHANNELS}
          WHERE deleted_at IS NULL
            AND status <> $1
-         ORDER BY last_synced_at ASC NULLS FIRST, updated_at ASC
+         ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END,
+                  last_synced_at ASC NULLS FIRST,
+                  updated_at ASC
          LIMIT $2`
       : `SELECT *
          FROM ${Tables.CHANNELS}
@@ -622,7 +639,9 @@ export async function runChannelsSyncJob(options = {}) {
              last_synced_at IS NULL
              OR last_synced_at <= NOW() - ($3 * INTERVAL '1 hour')
            )
-         ORDER BY last_synced_at ASC NULLS FIRST, updated_at ASC
+         ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END,
+                  last_synced_at ASC NULLS FIRST,
+                  updated_at ASC
          LIMIT $2`;
 
     const params = forceAll
