@@ -57,6 +57,127 @@ export function calculateUnifiedBalance(walletOrUser = {}) {
   return roundMoney(adBalanceUsd + availableEarningsUsd);
 }
 
+export function computeUnifiedDebitSplit(walletOrUser = {}, amountUsd = 0) {
+  const amount = Math.max(0, roundMoney(amountUsd));
+  const balance = Math.max(
+    0,
+    roundMoney(walletOrUser.balanceUsd ?? walletOrUser.balance_usd ?? 0)
+  );
+  const earnings = Math.max(
+    0,
+    roundMoney(
+      walletOrUser.availableEarningsUsd ??
+        walletOrUser.available_earnings_usd ??
+        walletOrUser.publisherBalance ??
+        0
+    )
+  );
+  const unifiedBalance = roundMoney(balance + earnings);
+  const fromBalance = Math.min(balance, amount);
+  const fromEarnings = roundMoney(Math.max(0, amount - fromBalance));
+
+  return {
+    sufficient: unifiedBalance >= amount,
+    unifiedBalance,
+    balance,
+    earnings,
+    fromBalance,
+    fromEarnings,
+    nextBalance: Math.max(0, roundMoney(balance - fromBalance)),
+    nextEarnings: Math.max(0, roundMoney(earnings - fromEarnings))
+  };
+}
+
+export function formatFundingSplitTag(fromBalance, fromEarnings) {
+  return `[funding_split: balance=${roundMoney(fromBalance)}, earnings=${roundMoney(fromEarnings)}]`;
+}
+
+export function parseFundingSplitFromNotes(notes) {
+  const text = String(notes || "");
+  const match = text.match(/\[funding_split:\s*balance=([0-9.]+),\s*earnings=([0-9.]+)\]/i);
+  if (!match) return null;
+  const balance = roundMoney(Number(match[1]));
+  const earnings = roundMoney(Number(match[2]));
+  if (!Number.isFinite(balance) || !Number.isFinite(earnings)) return null;
+  return { balance, earnings };
+}
+
+export async function resolveRefundSplitFromTransactions({
+  client = null,
+  userId,
+  campaignId,
+  refundAmountUsd
+}) {
+  const amount = Math.max(0, roundMoney(refundAmountUsd));
+  if (!userId || !campaignId || amount <= 0) {
+    return { fromBalance: amount, fromEarnings: 0 };
+  }
+
+  const [spendRes, refundRes] = await Promise.all([
+    query(
+      `SELECT amount_usd, notes
+       FROM ${Tables.TRANSACTIONS}
+       WHERE user_id = $1
+         AND campaign_id = $2
+         AND type = $3
+         AND status = $4
+       ORDER BY created_at DESC`,
+      [userId, campaignId, TRANSACTION_TYPES.CAMPAIGN_SPEND, TRANSACTION_STATUS.COMPLETED],
+      client
+    ),
+    query(
+      `SELECT amount_usd, notes
+       FROM ${Tables.TRANSACTIONS}
+       WHERE user_id = $1
+         AND campaign_id = $2
+         AND type = $3
+         AND status = $4`,
+      [userId, campaignId, TRANSACTION_TYPES.CAMPAIGN_REFUND, TRANSACTION_STATUS.COMPLETED],
+      client
+    )
+  ]);
+
+  let totalSpendBalance = 0;
+  let totalSpendEarnings = 0;
+  let hasSpendSplit = false;
+
+  for (const row of spendRes.rows || []) {
+    const split = parseFundingSplitFromNotes(row.notes);
+    if (split) {
+      hasSpendSplit = true;
+      totalSpendBalance = roundMoney(totalSpendBalance + split.balance);
+      totalSpendEarnings = roundMoney(totalSpendEarnings + split.earnings);
+    }
+  }
+
+  if (!hasSpendSplit) {
+    return { fromBalance: amount, fromEarnings: 0 };
+  }
+
+  let totalRefundedBalance = 0;
+  let totalRefundedEarnings = 0;
+  for (const row of refundRes.rows || []) {
+    const split = parseFundingSplitFromNotes(row.notes);
+    if (split) {
+      totalRefundedBalance = roundMoney(totalRefundedBalance + split.balance);
+      totalRefundedEarnings = roundMoney(totalRefundedEarnings + split.earnings);
+    }
+  }
+
+  const remainingSpendBalance = Math.max(0, roundMoney(totalSpendBalance - totalRefundedBalance));
+  const remainingSpendEarnings = Math.max(0, roundMoney(totalSpendEarnings - totalRefundedEarnings));
+
+  const fromBalance = Math.min(amount, remainingSpendBalance);
+  const leftover = roundMoney(Math.max(0, amount - fromBalance));
+  const fromEarnings = Math.min(leftover, remainingSpendEarnings);
+  const overflowToBalance = roundMoney(Math.max(0, leftover - fromEarnings));
+
+  return {
+    fromBalance: roundMoney(fromBalance + overflowToBalance),
+    fromEarnings
+  };
+}
+
 export async function calculatePendingReleaseBreakdown(uid, userData = {}, client = null) {
   const safeUid = String(uid || "").trim();
   const fallbackPending = roundMoney(
@@ -107,19 +228,9 @@ export async function calculatePendingReleaseBreakdown(uid, userData = {}, clien
         fallbackReferral > 0 &&
         Math.abs(fallbackPending - holdsTotal) < 0.01);
 
-    const channelsEarnings = referralIncludedInPending
-      ? roundMoney(Math.max(0, holdsChannelsEarnings))
-      : roundMoney(
-          Math.max(
-            0,
-            fallbackPending > 0 ? fallbackPending - holdsReferralEarnings : holdsChannelsEarnings
-          )
-        );
-
+    const channelsEarnings = holdsChannelsEarnings;
     const referralEarnings = holdsReferralEarnings;
-    const total = referralIncludedInPending
-      ? roundMoney(Math.max(holdsTotal, channelsEarnings + referralEarnings))
-      : roundMoney(channelsEarnings + referralEarnings);
+    const total = holdsTotal;
 
     return {
       total,
@@ -160,7 +271,12 @@ export async function buildWalletSummary(uid, userRowOrData = null, client = nul
     if (res.rows.length > 0) {
       userData = mapUserRow(res.rows[0]);
     }
-  } else if (userData && userData.telegram_user_id && !userData.balanceUsd && userData.balance_usd !== undefined) {
+  } else if (
+    userData &&
+    userData.telegram_user_id &&
+    !userData.balanceUsd &&
+    userData.balance_usd !== undefined
+  ) {
     userData = mapUserRow(userData);
   }
 
@@ -208,7 +324,9 @@ function buildUpdatedUserFields(existing, safeUid, extra, targetRole, shouldBeAd
   const candidateRefId = extra.referredBy
     ? String(extra.referredBy).trim().replace(/^ref_/i, "")
     : "";
-  const canCheckCandidateRef = Boolean(candidateRefId && !existingRef && candidateRefId !== safeUid);
+  const canCheckCandidateRef = Boolean(
+    candidateRefId && !existingRef && candidateRefId !== safeUid
+  );
 
   const hasDirectChanges =
     nextEmail !== existing.email ||
@@ -702,6 +820,7 @@ export async function releaseMatureEarningsForUser(uid) {
       const hold = mapEarningHoldRow(row);
       if (!hold.released && toTimeMs(hold.releaseAt) > 0 && toTimeMs(hold.releaseAt) <= nowMs) {
         const netAmt = roundMoney(Number(hold.netAmountUsd || 0));
+        if (netAmt <= 0) continue;
         totalToRelease = roundMoney(totalToRelease + netAmt);
         if (hold.sourceType === "referral_commission") {
           releasedReferralFromHolds = roundMoney(releasedReferralFromHolds + netAmt);
@@ -725,16 +844,15 @@ export async function releaseMatureEarningsForUser(uid) {
       return { releasedAmountUsd: 0, releasedHoldsCount: 0, referralCommissionUsd: 0 };
     }
 
-    const nonReferralReleased = roundMoney(
-      Math.max(0, totalToRelease - releasedReferralFromHolds)
-    );
-
     const userData = mapUserRow(userRes.rows[0]);
     const currentPending = roundMoney(userData.pendingEarningsUsd || 0);
     const currentAvailable = roundMoney(
       userData.availableEarningsUsd ?? userData.publisherBalance ?? 0
     );
-    const newPending = roundMoney(Math.max(0, currentPending - nonReferralReleased));
+
+    // خصم إجمالي المحرر من pending_earnings_usd لتطابق EARNING_HOLDS محاسبياً 100%
+    const pendingDeduction = Math.min(currentPending, totalToRelease);
+    const newPending = roundMoney(Math.max(0, currentPending - pendingDeduction));
     const newAvailable = roundMoney(currentAvailable + totalToRelease);
 
     await query(
