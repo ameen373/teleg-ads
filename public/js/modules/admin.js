@@ -256,17 +256,10 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
 async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
-  const initData = getTelegramInitData();
   const result = await verifyAdminAccessWithServer(actorId, adminKey);
 
   if (!result.ok) {
-    const hasValidCredentialsHint = Boolean(adminKey || initData);
-    if (result.explicitDeny || !serverVerifiedAdmin || !hasValidCredentialsHint) {
-      lockAdminSurface();
-    } else {
-      serverVerifiedAdmin = false;
-    }
-
+    serverVerifiedAdmin = false;
     if (notifyUnauthorized) {
       notify(
         result.explicitDeny
