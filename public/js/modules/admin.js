@@ -1065,12 +1065,22 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
   });
 }
 
+function extractMaintenancePayloadSource(data) {
+  if (data?.maintenance && typeof data.maintenance === "object") {
+    return data.maintenance;
+  }
+  if (data?.state && typeof data.state === "object") {
+    return data.state;
+  }
+  return data || {};
+}
+
 async function fetchMaintenanceStateForAdmin() {
   const data = await requestApi("/admin/maintenance", {
     method: "GET",
     headers: buildMaintenanceHeaders()
   });
-  const src = data?.state && typeof data.state === "object" ? data.state : data || {};
+  const src = extractMaintenancePayloadSource(data);
   return {
     active: Boolean(src.active),
     manualEnabled: Boolean(src.manualEnabled ?? src.manual_enabled),
@@ -1089,7 +1099,7 @@ async function postMaintenanceMutation(payload) {
     },
     body: JSON.stringify(payload)
   });
-  const src = data?.state && typeof data.state === "object" ? data.state : data || {};
+  const src = extractMaintenancePayloadSource(data);
   return {
     active: Boolean(src.active),
     manualEnabled: Boolean(src.manualEnabled ?? src.manual_enabled),
