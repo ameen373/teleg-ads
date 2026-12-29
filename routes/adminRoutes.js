@@ -69,6 +69,9 @@ const adminKeyOrTelegramAuth = asyncHandler(async (req, res, next) => {
     req.isOwner = true;
     req.userRole = "admin";
     req.authViaAdminKey = true;
+    if (!req.uid) {
+      req.uid = "admin_api_key";
+    }
     return next();
   }
 
@@ -186,8 +189,7 @@ router.post(
 
 router.get(
   "/admin/support",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (_req, res) => {
     const tRes = await query(`SELECT * FROM ${Tables.TICKETS}`);
     const tickets = sortByCreatedAtDesc(
@@ -199,8 +201,7 @@ router.get(
 
 router.post(
   "/admin/support/:ticketId/reply",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const ticketId = String(req.params.ticketId || "").trim();
     const replyText = String(req.body?.reply ?? req.body?.message ?? "")
@@ -224,6 +225,7 @@ router.post(
 
     const existing = mapSupportTicketRow(tRes.rows[0]);
     const nowIso = new Date().toISOString();
+    const actorId = req.uid || "admin_api_key";
     const adminName =
       [req.tgUser?.first_name, req.tgUser?.last_name].filter(Boolean).join(" ").trim() ||
       req.tgUser?.username ||
@@ -232,7 +234,7 @@ router.post(
     const newReply = {
       id: generateId("rep"),
       sender: "admin",
-      senderId: req.uid,
+      senderId: actorId,
       senderName: adminName,
       message: replyText,
       createdAt: nowIso
@@ -265,7 +267,7 @@ router.post(
     );
 
     await logSecurityEvent("ADMIN_SUPPORT_TICKET_REPLIED", {
-      adminId: req.uid,
+      adminId: actorId,
       ticketId,
       targetUserId: updatedTicket.userId,
       ip: req.ip,
@@ -288,8 +290,7 @@ router.post(
 
 router.get(
   "/admin/stats",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (_req, res) => {
     await triggerPassiveMonitoringIfDue({ includeChannelPermissions: true });
     const [usersCountRes, channelsCountRes, allCampRes, platformEarnings] = await Promise.all([
@@ -341,8 +342,7 @@ router.get(
 
 router.post(
   "/admin/sync",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const syncTs = Date.now();
     setLastSyncTimestamp(syncTs);
@@ -353,9 +353,10 @@ router.post(
       [JSON.stringify({ lastRunAt: syncTs })]
     );
     const result = await runFullMonitoringCycle();
+    const actorId = req.uid || "admin_api_key";
 
     await logSecurityEvent("ADMIN_MANUAL_SYNC", {
-      adminId: req.uid,
+      adminId: actorId,
       syncedLogs: result.syncedLogs,
       ip: req.ip,
       path: req.path
@@ -371,8 +372,7 @@ router.post(
 
 router.get(
   "/admin/channels/pending",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (_req, res) => {
     const pendRes = await query(
       `SELECT * FROM ${Tables.CHANNELS} WHERE status IN ('pending_admin', 'pending_review')`
@@ -384,8 +384,7 @@ router.get(
 
 router.post(
   "/admin/channels/:id/decision",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const channelId = String(req.params.id || "").trim();
     if (!channelId) {
@@ -403,9 +402,10 @@ router.post(
 
     const data = mapChannelRow(chRes.rows[0]);
     const ownerId = data.ownerId || data.ownerTelegramId;
+    const actorId = req.uid || "admin_api_key";
 
     await logSecurityEvent("ADMIN_CHANNEL_DECISION", {
-      adminId: req.uid,
+      adminId: actorId,
       channelId: data.id,
       ownerId,
       decision,
@@ -465,8 +465,7 @@ router.get(
 
 router.post(
   "/admin/backup",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const [chCount, campCount, usersCount] = await Promise.all([
       query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.CHANNELS}`),
@@ -474,11 +473,12 @@ router.post(
       query(`SELECT COUNT(*)::bigint AS count FROM ${Tables.USERS}`)
     ]);
 
+    const actorId = req.uid || "admin_api_key";
     const backupId = generateId("bkp");
     const record = {
       id: backupId,
       platform: "TG Ads",
-      createdBy: req.uid,
+      createdBy: actorId,
       counts: {
         channels: Number(chCount.rows[0]?.count || 0),
         campaigns: Number(campCount.rows[0]?.count || 0),
@@ -490,11 +490,11 @@ router.post(
     await query(
       `INSERT INTO ${Tables.BACKUPS} (id, created_by, payload, created_at)
        VALUES ($1, $2, $3::jsonb, NOW())`,
-      [backupId, req.uid, JSON.stringify(record)]
+      [backupId, actorId, JSON.stringify(record)]
     );
 
     await logSecurityEvent("ADMIN_BACKUP_CREATED", {
-      adminId: req.uid,
+      adminId: actorId,
       backupId,
       ip: req.ip,
       path: req.path
@@ -506,8 +506,7 @@ router.post(
 
 router.post(
   "/admin/broadcast",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const rawMessage = String(req.body?.message ?? "").trim();
     if (!rawMessage) {
@@ -549,8 +548,10 @@ router.post(
       }
     }
 
+    const actorId = req.uid || "admin_api_key";
+
     await logSecurityEvent("ADMIN_BROADCAST_SENT", {
-      adminId: req.uid,
+      adminId: actorId,
       ip: req.ip,
       path: req.path,
       preview: rawMessage.slice(0, 80),
@@ -570,8 +571,7 @@ router.post(
 
 router.get(
   "/admin/overview",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (_req, res) => {
     const [depRes, wdRes, platformEarnings] = await Promise.all([
       query(`SELECT * FROM ${Tables.DEPOSITS} ORDER BY created_at DESC LIMIT 50`),
@@ -602,8 +602,7 @@ router.get(
 
 router.post(
   "/admin/deposits/:depositId/review",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const depositId = (req.params.depositId || "").toString().trim();
     const decision = (req.body?.decision || "").toString().trim();
@@ -692,8 +691,10 @@ router.post(
         };
       });
 
+      const actorId = req.uid || "admin_api_key";
+
       await logSecurityEvent("ADMIN_DEPOSIT_REVIEWED", {
-        adminId: req.uid,
+        adminId: actorId,
         depositId,
         targetUserId: updated.userId,
         amountUsd: updated.amountUsd,
@@ -722,8 +723,7 @@ router.post(
 
 router.post(
   "/admin/withdrawals/:withdrawalId/step",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const withdrawalId = (req.params.withdrawalId || "").toString().trim();
     const nextStep = (req.body?.step || "").toString().trim();
@@ -924,8 +924,10 @@ router.post(
         };
       });
 
+      const actorId = req.uid || "admin_api_key";
+
       await logSecurityEvent("ADMIN_WITHDRAWAL_STEP_UPDATED", {
-        adminId: req.uid,
+        adminId: actorId,
         withdrawalId,
         targetUserId: updated.userId,
         step: updated.step,
