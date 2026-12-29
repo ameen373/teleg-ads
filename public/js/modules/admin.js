@@ -16,7 +16,6 @@ import {
   getAdminSupportTickets,
   replySupportTicket
 } from "/js/modules/api.js";
-import { handleApiMaintenanceResponse } from "./maintenance.js";
 
 const WITHDRAWAL_STAGE_OPTIONS = [
   "submitted",
@@ -39,6 +38,7 @@ let currentApiService = null;
 let currentUserId = "";
 let currentWalletRefresh = async () => {};
 let serverVerifiedAdmin = false;
+let maintenanceModuleCache = null;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -85,6 +85,20 @@ function notify(message, type = "info") {
   }
   if (typeof showToast === "function") {
     showToast(message);
+  }
+}
+
+async function notifyMaintenanceHelper(payload) {
+  try {
+    if (!maintenanceModuleCache) {
+      maintenanceModuleCache = await import("./maintenance.js").catch(() => null);
+    }
+    const fn = maintenanceModuleCache?.handleApiMaintenanceResponse;
+    if (typeof fn === "function") {
+      fn(payload);
+    }
+  } catch {
+    // تجاهل أي خطأ في وحدة الصيانة حتى لا تتوقف الواجهة
   }
 }
 
@@ -144,7 +158,11 @@ function lockAdminSurface() {
   const pendingContainer = document.getElementById("admin-container");
   const pendingList = document.getElementById("admin-pending-list");
   const financePanel = document.getElementById("admin-finance-panel");
+  const maintCard = document.getElementById("admin-maintenance-control-card");
 
+  if (maintCard) {
+    maintCard.remove();
+  }
   if (workspace) {
     workspace.classList.add("hidden");
     workspace.innerHTML = "";
@@ -198,35 +216,19 @@ async function fetchMaintenanceStatusForAdmin() {
   const adminKey = getAdminKey();
   const headers = buildAdminHeaders(actorId, adminKey);
 
-  try {
-    const res = await fetch("/api/admin/maintenance", {
-      method: "GET",
-      headers,
-      credentials: "same-origin"
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 503 || data?.maintenance === true) {
-      try {
-        handleApiMaintenanceResponse?.({ status: res.status, data });
-      } catch {
-        // تجاهل خطأ شاشة الصيانة
-      }
-    }
-    if (!res.ok) {
-      throw new Error(
-        data?.error ||
-          translate("adminMaintenanceLoadFailed", "Failed to load maintenance status")
-      );
-    }
-    return data;
-  } catch (err) {
-    try {
-      handleApiMaintenanceResponse?.({ error: err });
-    } catch {
-      // تجاهل خطأ شاشة الصيانة
-    }
-    throw err;
+  const res = await fetch("/api/admin/maintenance", {
+    method: "GET",
+    headers,
+    credentials: "same-origin"
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data?.error ||
+        translate("adminMaintenanceLoadFailed", "Failed to load maintenance status")
+    );
   }
+  return data;
 }
 
 async function updateMaintenanceStatusForAdmin(payload) {
@@ -237,36 +239,23 @@ async function updateMaintenanceStatusForAdmin(payload) {
     ...buildAdminHeaders(actorId, adminKey)
   };
 
-  try {
-    const res = await fetch("/api/admin/maintenance", {
-      method: "POST",
-      headers,
-      credentials: "same-origin",
-      body: JSON.stringify(payload || {})
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 503 || data?.maintenance === true) {
-      try {
-        handleApiMaintenanceResponse?.({ status: res.status, data });
-      } catch {
-        // تجاهل خطأ شاشة الصيانة
-      }
-    }
-    if (!res.ok) {
-      throw new Error(
-        data?.error ||
-          translate("adminMaintenanceUpdateFailed", "Failed to update maintenance mode")
-      );
-    }
-    return data;
-  } catch (err) {
-    try {
-      handleApiMaintenanceResponse?.({ error: err });
-    } catch {
-      // تجاهل خطأ شاشة الصيانة
-    }
-    throw err;
+  const res = await fetch("/api/admin/maintenance", {
+    method: "POST",
+    headers,
+    credentials: "same-origin",
+    body: JSON.stringify(payload || {})
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 503 || data?.maintenance === true) {
+    await notifyMaintenanceHelper({ status: res.status, data });
   }
+  if (!res.ok) {
+    throw new Error(
+      data?.error ||
+        translate("adminMaintenanceUpdateFailed", "Failed to update maintenance mode")
+    );
+  }
+  return data;
 }
 
 function ensureMaintenanceToggleControl() {
@@ -280,7 +269,7 @@ function ensureMaintenanceToggleControl() {
   const workspace = document.getElementById("admin-dynamic-workspace");
   const loadBtn = document.getElementById("loadAdminDataBtn");
 
-  let mountTarget =
+  const mountTarget =
     adminSection?.querySelector(".admin-controls, .admin-actions, .panel-header, .card-header-row") ||
     loadBtn?.parentElement ||
     financePanel?.parentElement ||
@@ -1469,7 +1458,6 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   ensureMaintenanceToggleControl();
   bindPendingChannelsList();
   bindAdminEvents(currentWalletRefresh);
-  void refreshMaintenanceControl({ silent: true });
 
   const workspace = document.getElementById("admin-dynamic-workspace");
 
