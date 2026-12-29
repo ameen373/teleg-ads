@@ -124,6 +124,12 @@ export const EXTRA_ADMIN_IDS = String(process.env.ADMIN_TELEGRAM_IDS || "")
 
 export const ADMIN_IDS = new Set([OWNER_ID, ...EXTRA_ADMIN_IDS].filter(Boolean));
 
+let warnedEmptyAdminIds = false;
+if (ADMIN_IDS.size === 0 && !warnedEmptyAdminIds) {
+  warnedEmptyAdminIds = true;
+  console.warn("[TG Ads envConfig warning] ADMIN_IDS is empty (set OWNER_TELEGRAM_ID, ADMIN_TELEGRAM_ID, or ADMIN_TELEGRAM_IDS)");
+}
+
 export const CRON_SECRET = stripWrappingQuotes(process.env.CRON_SECRET || "");
 export const CRON_SYNC_PATH = stripWrappingQuotes(process.env.CRON_SYNC_PATH) || "/api/cron/sync";
 export const CRON_RUN_PATH = stripWrappingQuotes(process.env.CRON_RUN_PATH) || "/api/cron/run";
