@@ -1075,11 +1075,66 @@ function extractMaintenancePayloadSource(data) {
   return data || {};
 }
 
+function formatMaintenanceErrorMessage(err, fallbackText) {
+  const serverCode = String(
+    err?.code || err?.data?.code || err?.error || err?.data?.error || ""
+  ).trim();
+  const serverMsg = String(
+    err?.data?.message || err?.message || ""
+  ).trim();
+  const status = Number(err?.status || err?.statusCode || err?.data?.status || 0);
+
+  const parts = [];
+  if (fallbackText) parts.push(fallbackText);
+  if (serverCode && serverCode !== serverMsg) parts.push(serverCode);
+  if (serverMsg && !parts.some((p) => p.includes(serverMsg))) parts.push(serverMsg);
+  if (!serverCode && !serverMsg && (status === 401 || status === 403)) {
+    parts.push(`HTTP ${status}`);
+  }
+  return parts.filter(Boolean).join(" — ") || fallbackText;
+}
+
+function isAuthOrHashError(err) {
+  const status = Number(err?.status || err?.statusCode || err?.data?.status || 0);
+  const code = String(
+    err?.code || err?.data?.code || err?.error || err?.data?.error || err?.message || ""
+  ).toUpperCase();
+  return status === 401 || status === 403 || code.includes("INVALID_HASH");
+}
+
+function renderMaintenanceErrorBanner(targetWorkspace, message) {
+  if (!targetWorkspace) return;
+  let banner = targetWorkspace.querySelector("#maint-error-banner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "maint-error-banner";
+    banner.className = "glass-panel mb-12";
+    banner.style.cssText =
+      "padding:10px 12px;border-radius:10px;border:1px solid var(--danger, #e55353);color:var(--danger, #ff8585);font-size:0.86rem;";
+    const header = targetWorkspace.querySelector(".panel-header");
+    if (header && header.nextSibling) {
+      targetWorkspace.insertBefore(banner, header.nextSibling);
+    } else {
+      targetWorkspace.prepend(banner);
+    }
+  }
+  banner.textContent = message;
+}
+
 async function fetchMaintenanceStateForAdmin() {
-  const data = await requestApi("/admin/maintenance", {
-    method: "GET",
-    headers: buildMaintenanceHeaders()
-  });
+  const svc = resolveService();
+  const headers = buildMaintenanceHeaders();
+  let data;
+
+  if (typeof svc?.getMaintenanceAdminState === "function") {
+    data = await svc.getMaintenanceAdminState({ headers });
+  } else {
+    data = await requestApi("/admin/maintenance", {
+      method: "GET",
+      headers
+    });
+  }
+
   const src = extractMaintenancePayloadSource(data);
   return {
     active: Boolean(src.active),
@@ -1091,14 +1146,23 @@ async function fetchMaintenanceStateForAdmin() {
 }
 
 async function postMaintenanceMutation(payload) {
-  const data = await requestApi("/admin/maintenance", {
-    method: "POST",
-    headers: {
-      ...buildMaintenanceHeaders(),
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(payload)
-  });
+  const svc = resolveService();
+  const headers = {
+    ...buildMaintenanceHeaders(),
+    "Content-Type": "application/json"
+  };
+  let data;
+
+  if (typeof svc?.updateMaintenanceAdminState === "function") {
+    data = await svc.updateMaintenanceAdminState(payload, { headers });
+  } else {
+    data = await requestApi("/admin/maintenance", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload)
+    });
+  }
+
   const src = extractMaintenancePayloadSource(data);
   return {
     active: Boolean(src.active),
@@ -1124,11 +1188,16 @@ async function renderAdminMaintenancePanel(targetWorkspace) {
 
   let state = null;
   let loadFailed = false;
+  let loadErrorMsg = "";
 
   try {
     state = await fetchMaintenanceStateForAdmin();
-  } catch {
+  } catch (err) {
     loadFailed = true;
+    loadErrorMsg = formatMaintenanceErrorMessage(
+      err,
+      translate("adminMaintenanceLoadFailed", "Unable to load maintenance status.")
+    );
     state = {
       active: false,
       manualEnabled: false,
@@ -1162,9 +1231,9 @@ async function renderAdminMaintenancePanel(targetWorkspace) {
     ${renderWorkspaceHeader(title)}
     ${
       loadFailed
-        ? `<p class="hint-text mb-12">${escapeHtml(
-            translate("adminMaintenanceLoadFailed", "Unable to load maintenance status.")
-          )}</p>`
+        ? `<div id="maint-error-banner" class="glass-panel mb-12" style="padding:10px 12px;border-radius:10px;border:1px solid var(--danger, #e55353);color:var(--danger, #ff8585);font-size:0.86rem;">${escapeHtml(
+            loadErrorMsg
+          )}</div>`
         : ""
     }
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="mb-12">
@@ -1227,12 +1296,20 @@ async function renderAdminMaintenancePanel(targetWorkspace) {
           if (!signal.aborted) {
             await renderAdminMaintenancePanel(targetWorkspace);
           }
-        } catch {
-          notify(
-            translate("adminMaintenanceUpdateFailed", "Failed to update maintenance state"),
-            "error"
+        } catch (err) {
+          const fallback = translate(
+            "adminMaintenanceUpdateFailed",
+            "Failed to update maintenance state"
           );
-          if (!signal.aborted) setButtonsDisabled(false);
+          const formatted = formatMaintenanceErrorMessage(err, fallback);
+          if (!signal.aborted) {
+            renderMaintenanceErrorBanner(
+              targetWorkspace,
+              isAuthOrHashError(err) ? formatted : `${fallback}: ${err?.message || ""}`.trim()
+            );
+            setButtonsDisabled(false);
+          }
+          notify(formatted, "error");
         }
       },
       { signal }
@@ -1260,12 +1337,20 @@ async function renderAdminMaintenancePanel(targetWorkspace) {
           if (!signal.aborted) {
             await renderAdminMaintenancePanel(targetWorkspace);
           }
-        } catch {
-          notify(
-            translate("adminMaintenanceClearFailed", "Failed to clear auto maintenance"),
-            "error"
+        } catch (err) {
+          const fallback = translate(
+            "adminMaintenanceClearFailed",
+            "Failed to clear auto maintenance"
           );
-          if (!signal.aborted) setButtonsDisabled(false);
+          const formatted = formatMaintenanceErrorMessage(err, fallback);
+          if (!signal.aborted) {
+            renderMaintenanceErrorBanner(
+              targetWorkspace,
+              isAuthOrHashError(err) ? formatted : `${fallback}: ${err?.message || ""}`.trim()
+            );
+            setButtonsDisabled(false);
+          }
+          notify(formatted, "error");
         }
       },
       { signal }
@@ -1283,12 +1368,17 @@ async function renderAdminMaintenancePanel(targetWorkspace) {
 
           setButtonsDisabled(true);
           await renderAdminMaintenancePanel(targetWorkspace);
-        } catch {
-          notify(
-            translate("adminMaintenanceLoadFailed", "Unable to load maintenance status."),
-            "error"
+        } catch (err) {
+          const fallback = translate(
+            "adminMaintenanceLoadFailed",
+            "Unable to load maintenance status."
           );
-          if (!signal.aborted) setButtonsDisabled(false);
+          const formatted = formatMaintenanceErrorMessage(err, fallback);
+          if (!signal.aborted) {
+            renderMaintenanceErrorBanner(targetWorkspace, formatted);
+            setButtonsDisabled(false);
+          }
+          notify(formatted, "error");
         }
       },
       { signal }
