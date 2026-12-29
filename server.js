@@ -30,6 +30,84 @@ import supportRoutes from "./routes/supportRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 
 const globalForServer = globalThis;
+const ADMIN_RATE_LIMIT_WINDOW_MS = 60_000;
+const ADMIN_RATE_LIMIT_MAX_REQUESTS = 60;
+const adminRateLimitBuckets =
+  globalForServer.__tgAdsAdminRateLimitBuckets || new Map();
+globalForServer.__tgAdsAdminRateLimitBuckets = adminRateLimitBuckets;
+
+function parseAllowedOrigins() {
+  const raw = String(process.env.ALLOWED_ORIGINS || "").trim();
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function buildCorsOptions() {
+  const allowedOrigins = parseAllowedOrigins();
+  const isProd = process.env.NODE_ENV === "production" || Boolean(config.isVercel);
+
+  if (allowedOrigins.length === 0) {
+    return {
+      origin: isProd ? false : true,
+      credentials: true
+    };
+  }
+
+  const allowSet = new Set(allowedOrigins);
+  return {
+    origin(origin, callback) {
+      if (!origin || allowSet.has(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    credentials: true
+  };
+}
+
+function adminRateLimitMiddleware(req, res, next) {
+  // ملاحظة: Rate Limit خفيف في الذاكرة مناسب لـ Vercel Serverless؛ يُفضّل Redis/Upstash للتوزيع عبر عدة مثيلات.
+  const now = Date.now();
+  const clientIp = String(req.ip || req.socket?.remoteAddress || "unknown").trim();
+  const bucketKey = `${clientIp}`;
+
+  let bucket = adminRateLimitBuckets.get(bucketKey);
+  if (!bucket || now - bucket.windowStart >= ADMIN_RATE_LIMIT_WINDOW_MS) {
+    bucket = { count: 0, windowStart: now };
+  }
+
+  bucket.count += 1;
+  adminRateLimitBuckets.set(bucketKey, bucket);
+
+  if (adminRateLimitBuckets.size > 5000) {
+    for (const [key, entry] of adminRateLimitBuckets.entries()) {
+      if (now - entry.windowStart >= ADMIN_RATE_LIMIT_WINDOW_MS) {
+        adminRateLimitBuckets.delete(key);
+      }
+    }
+  }
+
+  const remaining = Math.max(0, ADMIN_RATE_LIMIT_MAX_REQUESTS - bucket.count);
+  res.setHeader("X-RateLimit-Limit", String(ADMIN_RATE_LIMIT_MAX_REQUESTS));
+  res.setHeader("X-RateLimit-Remaining", String(remaining));
+
+  if (bucket.count > ADMIN_RATE_LIMIT_MAX_REQUESTS) {
+    const retryAfterSec = Math.max(
+      1,
+      Math.ceil((ADMIN_RATE_LIMIT_WINDOW_MS - (now - bucket.windowStart)) / 1000)
+    );
+    res.setHeader("Retry-After", String(retryAfterSec));
+    return res.status(429).json({
+      ok: false,
+      error: "Too many admin requests"
+    });
+  }
+
+  return next();
+}
 
 function extractCronSecret(req) {
   const bearerHeader = req.headers?.authorization;
@@ -119,19 +197,16 @@ function createTgAdsApp() {
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
 
+  // 1. رؤوس الأمان و CORS
   app.use(
     helmet({
       contentSecurityPolicy: false
     })
   );
 
-  app.use(
-    cors({
-      origin: true,
-      credentials: true
-    })
-  );
+  app.use(cors(buildCorsOptions()));
 
+  // 2. تحليل JSON ومعالجة أخطاء الصياغة
   app.use(
     express.json({
       limit: config.jsonBodyLimit
@@ -147,6 +222,7 @@ function createTgAdsApp() {
     return next(err);
   });
 
+  // 3. فحص وضع الصيانة مع استثناء /api/health و /api/admin/maintenance
   app.use((req, res, next) => {
     if (isMaintenanceExemptRequest(req)) {
       return next();
@@ -171,6 +247,7 @@ function createTgAdsApp() {
     });
   });
 
+  // 4. الملفات الثابتة و Webhook و Cron
   app.use(
     express.static(publicDir, {
       etag: true,
@@ -196,6 +273,7 @@ function createTgAdsApp() {
     app.post("/api/cron/channels-sync", authorizeCronRequest, invokeCronSyncRoute);
   }
 
+  // 5. مسارات التطبيق والإدارة
   app.use("/api", appRoutes);
   app.use("/api", walletRoutes);
   app.use("/api", channelRoutes);
@@ -204,8 +282,10 @@ function createTgAdsApp() {
   app.use("/api/quick-ads", quickAdRoutes);
   app.use("/api", referralRoutes);
   app.use("/api", supportRoutes);
+  app.use("/api/admin", adminRateLimitMiddleware);
   app.use("/api", adminRoutes);
 
+  // 6. معالجة 404 و SPA والأخطاء العامة
   app.use("/api", apiNotFoundHandler);
   app.use(spaFallbackHandler);
   app.use(globalErrorHandler);
