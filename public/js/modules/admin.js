@@ -228,9 +228,12 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
 
     const headers = {};
     if (actorId) headers["x-user-id"] = String(actorId);
-    if (adminKey) headers["x-admin-key"] = String(adminKey);
-    const initData = getTelegramInitData();
-    if (initData) headers["x-telegram-init-data"] = initData;
+    if (adminKey) {
+      headers["x-admin-key"] = String(adminKey);
+    } else {
+      const initData = getTelegramInitData();
+      if (initData) headers["x-telegram-init-data"] = initData;
+    }
 
     const data = await requestApi(`/admin/health?${params.toString()}`, {
       method: "GET",
