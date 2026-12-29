@@ -3,6 +3,10 @@ import {
   BOT_TOKEN,
   TG_RATE_LIMIT_CONFIG
 } from "../config/envConfig.js";
+import {
+  getMaintenanceState,
+  isNeonOrDbOutageError
+} from "../services/maintenanceService.js";
 
 const TELEGRAM_API_TIMEOUT_MS = TG_RATE_LIMIT_CONFIG.requestTimeoutMs || 8000;
 const TELEGRAM_API_MAX_RETRIES = 2;
@@ -157,6 +161,85 @@ function getErrorCauseMessage(err) {
   return causeMsg || errMsg || "Unknown network error";
 }
 
+function redactSensitiveLogs(text) {
+  return String(text || "")
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, "[REDACTED_DATABASE_URL]")
+    .replace(/(bot\d+:)[A-Za-z0-9_-]+/gi, "$1[REDACTED_BOT_TOKEN]")
+    .replace(/(password|secret|token|api[_-]?key)=[^\s&'"]+/gi, "$1=[REDACTED]");
+}
+
+function resolveMaintenanceNotice(lang) {
+  const normalized = String(lang || "").trim().toLowerCase();
+  if (normalized.startsWith("ar")) {
+    return "الخدمة متوقفة مؤقتًا للصيانة. يرجى المحاولة لاحقًا.";
+  }
+  return "Service is temporarily under maintenance. Please try again later.";
+}
+
+export async function getBotMaintenanceNotice(lang) {
+  try {
+    const state = await getMaintenanceState();
+    const isActive = Boolean(
+      state?.active ?? state?.enabled ?? state?.manualEnabled ?? state?.autoEnabled
+    );
+    if (!isActive) {
+      return null;
+    }
+    return resolveMaintenanceNotice(lang);
+  } catch (err) {
+    console.warn(
+      "[TG Ads Bot Maintenance State Warning]:",
+      redactSensitiveLogs(err?.message || err)
+    );
+    return null;
+  }
+}
+
+export async function handleBotError(err, options = {}) {
+  const { chatId = null, lang = "en", context = "bot" } = options || {};
+  const isDbOutage = Boolean(isNeonOrDbOutageError(err));
+  const safeDetail = redactSensitiveLogs(getErrorCauseMessage(err));
+
+  console.error(
+    `[TG Ads Bot Error] (context=${context}, dbOutage=${isDbOutage}):`,
+    safeDetail
+  );
+
+  const stateNotice = await getBotMaintenanceNotice(lang);
+  const message =
+    stateNotice || (isDbOutage ? resolveMaintenanceNotice(lang) : null);
+
+  if (message && BOT_TOKEN && chatId !== null && chatId !== undefined && String(chatId).trim() !== "") {
+    try {
+      await telegramApi("sendMessage", {
+        chat_id: chatId,
+        text: message,
+        disable_web_page_preview: true
+      });
+    } catch (sendErr) {
+      console.warn(
+        "[TG Ads Bot Maintenance Notice Warning]:",
+        redactSensitiveLogs(sendErr?.message || sendErr)
+      );
+    }
+  }
+
+  return {
+    maintenance: Boolean(message),
+    dbOutage: isDbOutage,
+    message
+  };
+}
+
+if (bot && typeof bot.on === "function") {
+  bot.on("polling_error", (err) => {
+    void handleBotError(err, { context: "polling_error" });
+  });
+  bot.on("webhook_error", (err) => {
+    void handleBotError(err, { context: "webhook_error" });
+  });
+}
+
 function isRetryableNetworkError(err) {
   if (!err || err.__nonRetryable) {
     return false;
@@ -279,7 +362,7 @@ async function executeTelegramRequest(method, body, isFormData, targetKey) {
         continue;
       }
 
-      const detail = getErrorCauseMessage(err);
+      const detail = redactSensitiveLogs(getErrorCauseMessage(err));
       if (err?.name === "AbortError") {
         throw new Error(`[TG Ads Telegram API] Request timed out on ${method}: ${detail}`);
       }
@@ -384,6 +467,6 @@ export function clearTelegramTargetCooldown(chatId, options = {}) {
 }
 
 // روابط الملف:
-// يستورد من: ../config/envConfig.js (BOT_TOKEN, TG_RATE_LIMIT_CONFIG) وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن).
-// يصدّر: bot وtelegramApi وgetBotMeCached وclearTelegramTargetCooldown.
+// يستورد من: ../config/envConfig.js (BOT_TOKEN, TG_RATE_LIMIT_CONFIG)، ../services/maintenanceService.js (getMaintenanceState, isNeonOrDbOutageError)، وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن).
+// يصدّر: bot وtelegramApi وgetBotMeCached وclearTelegramTargetCooldown وgetBotMaintenanceNotice وhandleBotError.
 // يرتبط بـ: bot/botNotifications.js وbot/botCommands.js وservices/channelService.js وservices/campaignService.js وjobs/releaseEarningsJob.js وroutes/adminRoutes.js.
