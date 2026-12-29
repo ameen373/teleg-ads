@@ -1,5 +1,21 @@
 import { t } from "/js/language/i18n.js";
-import { handleApiMaintenanceResponse } from "./maintenance.js";
+
+let maintenanceModulePromise = null;
+
+function triggerMaintenanceScreenSafely(status, data) {
+  try {
+    if (!maintenanceModulePromise) {
+      maintenanceModulePromise = import("./maintenance.js").catch(() => null);
+    }
+    maintenanceModulePromise.then((mod) => {
+      if (typeof mod?.handleApiMaintenanceResponse === "function") {
+        mod.handleApiMaintenanceResponse(status, data);
+      }
+    }).catch(() => {});
+  } catch {
+    // تجاهل أخطاء واجهة الصيانة لمنع تعطيل التطبيق
+  }
+}
 
 function resolveApiErrorMessage(key, fallbackText, params = {}) {
   try {
@@ -76,16 +92,6 @@ function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
 }
 
-function notifyMaintenanceSafely(status, payload = {}) {
-  try {
-    if (typeof handleApiMaintenanceResponse === "function") {
-      void Promise.resolve(handleApiMaintenanceResponse(status, payload)).catch(() => {});
-    }
-  } catch {
-    // تجاهل أخطاء واجهة الصيانة لمنع كسر سلسلة الخطأ
-  }
-}
-
 async function executeHttpRequest(
   url,
   options = {},
@@ -112,28 +118,16 @@ async function executeHttpRequest(
     });
 
     const data = await response.json().catch(() => ({}));
-    const isMaintenanceResponse =
+    const isMaintenance =
       response.status === 503 ||
       data?.maintenance === true ||
       data?.code === "MAINTENANCE_MODE";
 
-    if (isMaintenanceResponse) {
-      notifyMaintenanceSafely(response.status, data);
+    if (isMaintenance) {
+      triggerMaintenanceScreenSafely(response.status, data);
     }
 
     if (!response.ok) {
-      if (isMaintenanceResponse) {
-        const maintenanceMsg = resolveApiErrorMessage(
-          "maintenance_active_message",
-          "Service is temporarily under maintenance. Please try again later."
-        );
-        const err = new Error(maintenanceMsg);
-        err.status = response.status || 503;
-        err.maintenance = true;
-        if (data?.code) err.code = data.code;
-        throw err;
-      }
-
       const serverMsg =
         typeof data?.error === "string" && data.error.trim()
           ? data.error.trim()
@@ -146,37 +140,11 @@ async function executeHttpRequest(
       );
       if (data?.code) err.code = data.code;
       err.status = response.status;
+      if (isMaintenance) err.maintenance = true;
       throw err;
     }
-
-    if (data?.maintenance === true || data?.code === "MAINTENANCE_MODE") {
-      notifyMaintenanceSafely(response.status, data);
-    }
-
     return data;
   } catch (error) {
-    const status = Number(error?.status || 0);
-    const isExplicitMaintenance =
-      error?.maintenance === true ||
-      status === 503 ||
-      error?.code === "MAINTENANCE_MODE";
-
-    if (isExplicitMaintenance) {
-      notifyMaintenanceSafely(status || 503, {
-        maintenance: true,
-        code: error?.code || "MAINTENANCE_MODE"
-      });
-      const maintenanceMsg = resolveApiErrorMessage(
-        "maintenance_active_message",
-        "Service is temporarily under maintenance. Please try again later."
-      );
-      const err = new Error(maintenanceMsg);
-      err.status = status || 503;
-      err.maintenance = true;
-      if (error?.code) err.code = error.code;
-      throw err;
-    }
-
     const rawMsg = error instanceof Error ? error.message : String(error || "");
     const message = rawMsg
       ? resolveApiErrorMessage(rawMsg, rawMsg)
@@ -187,6 +155,7 @@ async function executeHttpRequest(
     const err = new Error(message);
     if (error?.code) err.code = error.code;
     if (error?.status) err.status = error.status;
+    if (error?.maintenance) err.maintenance = true;
     throw err;
   }
 }
