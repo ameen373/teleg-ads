@@ -2,6 +2,10 @@
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import {
+  isNeonOrDbOutageError,
+  triggerAutoMaintenance
+} from "../services/maintenanceService.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -96,6 +100,9 @@ function resolveStatusCode(err) {
 }
 
 function sanitizePublicErrorMessage(err, statusCode) {
+  if (statusCode === 503) {
+    return "Service temporarily unavailable due to maintenance.";
+  }
   if (statusCode === 429) {
     return "Too many requests. Please wait a moment and retry.";
   }
@@ -114,19 +121,56 @@ function sanitizePublicErrorMessage(err, statusCode) {
   return "Internal Server Error";
 }
 
-export function globalErrorHandler(err, _req, res, _next) {
+function redactSensitiveLogs(text) {
+  return String(text || "")
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, "[REDACTED_DATABASE_URL]")
+    .replace(/(password|secret|token|api[_-]?key)=[^\s&'"]+/gi, "$1=[REDACTED]");
+}
+
+async function activateAutoMaintenanceSafely(err, req, statusCode, isDbOutage) {
+  try {
+    const reason = isDbOutage ? "db_outage" : `http_${statusCode}`;
+    await triggerAutoMaintenance({
+      reason,
+      statusCode,
+      method: req?.method,
+      path: req?.originalUrl || req?.url
+    });
+  } catch (maintenanceErr) {
+    const safeMaintenanceMsg = redactSensitiveLogs(
+      maintenanceErr?.message || maintenanceErr || "Unknown maintenance error"
+    );
+    console.error(
+      "[TG Ads Maintenance Trigger Error]:",
+      safeMaintenanceMsg
+    );
+  }
+}
+
+export function globalErrorHandler(err, req, res, _next) {
   if (res.headersSent) {
     return;
   }
 
-  const statusCode = resolveStatusCode(err);
+  const resolvedStatusCode = resolveStatusCode(err);
+  const isDbOutage = Boolean(isNeonOrDbOutageError(err));
+  const shouldTriggerMaintenance = resolvedStatusCode >= 500 || isDbOutage;
+  const statusCode = shouldTriggerMaintenance ? 503 : resolvedStatusCode;
+
   const rawMessage = String(err?.message || err || "Unknown error");
-  const safeLogMessage = rawMessage.replace(
-    /postgres(?:ql)?:\/\/[^\s'"]+/gi,
-    "[REDACTED_DATABASE_URL]"
+  const safeLogMessage = redactSensitiveLogs(rawMessage);
+  const safeStack =
+    typeof err?.stack === "string" ? redactSensitiveLogs(err.stack) : undefined;
+
+  console.error(
+    `[TG Ads Server Error] (resolved=${resolvedStatusCode}, final=${statusCode}, dbOutage=${isDbOutage}):`,
+    safeLogMessage,
+    safeStack ? `\n${safeStack}` : ""
   );
 
-  console.error(`[TG Ads Server Error] (${statusCode}):`, safeLogMessage);
+  if (shouldTriggerMaintenance) {
+    void activateAutoMaintenanceSafely(err, req, resolvedStatusCode, isDbOutage);
+  }
 
   const retryAfterSec = Number(err?.retryAfter);
   if (statusCode === 429 && Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
@@ -136,6 +180,7 @@ export function globalErrorHandler(err, _req, res, _next) {
   const message = sanitizePublicErrorMessage(err, statusCode);
   const payload = {
     error: message,
+    maintenance: statusCode === 503,
     platform: "TG Ads"
   };
 
