@@ -106,17 +106,21 @@ function getTelegramInitData() {
   return "";
 }
 
-function buildMaintenanceHeaders() {
+function buildAdminAuthHeaders(actorId = "", adminKeyOverride = "") {
   const headers = {};
-  const adminKey = getAdminKey();
-  const userId = resolveActorId();
+  const adminKey = String(adminKeyOverride || getAdminKey() || "").trim();
+  const userId = String(actorId || resolveActorId() || "").trim();
   const initData = getTelegramInitData();
 
   if (adminKey) headers["x-admin-key"] = adminKey;
-  if (userId) headers["x-user-id"] = String(userId);
+  if (userId) headers["x-user-id"] = userId;
   if (initData) headers["x-telegram-init-data"] = initData;
 
   return headers;
+}
+
+function buildMaintenanceHeaders() {
+  return buildAdminAuthHeaders();
 }
 
 function resolveService() {
@@ -217,7 +221,26 @@ function unlockAdminSurface() {
   }
 }
 
+function extractAuthStatusCode(errOrData) {
+  const raw =
+    errOrData?.status ??
+    errOrData?.statusCode ??
+    errOrData?.response?.status ??
+    0;
+  const status = Number(raw);
+  if (status === 401 || status === 403) return status;
+
+  const message = String(errOrData?.message || errOrData?.error || "").toLowerCase();
+  if (message.includes("403") || message.includes("forbidden")) return 403;
+  if (message.includes("401") || message.includes("unauthorized")) return 401;
+  return 0;
+}
+
 async function verifyAdminAccessWithServer(actorId, adminKey = "") {
+  const effectiveKey = String(adminKey || getAdminKey() || "").trim();
+  const initData = getTelegramInitData();
+  const hasAuthCredentials = Boolean(effectiveKey || initData);
+
   try {
     const lang =
       (typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "") ||
@@ -226,33 +249,46 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
     const params = new URLSearchParams({ lang });
     if (actorId) params.set("userId", String(actorId));
 
-    const headers = {};
-    if (actorId) headers["x-user-id"] = String(actorId);
-    if (adminKey) {
-      headers["x-admin-key"] = String(adminKey);
-    } else {
-      const initData = getTelegramInitData();
-      if (initData) headers["x-telegram-init-data"] = initData;
-    }
+    const headers = buildAdminAuthHeaders(actorId, effectiveKey);
 
     const data = await requestApi(`/admin/health?${params.toString()}`, {
       method: "GET",
       headers
     });
 
-    const status = Number(data?.status ?? data?.statusCode ?? 0);
+    const status = extractAuthStatusCode(data);
     if (status === 401 || status === 403) {
-      return { ok: false, explicitDeny: true };
+      return {
+        ok: false,
+        explicitDeny: true,
+        networkError: false,
+        hasAuthCredentials
+      };
     }
 
     const ok = Boolean(data?.serverOnline === true || data?.ok === true);
-    return { ok, explicitDeny: false };
+    return {
+      ok,
+      explicitDeny: !ok && hasAuthCredentials,
+      networkError: false,
+      hasAuthCredentials
+    };
   } catch (err) {
-    const status = Number(err?.status ?? err?.statusCode ?? 0);
+    const status = extractAuthStatusCode(err);
     if (status === 401 || status === 403) {
-      return { ok: false, explicitDeny: true };
+      return {
+        ok: false,
+        explicitDeny: true,
+        networkError: false,
+        hasAuthCredentials
+      };
     }
-    return { ok: false, explicitDeny: false };
+    return {
+      ok: false,
+      explicitDeny: false,
+      networkError: true,
+      hasAuthCredentials
+    };
   }
 }
 
@@ -264,9 +300,14 @@ async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   if (!result.ok) {
     serverVerifiedAdmin = false;
     if (notifyUnauthorized) {
+      const shouldShowUnauthorized =
+        result.explicitDeny || (!result.networkError && result.hasAuthCredentials);
       notify(
-        result.explicitDeny
-          ? translate("adminUnauthorizedAccess", "You are not authorized to access TG Ads admin panel")
+        shouldShowUnauthorized
+          ? translate(
+              "adminUnauthorizedAccess",
+              "You are not authorized to access TG Ads admin panel"
+            )
           : translate("adminHealthCheckFailed", "Failed to check status"),
         "error"
       );
