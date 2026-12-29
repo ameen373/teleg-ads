@@ -76,10 +76,10 @@ function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
 }
 
-function notifyMaintenanceSafely(context = {}) {
+function notifyMaintenanceSafely(status, payload = {}) {
   try {
     if (typeof handleApiMaintenanceResponse === "function") {
-      void Promise.resolve(handleApiMaintenanceResponse(context)).catch(() => {});
+      void Promise.resolve(handleApiMaintenanceResponse(status, payload)).catch(() => {});
     }
   } catch {
     // تجاهل أخطاء واجهة الصيانة لمنع كسر سلسلة الخطأ
@@ -113,14 +113,12 @@ async function executeHttpRequest(
 
     const data = await response.json().catch(() => ({}));
     const isMaintenanceResponse =
-      response.status === 503 || data?.maintenance === true;
+      response.status === 503 ||
+      data?.maintenance === true ||
+      data?.code === "MAINTENANCE_MODE";
 
     if (isMaintenanceResponse) {
-      notifyMaintenanceSafely({
-        status: response.status,
-        data,
-        url
-      });
+      notifyMaintenanceSafely(response.status, data);
     }
 
     if (!response.ok) {
@@ -151,28 +149,22 @@ async function executeHttpRequest(
       throw err;
     }
 
-    if (data?.maintenance === true) {
-      notifyMaintenanceSafely({
-        status: response.status,
-        data,
-        url
-      });
+    if (data?.maintenance === true || data?.code === "MAINTENANCE_MODE") {
+      notifyMaintenanceSafely(response.status, data);
     }
 
     return data;
   } catch (error) {
     const status = Number(error?.status || 0);
-    const isCriticalNetworkOrServerFailure =
+    const isExplicitMaintenance =
       error?.maintenance === true ||
       status === 503 ||
-      status >= 500 ||
-      error instanceof TypeError;
+      error?.code === "MAINTENANCE_MODE";
 
-    if (isCriticalNetworkOrServerFailure) {
-      notifyMaintenanceSafely({
-        status: status || 503,
-        networkError: true,
-        url
+    if (isExplicitMaintenance) {
+      notifyMaintenanceSafely(status || 503, {
+        maintenance: true,
+        code: error?.code || "MAINTENANCE_MODE"
       });
       const maintenanceMsg = resolveApiErrorMessage(
         "maintenance_active_message",
