@@ -237,22 +237,41 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
       headers
     });
 
-    return Boolean(data?.serverOnline === true || data?.ok === true);
-  } catch {
-    return false;
+    const status = Number(data?.status ?? data?.statusCode ?? 0);
+    if (status === 401 || status === 403) {
+      return { ok: false, explicitDeny: true };
+    }
+
+    const ok = Boolean(data?.serverOnline === true || data?.ok === true);
+    return { ok, explicitDeny: false };
+  } catch (err) {
+    const status = Number(err?.status ?? err?.statusCode ?? 0);
+    if (status === 401 || status === 403) {
+      return { ok: false, explicitDeny: true };
+    }
+    return { ok: false, explicitDeny: false };
   }
 }
 
 async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
-  const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
+  const initData = getTelegramInitData();
+  const result = await verifyAdminAccessWithServer(actorId, adminKey);
 
-  if (!allowed) {
-    lockAdminSurface();
+  if (!result.ok) {
+    const hasValidCredentialsHint = Boolean(adminKey || initData);
+    if (result.explicitDeny || !serverVerifiedAdmin || !hasValidCredentialsHint) {
+      lockAdminSurface();
+    } else {
+      serverVerifiedAdmin = false;
+    }
+
     if (notifyUnauthorized) {
       notify(
-        translate("adminUnauthorizedAccess", "You are not authorized to access TG Ads admin panel"),
+        result.explicitDeny
+          ? translate("adminUnauthorizedAccess", "You are not authorized to access TG Ads admin panel")
+          : translate("adminHealthCheckFailed", "Failed to check status"),
         "error"
       );
     }
@@ -1052,13 +1071,14 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
   btn.dataset.bound = "true";
   btn.addEventListener("click", async () => {
     try {
+      const targetWorkspace = workspace || document.getElementById("admin-dynamic-workspace");
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-      if (!ok || !workspace) return;
+      if (!ok || !targetWorkspace) return;
 
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
-      await handler(workspace);
+      await handler(targetWorkspace);
     } catch (err) {
       notify(err?.message || errorFallback, "error");
     }
@@ -1440,18 +1460,25 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
 
   closeAdminPanels();
 
-  if (!hasAdminPrivilegeHint(apiServiceOrCtx, _ignoredIsOwnerArg, options)) {
-    lockAdminSurface();
-    return { renderAdminPanel, loadAndRenderAdminPending };
+  const privilegeHint = hasAdminPrivilegeHint(apiServiceOrCtx, _ignoredIsOwnerArg, options);
+  const adminSection = document.getElementById("section-admin");
+  const sectionVisible = Boolean(adminSection && !adminSection.classList.contains("hidden"));
+
+  const authResult = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
+  if (authResult.ok) {
+    unlockAdminSurface();
+  } else {
+    serverVerifiedAdmin = false;
+    if (!privilegeHint && !sectionVisible) {
+      lockAdminSurface();
+      return { renderAdminPanel, loadAndRenderAdminPending };
+    }
+    if (adminSection && !sectionVisible) {
+      adminSection.classList.remove("owner-unlocked");
+      adminSection.classList.add("hidden");
+    }
   }
 
-  const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
-  if (!isAuthorized) {
-    lockAdminSurface();
-    return { renderAdminPanel, loadAndRenderAdminPending };
-  }
-
-  unlockAdminSurface();
   bindPendingChannelsList();
   bindAdminEvents(currentWalletRefresh);
 
