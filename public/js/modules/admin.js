@@ -195,12 +195,10 @@ function lockAdminSurface() {
   if (adminSection) {
     adminSection.classList.remove("owner-unlocked");
     adminSection.classList.add("hidden");
-    adminSection.remove();
   }
   if (adminNavBtn) {
     adminNavBtn.classList.remove("owner-unlocked");
     adminNavBtn.classList.add("hidden");
-    adminNavBtn.remove();
   }
 }
 
