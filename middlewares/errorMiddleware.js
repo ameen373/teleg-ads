@@ -1,4 +1,3 @@
-// middlewares/errorMiddleware.js
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
@@ -10,6 +9,10 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const publicDir = path.resolve(__dirname, "..", "public");
+
+const AUTO_MAINTENANCE_COOLDOWN_MS = 10000;
+let lastAutoMaintenanceAttemptAt = 0;
+let autoMaintenanceInFlight = null;
 
 export const mimeTypesByExt = {
   ".html": "text/html; charset=utf-8",
@@ -127,24 +130,35 @@ function redactSensitiveLogs(text) {
     .replace(/(password|secret|token|api[_-]?key)=[^\s&'"]+/gi, "$1=[REDACTED]");
 }
 
-async function activateAutoMaintenanceSafely(err, req, statusCode, isDbOutage) {
-  try {
-    const reason = isDbOutage ? "db_outage" : `http_${statusCode}`;
-    await triggerAutoMaintenance({
-      reason,
-      statusCode,
-      method: req?.method,
-      path: req?.originalUrl || req?.url
-    });
-  } catch (maintenanceErr) {
-    const safeMaintenanceMsg = redactSensitiveLogs(
-      maintenanceErr?.message || maintenanceErr || "Unknown maintenance error"
-    );
-    console.error(
-      "[TG Ads Maintenance Trigger Error]:",
-      safeMaintenanceMsg
-    );
+async function activateAutoMaintenanceSafely(err, _req, statusCode, isDbOutage) {
+  const now = Date.now();
+  if (autoMaintenanceInFlight) {
+    return autoMaintenanceInFlight;
   }
+  if (now - lastAutoMaintenanceAttemptAt < AUTO_MAINTENANCE_COOLDOWN_MS) {
+    return;
+  }
+
+  lastAutoMaintenanceAttemptAt = now;
+  const reasonCode = isDbOutage ? "DB_OUTAGE" : `HTTP_${statusCode}`;
+
+  autoMaintenanceInFlight = (async () => {
+    try {
+      await triggerAutoMaintenance(reasonCode, err);
+    } catch (maintenanceErr) {
+      const safeMaintenanceMsg = redactSensitiveLogs(
+        maintenanceErr?.message || maintenanceErr || "Unknown maintenance error"
+      );
+      console.error(
+        "[TG Ads Maintenance Trigger Error]:",
+        safeMaintenanceMsg
+      );
+    } finally {
+      autoMaintenanceInFlight = null;
+    }
+  })();
+
+  return autoMaintenanceInFlight;
 }
 
 export function globalErrorHandler(err, req, res, _next) {
