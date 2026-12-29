@@ -106,21 +106,17 @@ function getTelegramInitData() {
   return "";
 }
 
-function buildAdminAuthHeaders(actorId = "", adminKeyOverride = "") {
+function buildMaintenanceHeaders() {
   const headers = {};
-  const adminKey = String(adminKeyOverride || getAdminKey() || "").trim();
-  const userId = String(actorId || resolveActorId() || "").trim();
+  const adminKey = getAdminKey();
+  const userId = resolveActorId();
   const initData = getTelegramInitData();
 
   if (adminKey) headers["x-admin-key"] = adminKey;
-  if (userId) headers["x-user-id"] = userId;
+  if (userId) headers["x-user-id"] = String(userId);
   if (initData) headers["x-telegram-init-data"] = initData;
 
   return headers;
-}
-
-function buildMaintenanceHeaders() {
-  return buildAdminAuthHeaders();
 }
 
 function resolveService() {
@@ -199,10 +195,12 @@ function lockAdminSurface() {
   if (adminSection) {
     adminSection.classList.remove("owner-unlocked");
     adminSection.classList.add("hidden");
+    adminSection.remove();
   }
   if (adminNavBtn) {
     adminNavBtn.classList.remove("owner-unlocked");
     adminNavBtn.classList.add("hidden");
+    adminNavBtn.remove();
   }
 }
 
@@ -221,26 +219,7 @@ function unlockAdminSurface() {
   }
 }
 
-function extractAuthStatusCode(errOrData) {
-  const raw =
-    errOrData?.status ??
-    errOrData?.statusCode ??
-    errOrData?.response?.status ??
-    0;
-  const status = Number(raw);
-  if (status === 401 || status === 403) return status;
-
-  const message = String(errOrData?.message || errOrData?.error || "").toLowerCase();
-  if (message.includes("403") || message.includes("forbidden")) return 403;
-  if (message.includes("401") || message.includes("unauthorized")) return 401;
-  return 0;
-}
-
 async function verifyAdminAccessWithServer(actorId, adminKey = "") {
-  const effectiveKey = String(adminKey || getAdminKey() || "").trim();
-  const initData = getTelegramInitData();
-  const hasAuthCredentials = Boolean(effectiveKey || initData);
-
   try {
     const lang =
       (typeof getCurrentLanguage === "function" ? getCurrentLanguage() : "") ||
@@ -249,66 +228,33 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
     const params = new URLSearchParams({ lang });
     if (actorId) params.set("userId", String(actorId));
 
-    const headers = buildAdminAuthHeaders(actorId, effectiveKey);
+    const headers = {};
+    if (actorId) headers["x-user-id"] = String(actorId);
+    if (adminKey) headers["x-admin-key"] = String(adminKey);
+    const initData = getTelegramInitData();
+    if (initData) headers["x-telegram-init-data"] = initData;
 
     const data = await requestApi(`/admin/health?${params.toString()}`, {
       method: "GET",
       headers
     });
 
-    const status = extractAuthStatusCode(data);
-    if (status === 401 || status === 403) {
-      return {
-        ok: false,
-        explicitDeny: true,
-        networkError: false,
-        hasAuthCredentials
-      };
-    }
-
-    const ok = Boolean(data?.serverOnline === true || data?.ok === true);
-    return {
-      ok,
-      explicitDeny: !ok && hasAuthCredentials,
-      networkError: false,
-      hasAuthCredentials
-    };
-  } catch (err) {
-    const status = extractAuthStatusCode(err);
-    if (status === 401 || status === 403) {
-      return {
-        ok: false,
-        explicitDeny: true,
-        networkError: false,
-        hasAuthCredentials
-      };
-    }
-    return {
-      ok: false,
-      explicitDeny: false,
-      networkError: true,
-      hasAuthCredentials
-    };
+    return Boolean(data?.serverOnline === true || data?.ok === true);
+  } catch {
+    return false;
   }
 }
 
 async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   const actorId = resolveActorId();
   const adminKey = getAdminKey();
-  const result = await verifyAdminAccessWithServer(actorId, adminKey);
+  const allowed = await verifyAdminAccessWithServer(actorId, adminKey);
 
-  if (!result.ok) {
-    serverVerifiedAdmin = false;
+  if (!allowed) {
+    lockAdminSurface();
     if (notifyUnauthorized) {
-      const shouldShowUnauthorized =
-        result.explicitDeny || (!result.networkError && result.hasAuthCredentials);
       notify(
-        shouldShowUnauthorized
-          ? translate(
-              "adminUnauthorizedAccess",
-              "You are not authorized to access TG Ads admin panel"
-            )
-          : translate("adminHealthCheckFailed", "Failed to check status"),
+        translate("adminUnauthorizedAccess", "You are not authorized to access TG Ads admin panel"),
         "error"
       );
     }
@@ -1108,14 +1054,13 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
   btn.dataset.bound = "true";
   btn.addEventListener("click", async () => {
     try {
-      const targetWorkspace = workspace || document.getElementById("admin-dynamic-workspace");
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-      if (!ok || !targetWorkspace) return;
+      if (!ok || !workspace) return;
 
       const opened = openAdminPanel("workspace", { toggleIfSame: true });
       if (!opened) return;
 
-      await handler(targetWorkspace);
+      await handler(workspace);
     } catch (err) {
       notify(err?.message || errorFallback, "error");
     }
@@ -1497,25 +1442,18 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
 
   closeAdminPanels();
 
-  const privilegeHint = hasAdminPrivilegeHint(apiServiceOrCtx, _ignoredIsOwnerArg, options);
-  const adminSection = document.getElementById("section-admin");
-  const sectionVisible = Boolean(adminSection && !adminSection.classList.contains("hidden"));
-
-  const authResult = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
-  if (authResult.ok) {
-    unlockAdminSurface();
-  } else {
-    serverVerifiedAdmin = false;
-    if (!privilegeHint && !sectionVisible) {
-      lockAdminSurface();
-      return { renderAdminPanel, loadAndRenderAdminPending };
-    }
-    if (adminSection && !sectionVisible) {
-      adminSection.classList.remove("owner-unlocked");
-      adminSection.classList.add("hidden");
-    }
+  if (!hasAdminPrivilegeHint(apiServiceOrCtx, _ignoredIsOwnerArg, options)) {
+    lockAdminSurface();
+    return { renderAdminPanel, loadAndRenderAdminPending };
   }
 
+  const isAuthorized = await verifyAdminAccessWithServer(currentUserId, getAdminKey());
+  if (!isAuthorized) {
+    lockAdminSurface();
+    return { renderAdminPanel, loadAndRenderAdminPending };
+  }
+
+  unlockAdminSurface();
   bindPendingChannelsList();
   bindAdminEvents(currentWalletRefresh);
 
