@@ -14,15 +14,34 @@ function normalizeSessionLanguage(rawLang) {
   return clean.startsWith("ar") ? "ar" : "en";
 }
 
-function verifyTelegramWebAppDataDetailed(initData) {
+/**
+ * مقارنة آمنة زمنياً للمفاتيح/التجزئات لتفادي هجمات التوقيت (Timing Attacks)
+ * ولا تُسرّب أي قيمة أو طول للمفاتيح.
+ */
+function timingSafeEqualString(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (!a || !b) return false;
+
+  const key = crypto.createHash("sha256").update("tg-ads-timing-safe-compare").digest();
+  const digestA = crypto.createHmac("sha256", key).update(a).digest();
+  const digestB = crypto.createHmac("sha256", key).update(b).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+function parseAndValidateTelegramInitData(initData) {
   if (!initData || typeof initData !== "string") {
+    return { user: null, reason: "MISSING_INIT_DATA" };
+  }
+  const trimmed = initData.trim();
+  if (!trimmed) {
     return { user: null, reason: "MISSING_INIT_DATA" };
   }
   if (!BOT_TOKEN) {
     return { user: null, reason: "MISSING_BOT_TOKEN" };
   }
+
   try {
-    const urlParams = new URLSearchParams(initData);
+    const urlParams = new URLSearchParams(trimmed);
     const hash = urlParams.get("hash");
     const authDateRaw = urlParams.get("auth_date");
 
@@ -58,9 +77,12 @@ function verifyTelegramWebAppDataDetailed(initData) {
       .update(dataCheckString)
       .digest("hex");
 
-    const hashBuf = Buffer.from(hash, "hex");
-    const calcBuf = Buffer.from(calculatedHash, "hex");
-    if (hashBuf.length !== calcBuf.length || !crypto.timingSafeEqual(hashBuf, calcBuf)) {
+    const normalizedHash = String(hash).trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(normalizedHash)) {
+      return { user: null, reason: "INVALID_HASH" };
+    }
+
+    if (!timingSafeEqualString(normalizedHash, calculatedHash)) {
       return { user: null, reason: "INVALID_HASH" };
     }
 
@@ -80,66 +102,54 @@ function verifyTelegramWebAppDataDetailed(initData) {
   }
 }
 
+export function verifyTelegramWebAppDataDetailed(initData) {
+  return parseAndValidateTelegramInitData(initData);
+}
+
 export function verifyTelegramWebAppData(initData) {
-  if (!initData || typeof initData !== "string" || !BOT_TOKEN) return null;
-  try {
-    const urlParams = new URLSearchParams(initData);
-    const hash = urlParams.get("hash");
-    const authDateRaw = urlParams.get("auth_date");
+  const { user } = parseAndValidateTelegramInitData(initData);
+  return user || null;
+}
 
-    if (!hash || !authDateRaw) return null;
+function hasValidAdminApiKey(req) {
+  const configuredKey = config.adminApiKey;
+  if (!configuredKey || typeof configuredKey !== "string") return false;
+  const providedKey = String(req.header("x-admin-key") || "").trim();
+  if (!providedKey) return false;
+  return timingSafeEqualString(providedKey, configuredKey.trim());
+}
 
-    const authDateSeconds = Number(authDateRaw);
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    if (
-      !Number.isFinite(authDateSeconds) ||
-      authDateSeconds <= 0 ||
-      nowSeconds - authDateSeconds > config.initDataMaxAgeSeconds ||
-      authDateSeconds - nowSeconds > 300
-    ) {
-      return null;
-    }
-
-    urlParams.delete("hash");
-    const dataCheckString = Array.from(urlParams.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, val]) => `${key}=${val}`)
-      .join("\n");
-
-    const secretKey = crypto
-      .createHmac("sha256", "WebAppData")
-      .update(BOT_TOKEN)
-      .digest();
-
-    const calculatedHash = crypto
-      .createHmac("sha256", secretKey)
-      .update(dataCheckString)
-      .digest("hex");
-
-    const hashBuf = Buffer.from(hash, "hex");
-    const calcBuf = Buffer.from(calculatedHash, "hex");
-    if (hashBuf.length !== calcBuf.length || !crypto.timingSafeEqual(hashBuf, calcBuf)) {
-      return null;
-    }
-
-    const userRaw = urlParams.get("user");
-    if (!userRaw) return null;
-
-    const parsedUser = JSON.parse(userRaw);
-    if (!parsedUser || !parsedUser.id) return null;
-
-    return parsedUser;
-  } catch {
-    return null;
-  }
+function hasVerifiedAdminPrivileges(req) {
+  const hasValidApiKey = hasValidAdminApiKey(req);
+  const hasVerifiedAdminSession = Boolean(
+    req.uid &&
+      isUserAdmin(req.uid) &&
+      req.isAdmin === true &&
+      req.userRole === USER_ROLES.ADMIN
+  );
+  return hasVerifiedAdminSession || hasValidApiKey;
 }
 
 export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
-  const initData = req.headers["x-telegram-init-data"];
+  const rawInitData = req.headers["x-telegram-init-data"];
+  const initData = typeof rawInitData === "string" ? rawInitData.trim() : "";
+
+  if (!initData) {
+    await logSecurityEvent("MISSING_AUTH_HEADER", {
+      ip: req.ip,
+      path: req.originalUrl || req.path,
+      method: req.method,
+      reason: "MISSING_INIT_DATA"
+    });
+    return res.status(401).json({ error: "Unauthorized or expired Telegram session" });
+  }
+
   const { user: verifiedUser, reason } = verifyTelegramWebAppDataDetailed(initData);
 
   if (!verifiedUser || !verifiedUser.id) {
-    await logSecurityEvent("UNVERIFIED_ACCESS_ATTEMPT", {
+    const eventName =
+      reason === "MISSING_INIT_DATA" ? "MISSING_AUTH_HEADER" : "UNVERIFIED_ACCESS_ATTEMPT";
+    await logSecurityEvent(eventName, {
       ip: req.ip,
       path: req.originalUrl || req.path,
       method: req.method,
@@ -182,8 +192,7 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
 });
 
 export const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
-  const providedKey = String(req.header("x-admin-key") || "").trim();
-  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
+  const hasValidApiKey = hasValidAdminApiKey(req);
 
   const hasVerifiedAdminSession = Boolean(
     req.uid &&
@@ -197,25 +206,13 @@ export const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
       userId: req.uid || req.tgUser?.id || null,
       username: req.tgUser?.username || "",
       ip: req.ip,
-      path: req.path,
+      path: req.originalUrl || req.path,
       method: req.method
     });
     return res.status(403).json({ error: "Forbidden: Admin privileges required" });
   }
   next();
 });
-
-function hasVerifiedAdminPrivileges(req) {
-  const providedKey = String(req.header("x-admin-key") || "").trim();
-  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
-  const hasVerifiedAdminSession = Boolean(
-    req.uid &&
-      isUserAdmin(req.uid) &&
-      req.isAdmin === true &&
-      req.userRole === USER_ROLES.ADMIN
-  );
-  return hasVerifiedAdminSession || hasValidApiKey;
-}
 
 function extractChannelLookupKey(req) {
   const rawId =
@@ -232,7 +229,9 @@ function extractChannelLookupKey(req) {
 
 export async function verifyChannelOwnership(userId, channelOrId, options = {}) {
   const actorId = String(userId || "").trim();
-  if (!actorId) {
+  const isAdmin = Boolean(options.isAdmin);
+
+  if (!actorId && !isAdmin) {
     return { allowed: false, code: "UNAUTHORIZED", status: 401, channel: null };
   }
 
@@ -258,8 +257,7 @@ export async function verifyChannelOwnership(userId, channelOrId, options = {}) 
   const ownerId = String(
     channelRow.owner_id ?? channelRow.ownerId ?? channelRow.ownerTelegramId ?? ""
   ).trim();
-  const isAdmin = Boolean(options.isAdmin);
-  const isOwner = Boolean(ownerId && ownerId === actorId);
+  const isOwner = Boolean(actorId && ownerId && timingSafeEqualString(ownerId, actorId));
 
   if (!isOwner && !isAdmin) {
     return {
@@ -295,10 +293,11 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
   const isAdmin = hasVerifiedAdminPrivileges(req);
 
   if (!actorId && !isAdmin) {
-    await logSecurityEvent("CHANNEL_AUTH_MISSING", {
+    await logSecurityEvent("MISSING_AUTH_HEADER", {
       ip: req.ip,
-      path: req.path,
-      method: req.method
+      path: req.originalUrl || req.path,
+      method: req.method,
+      reason: "CHANNEL_AUTH_MISSING"
     });
     return res.status(401).json({ error: "Unauthorized session" });
   }
@@ -308,7 +307,9 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
     return res.status(400).json({ error: "Channel identifier is required" });
   }
 
-  const allowArchived = Boolean(req.body?.allowArchived === true || req.query?.includeArchived === "true");
+  const allowArchived = Boolean(
+    req.body?.allowArchived === true || req.query?.includeArchived === "true"
+  );
   const check = await verifyChannelOwnership(actorId, lookupKey, {
     isAdmin,
     allowArchived
@@ -317,11 +318,10 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
   if (!check.allowed) {
     if (check.status === 403) {
       await logSecurityEvent("CHANNEL_OWNERSHIP_VIOLATION", {
-        userId: actorId,
+        userId: actorId || null,
         channelId: lookupKey,
-        ownerId: check.channel?.owner_id || null,
         ip: req.ip,
-        path: req.path,
+        path: req.originalUrl || req.path,
         method: req.method
       });
     }
@@ -331,7 +331,9 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
           ? "Forbidden: You do not own this channel"
           : check.status === 404
             ? "Channel not found"
-            : "Channel is archived or unavailable",
+            : check.status === 401
+              ? "Unauthorized session"
+              : "Channel is archived or unavailable",
       code: check.code
     });
   }
