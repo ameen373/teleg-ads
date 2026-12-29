@@ -1,6 +1,12 @@
 import { getMaintenanceState } from '../services/maintenanceService.js';
 
-const ALLOWLIST_PREFIXES = ['/api/admin/maintenance', '/health', '/api/health'];
+const ALLOWLIST_PREFIXES = [
+  '/api/admin/maintenance',
+  '/health',
+  '/api/health',
+  '/css/maintenance.css',
+  '/js/modules/maintenance.js'
+];
 
 export async function maintenanceMiddleware(req, res, next) {
   const path = req.path || req.originalUrl || '';
