@@ -14,61 +14,15 @@ function normalizeSessionLanguage(rawLang) {
   return clean.startsWith("ar") ? "ar" : "en";
 }
 
-function classifyInitDataFailure(reason) {
-  switch (reason) {
-    case "MISSING_INIT_DATA":
-    case "MISSING_HASH_OR_AUTH_DATE":
-    case "MISSING_USER":
-      return {
-        code: "INIT_DATA_MISSING",
-        error: "Missing Telegram initData session"
-      };
-    case "EXPIRED_AUTH_DATE":
-      return {
-        code: "INIT_DATA_EXPIRED",
-        error: "Expired Telegram initData session"
-      };
-    case "INVALID_AUTH_DATE":
-    case "FUTURE_AUTH_DATE":
-    case "INVALID_HASH":
-    case "PARSE_ERROR":
-    case "MISSING_BOT_TOKEN":
-    default:
-      return {
-        code: "INIT_DATA_INVALID",
-        error: "Invalid Telegram initData signature or payload"
-      };
-  }
-}
-
-/**
- * مقارنة آمنة زمنياً للمفاتيح/التجزئات لتفادي هجمات التوقيت (Timing Attacks)
- * ولا تُسرّب أي قيمة أو طول للمفاتيح.
- */
-function timingSafeEqualString(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  if (!a || !b) return false;
-
-  const key = crypto.createHash("sha256").update("tg-ads-timing-safe-compare").digest();
-  const digestA = crypto.createHmac("sha256", key).update(a).digest();
-  const digestB = crypto.createHmac("sha256", key).update(b).digest();
-  return crypto.timingSafeEqual(digestA, digestB);
-}
-
-function parseAndValidateTelegramInitData(initData) {
+function verifyTelegramWebAppDataDetailed(initData) {
   if (!initData || typeof initData !== "string") {
-    return { user: null, reason: "MISSING_INIT_DATA" };
-  }
-  const trimmed = initData.trim();
-  if (!trimmed) {
     return { user: null, reason: "MISSING_INIT_DATA" };
   }
   if (!BOT_TOKEN) {
     return { user: null, reason: "MISSING_BOT_TOKEN" };
   }
-
   try {
-    const urlParams = new URLSearchParams(trimmed);
+    const urlParams = new URLSearchParams(initData);
     const hash = urlParams.get("hash");
     const authDateRaw = urlParams.get("auth_date");
 
@@ -104,12 +58,9 @@ function parseAndValidateTelegramInitData(initData) {
       .update(dataCheckString)
       .digest("hex");
 
-    const normalizedHash = String(hash).trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(normalizedHash)) {
-      return { user: null, reason: "INVALID_HASH" };
-    }
-
-    if (!timingSafeEqualString(normalizedHash, calculatedHash)) {
+    const hashBuf = Buffer.from(hash, "hex");
+    const calcBuf = Buffer.from(calculatedHash, "hex");
+    if (hashBuf.length !== calcBuf.length || !crypto.timingSafeEqual(hashBuf, calcBuf)) {
       return { user: null, reason: "INVALID_HASH" };
     }
 
@@ -129,81 +80,76 @@ function parseAndValidateTelegramInitData(initData) {
   }
 }
 
-export function verifyTelegramWebAppDataDetailed(initData) {
-  return parseAndValidateTelegramInitData(initData);
-}
-
 export function verifyTelegramWebAppData(initData) {
-  const { user } = parseAndValidateTelegramInitData(initData);
-  return user || null;
-}
+  if (!initData || typeof initData !== "string" || !BOT_TOKEN) return null;
+  try {
+    const urlParams = new URLSearchParams(initData);
+    const hash = urlParams.get("hash");
+    const authDateRaw = urlParams.get("auth_date");
 
-function hasValidAdminApiKey(req) {
-  const configuredKey = config.adminApiKey;
-  if (!configuredKey || typeof configuredKey !== "string") return false;
-  const providedKey = String(req.header("x-admin-key") || "").trim();
-  if (!providedKey) return false;
-  return timingSafeEqualString(providedKey, configuredKey.trim());
-}
+    if (!hash || !authDateRaw) return null;
 
-function hasVerifiedAdminPrivileges(req) {
-  const hasValidApiKey = hasValidAdminApiKey(req);
-  const hasVerifiedAdminSession = Boolean(
-    req.uid &&
-      isUserAdmin(req.uid) &&
-      req.isAdmin === true &&
-      req.userRole === USER_ROLES.ADMIN
-  );
-  return hasVerifiedAdminSession || hasValidApiKey;
+    const authDateSeconds = Number(authDateRaw);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (
+      !Number.isFinite(authDateSeconds) ||
+      authDateSeconds <= 0 ||
+      nowSeconds - authDateSeconds > config.initDataMaxAgeSeconds ||
+      authDateSeconds - nowSeconds > 300
+    ) {
+      return null;
+    }
+
+    urlParams.delete("hash");
+    const dataCheckString = Array.from(urlParams.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, val]) => `${key}=${val}`)
+      .join("\n");
+
+    const secretKey = crypto
+      .createHmac("sha256", "WebAppData")
+      .update(BOT_TOKEN)
+      .digest();
+
+    const calculatedHash = crypto
+      .createHmac("sha256", secretKey)
+      .update(dataCheckString)
+      .digest("hex");
+
+    const hashBuf = Buffer.from(hash, "hex");
+    const calcBuf = Buffer.from(calculatedHash, "hex");
+    if (hashBuf.length !== calcBuf.length || !crypto.timingSafeEqual(hashBuf, calcBuf)) {
+      return null;
+    }
+
+    const userRaw = urlParams.get("user");
+    if (!userRaw) return null;
+
+    const parsedUser = JSON.parse(userRaw);
+    if (!parsedUser || !parsedUser.id) return null;
+
+    return parsedUser;
+  } catch {
+    return null;
+  }
 }
 
 export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
-  const rawInitData = req.headers["x-telegram-init-data"];
-  const initData = typeof rawInitData === "string" ? rawInitData.trim() : "";
-
-  if (!initData) {
-    const failure = classifyInitDataFailure("MISSING_INIT_DATA");
-    await logSecurityEvent("MISSING_AUTH_HEADER", {
-      ip: req.ip,
-      path: req.originalUrl || req.path,
-      method: req.method,
-      reason: "MISSING_INIT_DATA",
-      authFailureType: "INIT_DATA"
-    });
-    return res.status(401).json({
-      error: failure.error,
-      code: failure.code,
-      reason: "MISSING_INIT_DATA",
-      authFailureType: "INIT_DATA"
-    });
-  }
-
+  const initData = req.headers["x-telegram-init-data"];
   const { user: verifiedUser, reason } = verifyTelegramWebAppDataDetailed(initData);
 
   if (!verifiedUser || !verifiedUser.id) {
-    const normalizedReason = reason || "MISSING_USER";
-    const failure = classifyInitDataFailure(normalizedReason);
-    const eventName =
-      normalizedReason === "MISSING_INIT_DATA"
-        ? "MISSING_AUTH_HEADER"
-        : "UNVERIFIED_ACCESS_ATTEMPT";
-    await logSecurityEvent(eventName, {
+    await logSecurityEvent("UNVERIFIED_ACCESS_ATTEMPT", {
       ip: req.ip,
       path: req.originalUrl || req.path,
       method: req.method,
-      reason: normalizedReason,
-      authFailureType: "INIT_DATA"
+      reason: reason || "MISSING_USER"
     });
-    return res.status(401).json({
-      error: failure.error,
-      code: failure.code,
-      reason: normalizedReason,
-      authFailureType: "INIT_DATA"
-    });
+    return res.status(401).json({ error: "Unauthorized or expired Telegram session" });
   }
 
   const telegramUserId = String(verifiedUser.id).trim();
-  const isEnvAdmin = Boolean(isUserAdmin(telegramUserId));
+  const isEnvAdmin = isUserAdmin(telegramUserId);
   const rawLanguage = verifiedUser.language_code || "en";
 
   const dbUser = await ensureUserDoc(telegramUserId, {
@@ -215,12 +161,10 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
     languageCode: rawLanguage
   });
 
-  const hasDbUser = Boolean(dbUser && typeof dbUser === "object");
   const isDbAdmin = Boolean(
-    hasDbUser && (dbUser.isAdmin === true || dbUser.role === USER_ROLES.ADMIN)
+    dbUser && (dbUser.isAdmin === true || dbUser.role === USER_ROLES.ADMIN)
   );
-  // لا نرفض مستخدماً صحيحاً في ADMIN_IDS بسبب تأخر مزامنة حقل قديم في قاعدة البيانات
-  const effectiveIsAdmin = Boolean(isEnvAdmin || (hasDbUser && isDbAdmin));
+  const effectiveIsAdmin = Boolean(isEnvAdmin && isDbAdmin);
   const sessionLanguage = normalizeSessionLanguage(
     dbUser?.languageCode || dbUser?.language_code || rawLanguage
   );
@@ -231,9 +175,6 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
   req.userRecord = dbUser;
   req.userLanguage = sessionLanguage;
   req.languageCode = sessionLanguage;
-  req.isEnvAdmin = isEnvAdmin;
-  req.authFailureType = null;
-  req.adminCheckReason = isEnvAdmin ? "ENV_ADMIN" : "NOT_IN_ADMIN_IDS";
   req.userRole = effectiveIsAdmin ? USER_ROLES.ADMIN : USER_ROLES.USER;
   req.isOwner = effectiveIsAdmin;
   req.isAdmin = effectiveIsAdmin;
@@ -241,40 +182,40 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
 });
 
 export const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
-  const hasValidApiKey = hasValidAdminApiKey(req);
-  const envAdmin = Boolean(req.uid && isUserAdmin(req.uid));
+  const providedKey = String(req.header("x-admin-key") || "").trim();
+  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
 
   const hasVerifiedAdminSession = Boolean(
     req.uid &&
-      envAdmin &&
+      isUserAdmin(req.uid) &&
       req.isAdmin === true &&
       req.userRole === USER_ROLES.ADMIN
   );
 
   if (!hasVerifiedAdminSession && !hasValidApiKey) {
-    const reason = !req.uid
-      ? "MISSING_AUTH_SESSION"
-      : !envAdmin
-        ? "NOT_IN_ADMIN_IDS"
-        : "ADMIN_SESSION_MISMATCH";
     await logSecurityEvent("ADMIN_BREACH_ATTEMPT", {
       userId: req.uid || req.tgUser?.id || null,
       username: req.tgUser?.username || "",
       ip: req.ip,
-      path: req.originalUrl || req.path,
-      method: req.method,
-      reason,
-      authFailureType: "ADMIN_IDS"
+      path: req.path,
+      method: req.method
     });
-    return res.status(403).json({
-      error: "Forbidden: Admin privileges required (user is not listed in ADMIN_IDS)",
-      code: "NOT_IN_ADMIN_IDS",
-      reason,
-      authFailureType: "ADMIN_IDS"
-    });
+    return res.status(403).json({ error: "Forbidden: Admin privileges required" });
   }
   next();
 });
+
+function hasVerifiedAdminPrivileges(req) {
+  const providedKey = String(req.header("x-admin-key") || "").trim();
+  const hasValidApiKey = Boolean(config.adminApiKey) && providedKey === config.adminApiKey;
+  const hasVerifiedAdminSession = Boolean(
+    req.uid &&
+      isUserAdmin(req.uid) &&
+      req.isAdmin === true &&
+      req.userRole === USER_ROLES.ADMIN
+  );
+  return hasVerifiedAdminSession || hasValidApiKey;
+}
 
 function extractChannelLookupKey(req) {
   const rawId =
@@ -291,9 +232,7 @@ function extractChannelLookupKey(req) {
 
 export async function verifyChannelOwnership(userId, channelOrId, options = {}) {
   const actorId = String(userId || "").trim();
-  const isAdmin = Boolean(options.isAdmin);
-
-  if (!actorId && !isAdmin) {
+  if (!actorId) {
     return { allowed: false, code: "UNAUTHORIZED", status: 401, channel: null };
   }
 
@@ -319,7 +258,8 @@ export async function verifyChannelOwnership(userId, channelOrId, options = {}) 
   const ownerId = String(
     channelRow.owner_id ?? channelRow.ownerId ?? channelRow.ownerTelegramId ?? ""
   ).trim();
-  const isOwner = Boolean(actorId && ownerId && timingSafeEqualString(ownerId, actorId));
+  const isAdmin = Boolean(options.isAdmin);
+  const isOwner = Boolean(ownerId && ownerId === actorId);
 
   if (!isOwner && !isAdmin) {
     return {
@@ -355,11 +295,10 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
   const isAdmin = hasVerifiedAdminPrivileges(req);
 
   if (!actorId && !isAdmin) {
-    await logSecurityEvent("MISSING_AUTH_HEADER", {
+    await logSecurityEvent("CHANNEL_AUTH_MISSING", {
       ip: req.ip,
-      path: req.originalUrl || req.path,
-      method: req.method,
-      reason: "CHANNEL_AUTH_MISSING"
+      path: req.path,
+      method: req.method
     });
     return res.status(401).json({ error: "Unauthorized session" });
   }
@@ -369,9 +308,7 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
     return res.status(400).json({ error: "Channel identifier is required" });
   }
 
-  const allowArchived = Boolean(
-    req.body?.allowArchived === true || req.query?.includeArchived === "true"
-  );
+  const allowArchived = Boolean(req.body?.allowArchived === true || req.query?.includeArchived === "true");
   const check = await verifyChannelOwnership(actorId, lookupKey, {
     isAdmin,
     allowArchived
@@ -380,10 +317,11 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
   if (!check.allowed) {
     if (check.status === 403) {
       await logSecurityEvent("CHANNEL_OWNERSHIP_VIOLATION", {
-        userId: actorId || null,
+        userId: actorId,
         channelId: lookupKey,
+        ownerId: check.channel?.owner_id || null,
         ip: req.ip,
-        path: req.originalUrl || req.path,
+        path: req.path,
         method: req.method
       });
     }
@@ -393,9 +331,7 @@ export const channelOwnerOrAdminMiddleware = asyncHandler(async (req, res, next)
           ? "Forbidden: You do not own this channel"
           : check.status === 404
             ? "Channel not found"
-            : check.status === 401
-              ? "Unauthorized session"
-              : "Channel is archived or unavailable",
+            : "Channel is archived or unavailable",
       code: check.code
     });
   }
