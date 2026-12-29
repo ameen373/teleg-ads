@@ -11,6 +11,7 @@ import {
   spaFallbackHandler,
   globalErrorHandler
 } from "./middlewares/errorMiddleware.js";
+import { maintenanceMiddleware } from "./middlewares/maintenanceMiddleware.js";
 import {
   setupWebhookHandler,
   telegramWebhookHandler
@@ -90,13 +91,26 @@ function invokeCronSyncRoute(req, res, next) {
     if (res.headersSent) {
       return next(err);
     }
-    const statusErr = new Error(err?.message || "Cron synchronization failed");
+    const statusErr = new Error("Cron synchronization failed");
     statusErr.statusCode =
       Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
         ? err.statusCode
         : 500;
     return next(statusErr);
   });
+}
+
+function isMaintenanceExemptRequest(req) {
+  const rawPath = String(req.originalUrl || req.url || "").split("?")[0];
+  const normalizedPath =
+    rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+
+  return (
+    normalizedPath === "/health" ||
+    normalizedPath === "/api/health" ||
+    normalizedPath === "/api/admin/maintenance" ||
+    normalizedPath.startsWith("/api/admin/maintenance/")
+  );
 }
 
 function createTgAdsApp() {
@@ -131,6 +145,30 @@ function createTgAdsApp() {
       return next(parseErr);
     }
     return next(err);
+  });
+
+  app.use((req, res, next) => {
+    if (isMaintenanceExemptRequest(req)) {
+      return next();
+    }
+    return maintenanceMiddleware(req, res, (err) => {
+      if (!err) {
+        return next();
+      }
+      console.error(
+        `[TG Ads Maintenance Middleware Error] (${req.method} ${req.originalUrl || req.url}):`,
+        err?.message || err
+      );
+      if (res.headersSent) {
+        return next(err);
+      }
+      const statusErr = new Error("Service temporarily unavailable");
+      statusErr.statusCode =
+        Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+          ? err.statusCode
+          : 503;
+      return next(statusErr);
+    });
   });
 
   app.use(
