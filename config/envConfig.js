@@ -151,6 +151,20 @@ export const platformFeePercent = parsePlatformFeePercent(
 );
 export const platformFeeRate = platformFeePercent / 100;
 
+export const AUTO_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
+  process.env.AUTO_SYNC_INTERVAL_MS,
+  10 * 60 * 1000
+);
+export const LIVE_STATS_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
+  process.env.LIVE_STATS_SYNC_INTERVAL_MS,
+  60 * 1000
+);
+
+const viewsSyncBatchSize = Math.max(
+  1,
+  Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 10))
+);
+
 export const config = {
   platformName: PLATFORM_NAME,
   env: NODE_ENV,
@@ -159,6 +173,11 @@ export const config = {
   port: parsePositiveNumberEnv(process.env.PORT, 3000),
   botUsername: BOT_USERNAME,
   botLink: BOT_LINK,
+  botToken: BOT_TOKEN,
+  databaseUrl: DATABASE_URL,
+  ownerId: OWNER_ID,
+  mediaStorageChatId: MEDIA_STORAGE_CHAT_ID,
+  adminIds: ADMIN_IDS,
   depositNetwork: stripWrappingQuotes(process.env.DEPOSIT_NETWORK) || "USDT - BEP20",
   withdrawalNetwork:
     stripWrappingQuotes(process.env.WITHDRAWAL_NETWORK) || "USDT - TRC20",
@@ -195,25 +214,17 @@ export const config = {
   cronRunPath: CRON_RUN_PATH,
   cronSchedule: CRON_SCHEDULE,
   viewsCheckChatId: VIEWS_CHECK_CHAT_ID,
-  viewsSyncBatchSize: Math.max(
-    1,
-    Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 10))
-  ),
+  viewsSyncBatchSize,
   initDataMaxAgeSeconds: parsePositiveNumberEnv(
     process.env.INIT_DATA_MAX_AGE_SECONDS,
     86400
   ),
-  jsonBodyLimit: stripWrappingQuotes(process.env.JSON_BODY_LIMIT) || "25mb"
+  jsonBodyLimit: stripWrappingQuotes(process.env.JSON_BODY_LIMIT) || "25mb",
+  autoSyncIntervalMs: AUTO_SYNC_INTERVAL_MS,
+  liveStatsSyncIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS,
+  db: dbConfig
 };
 
-export const AUTO_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
-  process.env.AUTO_SYNC_INTERVAL_MS,
-  10 * 60 * 1000
-);
-export const LIVE_STATS_SYNC_INTERVAL_MS = parsePositiveNumberEnv(
-  process.env.LIVE_STATS_SYNC_INTERVAL_MS,
-  60 * 1000
-);
 export const VIEWS_SYNC_BATCH_SIZE = config.viewsSyncBatchSize;
 
 export const TG_RATE_LIMIT_CONFIG = {
@@ -297,3 +308,14 @@ export function getEnvHealthSummary() {
     adminCount: ADMIN_IDS.size
   };
 }
+
+export const envConfig = {
+  ...config,
+  dbConfig,
+  tgRateLimit: TG_RATE_LIMIT_CONFIG,
+  isUserAdmin,
+  validateCronAndSyncEnv,
+  getEnvHealthSummary
+};
+
+export default envConfig;
