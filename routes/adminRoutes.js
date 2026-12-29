@@ -30,6 +30,11 @@ import {
   sortByCreatedAtDesc
 } from "../services/walletService.js";
 import {
+  getMaintenanceState,
+  setManualMaintenance,
+  clearAutoMaintenance
+} from "../services/maintenanceService.js";
+import {
   setLastSyncTimestamp,
   runFullMonitoringCycle,
   triggerPassiveMonitoringIfDue
@@ -67,6 +72,83 @@ async function queryPlatformEarningsSummary() {
     totalNetEarnings: roundMoney(Number(row.total_net || 0))
   };
 }
+
+router.get(
+  "/admin/maintenance",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (_req, res) => {
+    const maintenance = await getMaintenanceState();
+    return res.json({
+      success: true,
+      maintenance
+    });
+  })
+);
+
+router.post(
+  "/admin/maintenance",
+  telegramAuthMiddleware,
+  ownerOnlyMiddleware,
+  asyncHandler(async (req, res) => {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const action = String(body.action || "").trim().toLowerCase();
+    const clearAuto = Boolean(body.clearAuto) || action === "clear_auto";
+    const hasManualFlag = typeof body.enabled === "boolean" || typeof body.manualEnabled === "boolean";
+    const manualEnabled =
+      typeof body.enabled === "boolean"
+        ? body.enabled
+        : typeof body.manualEnabled === "boolean"
+          ? body.manualEnabled
+          : undefined;
+    const reason =
+      typeof body.reason === "string"
+        ? body.reason.trim().slice(0, 300)
+        : undefined;
+
+    if (!clearAuto && !hasManualFlag) {
+      return res.status(400).json({
+        error: "يجب تحديد enabled (boolean) أو clearAuto (true)"
+      });
+    }
+
+    let maintenance;
+    if (clearAuto && !hasManualFlag) {
+      maintenance = await clearAutoMaintenance({
+        actorId: req.uid,
+        reason
+      });
+    } else if (clearAuto && hasManualFlag) {
+      await clearAutoMaintenance({
+        actorId: req.uid,
+        reason
+      });
+      maintenance = await setManualMaintenance(manualEnabled, {
+        actorId: req.uid,
+        reason
+      });
+    } else {
+      maintenance = await setManualMaintenance(manualEnabled, {
+        actorId: req.uid,
+        reason
+      });
+    }
+
+    await logSecurityEvent("ADMIN_MAINTENANCE_UPDATED", {
+      adminId: req.uid,
+      action: clearAuto && !hasManualFlag ? "clear_auto" : "set_manual",
+      manualEnabled: hasManualFlag ? manualEnabled : undefined,
+      clearAuto,
+      ip: req.ip,
+      path: req.path
+    });
+
+    return res.json({
+      success: true,
+      maintenance
+    });
+  })
+);
 
 router.get(
   "/admin/support",
