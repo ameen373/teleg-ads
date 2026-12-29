@@ -14,6 +14,16 @@ function normalizeSessionLanguage(rawLang) {
   return clean.startsWith("ar") ? "ar" : "en";
 }
 
+function extractRawInitDataHeader(req) {
+  const raw =
+    req.get?.("x-telegram-init-data") ??
+    req.header?.("x-telegram-init-data") ??
+    req.headers?.["x-telegram-init-data"] ??
+    "";
+  if (Array.isArray(raw)) return String(raw[0] ?? "");
+  return typeof raw === "string" ? raw : "";
+}
+
 function verifyTelegramWebAppDataDetailed(initData) {
   if (!initData || typeof initData !== "string") {
     return { user: null, reason: "MISSING_INIT_DATA" };
@@ -135,7 +145,7 @@ export function verifyTelegramWebAppData(initData) {
 }
 
 export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
-  const initData = req.headers["x-telegram-init-data"];
+  const initData = extractRawInitDataHeader(req);
   const { user: verifiedUser, reason } = verifyTelegramWebAppDataDetailed(initData);
 
   if (!verifiedUser || !verifiedUser.id) {
@@ -145,7 +155,10 @@ export const telegramAuthMiddleware = asyncHandler(async (req, res, next) => {
       method: req.method,
       reason: reason || "MISSING_USER"
     });
-    return res.status(401).json({ error: "Unauthorized or expired Telegram session" });
+    return res.status(401).json({
+      error: "Unauthorized or expired Telegram session",
+      code: reason || "MISSING_USER"
+    });
   }
 
   const telegramUserId = String(verifiedUser.id).trim();
@@ -197,10 +210,13 @@ export const ownerOnlyMiddleware = asyncHandler(async (req, res, next) => {
       userId: req.uid || req.tgUser?.id || null,
       username: req.tgUser?.username || "",
       ip: req.ip,
-      path: req.path,
+      path: req.originalUrl || req.path,
       method: req.method
     });
-    return res.status(403).json({ error: "Forbidden: Admin privileges required" });
+    return res.status(403).json({
+      error: "Forbidden: Admin privileges required",
+      code: "ADMIN_PRIVILEGES_REQUIRED"
+    });
   }
   next();
 });
