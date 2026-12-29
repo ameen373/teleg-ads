@@ -1,4 +1,5 @@
 // routes/adminRoutes.js
+import crypto from "crypto";
 import express from "express";
 import {
   TRANSACTION_TYPES,
@@ -15,7 +16,7 @@ import {
   mapTransactionRow,
   logSecurityEvent
 } from "../models.js";
-import { BOT_TOKEN, BOT_USERNAME } from "../config/envConfig.js";
+import { BOT_TOKEN, BOT_USERNAME, config } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import {
   telegramAuthMiddleware,
@@ -44,6 +45,38 @@ const router = express.Router();
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+
+function timingSafeEqualString(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (!a || !b) return false;
+  const key = crypto.createHash("sha256").update("tg-ads-admin-key-compare").digest();
+  const digestA = crypto.createHmac("sha256", key).update(a).digest();
+  const digestB = crypto.createHmac("sha256", key).update(b).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+const adminKeyOrTelegramAuth = asyncHandler(async (req, res, next) => {
+  const configuredKey = config?.adminApiKey;
+  const providedKey = String(req.header("x-admin-key") || "").trim();
+
+  if (
+    configuredKey &&
+    typeof configuredKey === "string" &&
+    providedKey &&
+    timingSafeEqualString(providedKey, configuredKey.trim())
+  ) {
+    req.isAdmin = true;
+    req.isOwner = true;
+    req.userRole = "admin";
+    req.authViaAdminKey = true;
+    return next();
+  }
+
+  return telegramAuthMiddleware(req, res, (err) => {
+    if (err) return next(err);
+    return ownerOnlyMiddleware(req, res, next);
+  });
+});
 
 async function notifyUserSafe(userId, title, message, type) {
   if (!userId) return;
@@ -75,8 +108,7 @@ async function queryPlatformEarningsSummary() {
 
 router.get(
   "/admin/maintenance",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (_req, res) => {
     const maintenance = await getMaintenanceState();
     return res.json({
@@ -88,8 +120,7 @@ router.get(
 
 router.post(
   "/admin/maintenance",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (req, res) => {
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const action = String(body.action || "").trim().toLowerCase();
@@ -112,30 +143,33 @@ router.post(
       });
     }
 
+    const actorId = req.uid || (req.authViaAdminKey ? "admin_api_key" : null);
+
     let maintenance;
     if (clearAuto && !hasManualFlag) {
       maintenance = await clearAutoMaintenance({
-        actorId: req.uid,
+        actorId,
         reason
       });
     } else if (clearAuto && hasManualFlag) {
       await clearAutoMaintenance({
-        actorId: req.uid,
+        actorId,
         reason
       });
       maintenance = await setManualMaintenance(manualEnabled, {
-        actorId: req.uid,
+        actorId,
         reason
       });
     } else {
       maintenance = await setManualMaintenance(manualEnabled, {
-        actorId: req.uid,
+        actorId,
         reason
       });
     }
 
     await logSecurityEvent("ADMIN_MAINTENANCE_UPDATED", {
-      adminId: req.uid,
+      adminId: actorId,
+      authViaAdminKey: Boolean(req.authViaAdminKey),
       action: clearAuto && !hasManualFlag ? "clear_auto" : "set_manual",
       manualEnabled: hasManualFlag ? manualEnabled : undefined,
       clearAuto,
