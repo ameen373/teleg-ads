@@ -6,6 +6,8 @@ const AUTO_TRIGGER_COOLDOWN_MS = 10000;
 
 let cachedState = null;
 let cachedAt = 0;
+let readInFlight = null;
+let mutationInFlight = null;
 
 let lastAutoTriggerAt = 0;
 let autoTriggerInFlight = null;
@@ -72,6 +74,64 @@ function normalizeReasonCode(reasonCode, fallback = 'SERVER_5XX') {
   return fallback;
 }
 
+function formatStateWithEnv(state, envManual) {
+  return {
+    ...state,
+    envManual,
+    active: envManual || Boolean(state.manualEnabled) || Boolean(state.autoEnabled)
+  };
+}
+
+function buildDbUnavailableState(envManual) {
+  const fallbackAuto = cachedState?.autoEnabled ?? true;
+  return {
+    manualEnabled: cachedState?.manualEnabled ?? false,
+    autoEnabled: fallbackAuto,
+    reasonCode: 'DB_UNAVAILABLE',
+    updatedBy: 'system',
+    updatedAt: cachedState?.updatedAt ?? new Date().toISOString(),
+    envManual,
+    active: true
+  };
+}
+
+function mapRowToState(row) {
+  const fallbackRow = row || {
+    manual_enabled: false,
+    auto_enabled: false,
+    reason_code: null,
+    updated_by: 'system',
+    updated_at: new Date().toISOString()
+  };
+
+  return {
+    manualEnabled: Boolean(fallbackRow.manual_enabled),
+    autoEnabled: Boolean(fallbackRow.auto_enabled),
+    reasonCode: fallbackRow.reason_code || null,
+    updatedBy: fallbackRow.updated_by || null,
+    updatedAt: fallbackRow.updated_at
+  };
+}
+
+function invalidateCache() {
+  cachedState = null;
+  cachedAt = 0;
+}
+
+async function runSerializedMutation(mutationFn) {
+  const previous = mutationInFlight ? mutationInFlight.catch(() => null) : Promise.resolve(null);
+  const current = previous.then(() => mutationFn());
+  mutationInFlight = current;
+
+  try {
+    return await current;
+  } finally {
+    if (mutationInFlight === current) {
+      mutationInFlight = null;
+    }
+  }
+}
+
 export function isNeonOrDbOutageError(err) {
   if (!err) return false;
   const code = String(err.code || '').toUpperCase();
@@ -100,61 +160,43 @@ export function isNeonOrDbOutageError(err) {
 }
 
 export async function getMaintenanceState(forceRefresh = false) {
-  const now = Date.now();
   const envManual = parseEnvMaintenanceFlag();
+  const now = Date.now();
 
   if (!forceRefresh && cachedState && now - cachedAt < CACHE_TTL_MS) {
-    return {
-      ...cachedState,
-      envManual,
-      active: envManual || cachedState.manualEnabled || cachedState.autoEnabled
-    };
+    return formatStateWithEnv(cachedState, envManual);
   }
 
-  try {
-    const { rows } = await pool.query(
-      `SELECT manual_enabled, auto_enabled, reason_code, updated_by, updated_at
-       FROM platform_maintenance
-       WHERE id = 1`
-    );
-
-    const row = rows[0] || {
-      manual_enabled: false,
-      auto_enabled: false,
-      reason_code: null,
-      updated_by: 'system',
-      updated_at: new Date().toISOString()
-    };
-
-    const state = {
-      manualEnabled: Boolean(row.manual_enabled),
-      autoEnabled: Boolean(row.auto_enabled),
-      reasonCode: row.reason_code || null,
-      updatedBy: row.updated_by || null,
-      updatedAt: row.updated_at
-    };
-
-    cachedState = state;
-    cachedAt = now;
-
-    return {
-      ...state,
-      envManual,
-      active: envManual || state.manualEnabled || state.autoEnabled
-    };
-  } catch (err) {
-    console.error('[maintenanceService] Failed to read DB state:', err?.code || err?.message);
-    const fallbackAuto = cachedState?.autoEnabled ?? true;
-    return {
-      manualEnabled: cachedState?.manualEnabled ?? false,
-      autoEnabled: fallbackAuto,
-      reasonCode: 'DB_UNAVAILABLE',
-      updatedBy: 'system',
-      updatedAt: cachedState?.updatedAt ?? new Date().toISOString(),
-      envManual,
-      active: true
-    };
+  if (readInFlight) {
+    const baseState = await readInFlight;
+    return formatStateWithEnv(baseState, envManual);
   }
+
+  readInFlight = (async () => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT manual_enabled, auto_enabled, reason_code, updated_by, updated_at
+         FROM platform_maintenance
+         WHERE id = 1`
+      );
+
+      const state = mapRowToState(rows[0]);
+      cachedState = state;
+      cachedAt = Date.now();
+      return state;
+    } catch (err) {
+      console.error('[maintenanceService] DB read failed:', err?.code || 'DB_ERROR');
+      return buildDbUnavailableState(parseEnvMaintenanceFlag());
+    } finally {
+      readInFlight = null;
+    }
+  })();
+
+  const resolved = await readInFlight;
+  if (resolved.reasonCode === 'DB_UNAVAILABLE') {
+    return formatStateWithEnv(resolved, envManual);
+  }
+  return formatStateWithEnv(resolved, envManual);
 }
 
 export async function setManualMaintenance(enabled, metaOrActor = 'admin') {
@@ -162,25 +204,34 @@ export async function setManualMaintenance(enabled, metaOrActor = 'admin') {
   const { actorId, reason } = normalizeMetaOrActor(metaOrActor, 'admin');
   const nextReasonCode = value ? (reason || 'MANUAL_TOGGLE') : null;
 
-  await pool.query(
-    `INSERT INTO platform_maintenance (id, manual_enabled, auto_enabled, reason_code, updated_by, updated_at)
-     VALUES (1, $1, FALSE, $2, $3, NOW())
-     ON CONFLICT (id) DO UPDATE
-     SET manual_enabled = EXCLUDED.manual_enabled,
-         reason_code = CASE
-           WHEN EXCLUDED.manual_enabled THEN EXCLUDED.reason_code
-           WHEN platform_maintenance.auto_enabled THEN platform_maintenance.reason_code
-           ELSE NULL
-         END,
-         updated_by = EXCLUDED.updated_by,
-         updated_at = NOW()
-     RETURNING manual_enabled, auto_enabled, reason_code, updated_by, updated_at`,
-    [value, nextReasonCode, actorId]
-  );
+  return runSerializedMutation(async () => {
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO platform_maintenance (id, manual_enabled, auto_enabled, reason_code, updated_by, updated_at)
+         VALUES (1, $1, FALSE, $2, $3, NOW())
+         ON CONFLICT (id) DO UPDATE
+         SET manual_enabled = EXCLUDED.manual_enabled,
+             reason_code = CASE
+               WHEN EXCLUDED.manual_enabled THEN EXCLUDED.reason_code
+               WHEN platform_maintenance.auto_enabled THEN platform_maintenance.reason_code
+               ELSE NULL
+             END,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()
+         RETURNING manual_enabled, auto_enabled, reason_code, updated_by, updated_at`,
+        [value, nextReasonCode, actorId]
+      );
 
-  cachedState = null;
-  cachedAt = 0;
-  return getMaintenanceState(true);
+      const state = mapRowToState(rows[0]);
+      cachedState = state;
+      cachedAt = Date.now();
+      return formatStateWithEnv(state, parseEnvMaintenanceFlag());
+    } catch (err) {
+      invalidateCache();
+      console.error('[maintenanceService] Manual update failed:', err?.code || 'DB_ERROR');
+      throw new Error('MAINTENANCE_UPDATE_FAILED');
+    }
+  });
 }
 
 export async function triggerAutoMaintenance(reasonCode = 'SERVER_5XX', err = null) {
@@ -197,31 +248,35 @@ export async function triggerAutoMaintenance(reasonCode = 'SERVER_5XX', err = nu
 
   lastAutoTriggerAt = now;
 
-  autoTriggerInFlight = (async () => {
-    console.error(`[maintenanceService] Auto maintenance triggered (${normalizedReason}):`, {
-      code: err?.code,
-      message: err?.message
-    });
+  autoTriggerInFlight = runSerializedMutation(async () => {
+    console.error(
+      `[maintenanceService] Auto maintenance triggered (${normalizedReason}):`,
+      err?.code || 'GUARD'
+    );
 
     try {
-      await pool.query(
+      const { rows } = await pool.query(
         `INSERT INTO platform_maintenance (id, manual_enabled, auto_enabled, reason_code, updated_by, updated_at)
          VALUES (1, FALSE, TRUE, $1, 'auto_guard', NOW())
          ON CONFLICT (id) DO UPDATE
          SET auto_enabled = TRUE,
              reason_code = EXCLUDED.reason_code,
              updated_by = 'auto_guard',
-             updated_at = NOW()`,
+             updated_at = NOW()
+         RETURNING manual_enabled, auto_enabled, reason_code, updated_by, updated_at`,
         [normalizedReason]
       );
+
+      const state = mapRowToState(rows[0]);
+      cachedState = state;
+      cachedAt = Date.now();
     } catch (dbErr) {
-      console.error('[maintenanceService] Could not persist auto_enabled:', dbErr?.code || dbErr?.message);
+      invalidateCache();
+      console.error('[maintenanceService] Auto persist failed:', dbErr?.code || 'DB_ERROR');
     } finally {
-      cachedState = null;
-      cachedAt = 0;
       autoTriggerInFlight = null;
     }
-  })();
+  });
 
   return autoTriggerInFlight;
 }
@@ -229,22 +284,31 @@ export async function triggerAutoMaintenance(reasonCode = 'SERVER_5XX', err = nu
 export async function clearAutoMaintenance(metaOrActor = 'admin') {
   const { actorId, reason } = normalizeMetaOrActor(metaOrActor, 'admin');
 
-  await pool.query(
-    `INSERT INTO platform_maintenance (id, manual_enabled, auto_enabled, reason_code, updated_by, updated_at)
-     VALUES (1, FALSE, FALSE, NULL, $1, NOW())
-     ON CONFLICT (id) DO UPDATE
-     SET auto_enabled = FALSE,
-         reason_code = CASE
-           WHEN platform_maintenance.manual_enabled THEN COALESCE($2, platform_maintenance.reason_code, 'MANUAL_TOGGLE')
-           ELSE NULL
-         END,
-         updated_by = $1,
-         updated_at = NOW()
-     RETURNING manual_enabled, auto_enabled, reason_code, updated_by, updated_at`,
-    [actorId, reason]
-  );
+  return runSerializedMutation(async () => {
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO platform_maintenance (id, manual_enabled, auto_enabled, reason_code, updated_by, updated_at)
+         VALUES (1, FALSE, FALSE, NULL, $1, NOW())
+         ON CONFLICT (id) DO UPDATE
+         SET auto_enabled = FALSE,
+             reason_code = CASE
+               WHEN platform_maintenance.manual_enabled THEN COALESCE($2, platform_maintenance.reason_code, 'MANUAL_TOGGLE')
+               ELSE NULL
+             END,
+             updated_by = $1,
+             updated_at = NOW()
+         RETURNING manual_enabled, auto_enabled, reason_code, updated_by, updated_at`,
+        [actorId, reason]
+      );
 
-  cachedState = null;
-  cachedAt = 0;
-  return getMaintenanceState(true);
+      const state = mapRowToState(rows[0]);
+      cachedState = state;
+      cachedAt = Date.now();
+      return formatStateWithEnv(state, parseEnvMaintenanceFlag());
+    } catch (err) {
+      invalidateCache();
+      console.error('[maintenanceService] Clear auto failed:', err?.code || 'DB_ERROR');
+      throw new Error('MAINTENANCE_CLEAR_FAILED');
+    }
+  });
 }
