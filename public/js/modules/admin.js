@@ -231,8 +231,6 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
     const headers = {};
     if (actorId) headers["x-user-id"] = String(actorId);
     if (adminKey) headers["x-admin-key"] = String(adminKey);
-    const initData = getTelegramInitData();
-    if (initData) headers["x-telegram-init-data"] = initData;
 
     const data = await requestApi(`/admin/health?${params.toString()}`, {
       method: "GET",
@@ -1067,13 +1065,12 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
   });
 }
 
-function normalizeMaintenancePayload(data) {
-  const src =
-    (data?.maintenance && typeof data.maintenance === "object" && data.maintenance) ||
-    (data?.state && typeof data.state === "object" && data.state) ||
-    data ||
-    {};
-
+async function fetchMaintenanceStateForAdmin() {
+  const data = await requestApi("/admin/maintenance", {
+    method: "GET",
+    headers: buildMaintenanceHeaders()
+  });
+  const src = data?.state && typeof data.state === "object" ? data.state : data || {};
   return {
     active: Boolean(src.active),
     manualEnabled: Boolean(src.manualEnabled ?? src.manual_enabled),
@@ -1081,14 +1078,6 @@ function normalizeMaintenancePayload(data) {
     envManual: Boolean(src.envManual ?? src.env_manual),
     reasonCode: src.reasonCode ?? src.reason_code ?? null
   };
-}
-
-async function fetchMaintenanceStateForAdmin() {
-  const data = await requestApi("/admin/maintenance", {
-    method: "GET",
-    headers: buildMaintenanceHeaders()
-  });
-  return normalizeMaintenancePayload(data);
 }
 
 async function postMaintenanceMutation(payload) {
@@ -1100,7 +1089,14 @@ async function postMaintenanceMutation(payload) {
     },
     body: JSON.stringify(payload)
   });
-  return normalizeMaintenancePayload(data);
+  const src = data?.state && typeof data.state === "object" ? data.state : data || {};
+  return {
+    active: Boolean(src.active),
+    manualEnabled: Boolean(src.manualEnabled ?? src.manual_enabled),
+    autoEnabled: Boolean(src.autoEnabled ?? src.auto_enabled),
+    envManual: Boolean(src.envManual ?? src.env_manual),
+    reasonCode: src.reasonCode ?? src.reason_code ?? null
+  };
 }
 
 async function renderAdminMaintenancePanel(targetWorkspace) {
@@ -1123,7 +1119,13 @@ async function renderAdminMaintenancePanel(targetWorkspace) {
     state = await fetchMaintenanceStateForAdmin();
   } catch {
     loadFailed = true;
-    state = normalizeMaintenancePayload(null);
+    state = {
+      active: false,
+      manualEnabled: false,
+      autoEnabled: false,
+      envManual: false,
+      reasonCode: null
+    };
   }
 
   if (signal.aborted) return;
@@ -1390,8 +1392,6 @@ async function renderAdminSupportInbox(targetWorkspace) {
   `;
 
   targetWorkspace.querySelectorAll(".admin-support-reply-btn").forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
     btn.addEventListener("click", async () => {
       try {
         const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
@@ -1562,37 +1562,30 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         <button type="button" id="send-broadcast-btn" class="primary-btn full-width mt-8">${sendBroadcastLabel}</button>
       `;
 
-      const sendBroadcastBtn = document.getElementById("send-broadcast-btn");
-      if (sendBroadcastBtn && !sendBroadcastBtn.dataset.bound) {
-        sendBroadcastBtn.dataset.bound = "true";
-        sendBroadcastBtn.addEventListener("click", async () => {
-          try {
-            const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-            if (!allowed) return;
+      document.getElementById("send-broadcast-btn")?.addEventListener("click", async () => {
+        try {
+          const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!allowed) return;
 
-            const msg = document.getElementById("broadcast-msg-input")?.value.trim();
-            if (!msg) return;
+          const msg = document.getElementById("broadcast-msg-input")?.value.trim();
+          if (!msg) return;
 
-            const svc = resolveService();
-            if (typeof svc?.sendAdminBroadcast !== "function") {
-              throw new Error(
-                translate("adminBroadcastFnUnavailable", "Broadcast function is unavailable")
-              );
-            }
-            sendBroadcastBtn.disabled = true;
-            await svc.sendAdminBroadcast(msg);
-            notify(translate("adminBroadcastDispatched", "Broadcast dispatched!"), "success");
-            closeAdminPanels();
-          } catch (err) {
-            notify(
-              err?.message || translate("adminBroadcastSendFailed", "Failed to send broadcast"),
-              "error"
+          const svc = resolveService();
+          if (typeof svc?.sendAdminBroadcast !== "function") {
+            throw new Error(
+              translate("adminBroadcastFnUnavailable", "Broadcast function is unavailable")
             );
-          } finally {
-            if (sendBroadcastBtn) sendBroadcastBtn.disabled = false;
           }
-        });
-      }
+          await svc.sendAdminBroadcast(msg);
+          notify(translate("adminBroadcastDispatched", "Broadcast dispatched!"), "success");
+          closeAdminPanels();
+        } catch (err) {
+          notify(
+            err?.message || translate("adminBroadcastSendFailed", "Failed to send broadcast"),
+            "error"
+          );
+        }
+      });
     }
   );
 
@@ -1709,36 +1702,29 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         <button type="button" id="run-admin-backup-btn" class="primary-btn full-width mt-8">${runBackupLabel}</button>
       `;
 
-      const backupBtn = document.getElementById("run-admin-backup-btn");
-      if (backupBtn && !backupBtn.dataset.bound) {
-        backupBtn.dataset.bound = "true";
-        backupBtn.addEventListener("click", async () => {
-          try {
-            const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-            if (!allowed) return;
+      document.getElementById("run-admin-backup-btn")?.addEventListener("click", async () => {
+        try {
+          const allowed = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!allowed) return;
 
-            const svc = resolveService();
-            if (typeof svc?.createBackup !== "function") {
-              throw new Error(
-                translate("adminBackupFnUnavailable", "Backup function is unavailable")
-              );
-            }
-            backupBtn.disabled = true;
-            await svc.createBackup(resolveActorId());
-            notify(
-              translate("adminBackupCreatedSuccess", "Backup record created successfully"),
-              "success"
+          const svc = resolveService();
+          if (typeof svc?.createBackup !== "function") {
+            throw new Error(
+              translate("adminBackupFnUnavailable", "Backup function is unavailable")
             );
-          } catch (err) {
-            notify(
-              err?.message || translate("adminBackupCreateFailed", "Failed to create backup"),
-              "error"
-            );
-          } finally {
-            if (backupBtn) backupBtn.disabled = false;
           }
-        });
-      }
+          await svc.createBackup(resolveActorId());
+          notify(
+            translate("adminBackupCreatedSuccess", "Backup record created successfully"),
+            "success"
+          );
+        } catch (err) {
+          notify(
+            err?.message || translate("adminBackupCreateFailed", "Failed to create backup"),
+            "error"
+          );
+        }
+      });
     }
   );
 
