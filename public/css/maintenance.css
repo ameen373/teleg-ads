@@ -1,0 +1,47 @@
+.tg-maint-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--tg-theme-bg-color, #0f172a);
+  color: var(--tg-theme-text-color, #f8fafc);
+  font-variant-numeric: tabular-nums;
+}
+
+.tg-maint-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 28px 24px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: var(--tg-theme-secondary-bg-color, #1e293b);
+  text-align: center;
+}
+
+.tg-maint-title {
+  margin: 0 0 10px;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.tg-maint-desc {
+  margin: 0 0 20px;
+  font-size: 14px;
+  line-height: 1.6;
+  opacity: 0.88;
+}
+
+.tg-maint-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 10px;
+  padding: 10px 20px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--tg-theme-button-color, #2563eb);
+  color: var(--tg-theme-button-text-color, #ffffff);
+}
