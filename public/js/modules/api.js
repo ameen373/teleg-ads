@@ -2,6 +2,16 @@ import { t } from "/js/language/i18n.js";
 
 let maintenanceModulePromise = null;
 
+function isAdminMaintenanceUrl(url) {
+  const raw = String(url || "");
+  try {
+    const parsed = new URL(raw, "http://localhost");
+    return parsed.pathname === "/admin/maintenance" || parsed.pathname === "/api/admin/maintenance";
+  } catch {
+    return raw.includes("/admin/maintenance");
+  }
+}
+
 function triggerMaintenanceScreenSafely(status, data) {
   try {
     if (!maintenanceModulePromise) {
@@ -123,7 +133,7 @@ async function executeHttpRequest(
       data?.maintenance === true ||
       data?.code === "MAINTENANCE_MODE";
 
-    if (isMaintenance) {
+    if (isMaintenance && !isAdminMaintenanceUrl(url)) {
       triggerMaintenanceScreenSafely(response.status, data);
     }
 
@@ -779,6 +789,30 @@ export class ApiService {
     });
   }
 
+  getMaintenanceAdminState(adminKey = "", adminId = "") {
+    const resolvedAdminId = this.resolveUserId(adminId);
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+    return this.request("/admin/maintenance", {
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...buildAdminKeyHeader(resolvedAdminKey)
+      }
+    });
+  }
+
+  updateMaintenanceAdminState(payload = {}, adminKey = "", adminId = "") {
+    const resolvedAdminId = this.resolveUserId(adminId);
+    const resolvedAdminKey = this.resolveAdminKey(adminKey);
+    return this.request("/admin/maintenance", {
+      method: "POST",
+      headers: {
+        ...buildUserIdHeader(resolvedAdminId),
+        ...buildAdminKeyHeader(resolvedAdminKey)
+      },
+      body: JSON.stringify(payload)
+    });
+  }
+
   createBackup(adminId = "", adminKey = "") {
     const resolvedAdminId = this.resolveUserId(adminId);
     const resolvedAdminKey = this.resolveAdminKey(adminKey);
@@ -890,6 +924,10 @@ export const api = {
     getSharedApiClient(adminId, adminKey).decideChannel(channelId, adminId, decision, adminKey),
   getAdminHealth: (adminId = "", adminKey = "") =>
     getSharedApiClient(adminId, adminKey).getAdminHealth(adminId, adminKey),
+  getMaintenanceAdminState: (adminKey = "", adminId = "") =>
+    getSharedApiClient(adminId, adminKey).getMaintenanceAdminState(adminKey, adminId),
+  updateMaintenanceAdminState: (payload = {}, adminKey = "", adminId = "") =>
+    getSharedApiClient(adminId, adminKey).updateMaintenanceAdminState(payload, adminKey, adminId),
   createBackup: (adminId = "", adminKey = "") =>
     getSharedApiClient(adminId, adminKey).createBackup(adminId, adminKey)
 };
@@ -1000,6 +1038,14 @@ export function sendAdminBroadcast(message, adminKey = "") {
 
 export function getAdminHealth(adminId = "", adminKey = "") {
   return getSharedApiClient(adminId, adminKey).getAdminHealth(adminId, adminKey);
+}
+
+export function getMaintenanceAdminState(adminKey = "", adminId = "") {
+  return getSharedApiClient(adminId, adminKey).getMaintenanceAdminState(adminKey, adminId);
+}
+
+export function updateMaintenanceAdminState(payload = {}, adminKey = "", adminId = "") {
+  return getSharedApiClient(adminId, adminKey).updateMaintenanceAdminState(payload, adminKey, adminId);
 }
 
 export function createBackup(adminId = "", adminKey = "") {
