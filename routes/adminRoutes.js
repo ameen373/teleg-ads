@@ -438,8 +438,7 @@ router.post(
 
 router.get(
   "/admin/health",
-  telegramAuthMiddleware,
-  ownerOnlyMiddleware,
+  adminKeyOrTelegramAuth,
   asyncHandler(async (_req, res) => {
     let botOnline = false;
     let botUsername = BOT_USERNAME;
