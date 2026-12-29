@@ -38,7 +38,7 @@ let currentApiService = null;
 let currentUserId = "";
 let currentWalletRefresh = async () => {};
 let serverVerifiedAdmin = false;
-let maintenanceModuleCache = null;
+let maintenancePanelAbortController = null;
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -88,24 +88,35 @@ function notify(message, type = "info") {
   }
 }
 
-async function notifyMaintenanceHelper(payload) {
-  try {
-    if (!maintenanceModuleCache) {
-      maintenanceModuleCache = await import("./maintenance.js").catch(() => null);
-    }
-    const fn = maintenanceModuleCache?.handleApiMaintenanceResponse;
-    if (typeof fn === "function") {
-      fn(payload);
-    }
-  } catch {
-    // تجاهل أي خطأ في وحدة الصيانة حتى لا تتوقف الواجهة
-  }
-}
-
 function getAdminKey() {
   const inputVal = (document.getElementById("adminKeyInput")?.value || "").trim();
   if (inputVal) return inputVal;
   return String(currentApiService?.adminKey || "").trim();
+}
+
+function getTelegramInitData() {
+  try {
+    const tgInit = window?.Telegram?.WebApp?.initData;
+    if (typeof tgInit === "string" && tgInit.trim()) return tgInit.trim();
+    const svcInit = currentApiService?.initData;
+    if (typeof svcInit === "string" && svcInit.trim()) return svcInit.trim();
+  } catch {
+    // تجاهل أخطاء الوصول إلى Telegram WebApp
+  }
+  return "";
+}
+
+function buildMaintenanceHeaders() {
+  const headers = {};
+  const adminKey = getAdminKey();
+  const userId = resolveActorId();
+  const initData = getTelegramInitData();
+
+  if (adminKey) headers["x-admin-key"] = adminKey;
+  if (userId) headers["x-user-id"] = String(userId);
+  if (initData) headers["x-telegram-init-data"] = initData;
+
+  return headers;
 }
 
 function resolveService() {
@@ -148,9 +159,17 @@ function hasAdminPrivilegeHint(apiServiceOrCtx, ignoredIsOwnerArg, options = {})
   return false;
 }
 
+function cleanupMaintenancePanelListeners() {
+  if (maintenancePanelAbortController) {
+    maintenancePanelAbortController.abort();
+    maintenancePanelAbortController = null;
+  }
+}
+
 function lockAdminSurface() {
   serverVerifiedAdmin = false;
   activeAdminPanel = null;
+  cleanupMaintenancePanelListeners();
 
   const adminSection = document.getElementById("section-admin");
   const adminNavBtn = document.getElementById("nav-admin-btn");
@@ -158,11 +177,7 @@ function lockAdminSurface() {
   const pendingContainer = document.getElementById("admin-container");
   const pendingList = document.getElementById("admin-pending-list");
   const financePanel = document.getElementById("admin-finance-panel");
-  const maintCard = document.getElementById("admin-maintenance-control-card");
 
-  if (maintCard) {
-    maintCard.remove();
-  }
   if (workspace) {
     workspace.classList.add("hidden");
     workspace.innerHTML = "";
@@ -204,178 +219,6 @@ function unlockAdminSurface() {
   }
 }
 
-function buildAdminHeaders(actorId = "", adminKey = "") {
-  const headers = {};
-  if (actorId) headers["x-user-id"] = String(actorId);
-  if (adminKey) headers["x-admin-key"] = String(adminKey);
-  return headers;
-}
-
-async function fetchMaintenanceStatusForAdmin() {
-  const actorId = resolveActorId();
-  const adminKey = getAdminKey();
-  const headers = buildAdminHeaders(actorId, adminKey);
-
-  const res = await fetch("/api/admin/maintenance", {
-    method: "GET",
-    headers,
-    credentials: "same-origin"
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(
-      data?.error ||
-        translate("adminMaintenanceLoadFailed", "Failed to load maintenance status")
-    );
-  }
-  return data;
-}
-
-async function updateMaintenanceStatusForAdmin(payload) {
-  const actorId = resolveActorId();
-  const adminKey = getAdminKey();
-  const headers = {
-    "Content-Type": "application/json",
-    ...buildAdminHeaders(actorId, adminKey)
-  };
-
-  const res = await fetch("/api/admin/maintenance", {
-    method: "POST",
-    headers,
-    credentials: "same-origin",
-    body: JSON.stringify(payload || {})
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 503 || data?.maintenance === true) {
-    await notifyMaintenanceHelper({ status: res.status, data });
-  }
-  if (!res.ok) {
-    throw new Error(
-      data?.error ||
-        translate("adminMaintenanceUpdateFailed", "Failed to update maintenance mode")
-    );
-  }
-  return data;
-}
-
-function ensureMaintenanceToggleControl() {
-  if (!serverVerifiedAdmin) return null;
-
-  let toggleBtn = document.getElementById("adminMaintenanceToggleBtn");
-  if (toggleBtn) return toggleBtn;
-
-  const adminSection = document.getElementById("section-admin");
-  const financePanel = document.getElementById("admin-finance-panel");
-  const workspace = document.getElementById("admin-dynamic-workspace");
-  const loadBtn = document.getElementById("loadAdminDataBtn");
-
-  const mountTarget =
-    adminSection?.querySelector(".admin-controls, .admin-actions, .panel-header, .card-header-row") ||
-    loadBtn?.parentElement ||
-    financePanel?.parentElement ||
-    workspace?.parentElement ||
-    adminSection;
-
-  if (!mountTarget) return null;
-
-  let hostCard = document.getElementById("admin-maintenance-control-card");
-  if (!hostCard) {
-    hostCard = document.createElement("div");
-    hostCard.id = "admin-maintenance-control-card";
-    hostCard.className = "item-card mb-12";
-    hostCard.style.cssText =
-      "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px;";
-    hostCard.innerHTML = `
-      <div>
-        <strong id="adminMaintenanceTitle">${escapeHtml(
-          translate("adminMaintenanceTitle", "Maintenance Mode")
-        )}</strong>
-        <div id="adminMaintenanceStatusText" class="muted-label" style="font-size:0.82rem;">—</div>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <button type="button" id="adminMaintenanceToggleBtn" class="btn btn-primary btn-sm" data-action="admin-maintenance-toggle">
-          ${escapeHtml(translate("adminMaintenanceEnableBtn", "Enable Maintenance"))}
-        </button>
-        <button type="button" id="adminMaintenanceClearAutoBtn" class="btn btn-outline btn-sm hidden" data-action="admin-maintenance-clear-auto">
-          ${escapeHtml(translate("adminMaintenanceClearAutoBtn", "Clear Auto Maintenance"))}
-        </button>
-      </div>
-    `;
-
-    if (loadBtn && loadBtn.parentElement === mountTarget) {
-      mountTarget.insertAdjacentElement("afterend", hostCard);
-    } else if (financePanel && financePanel.parentElement === mountTarget) {
-      mountTarget.insertBefore(hostCard, financePanel);
-    } else {
-      mountTarget.prepend(hostCard);
-    }
-  }
-
-  toggleBtn = document.getElementById("adminMaintenanceToggleBtn");
-  return toggleBtn;
-}
-
-function renderMaintenanceControlState(statePayload) {
-  const toggleBtn = ensureMaintenanceToggleControl();
-  if (!toggleBtn) return;
-
-  const statusEl = document.getElementById("adminMaintenanceStatusText");
-  const clearAutoBtn = document.getElementById("adminMaintenanceClearAutoBtn");
-
-  const state = statePayload?.maintenance || statePayload?.state || statePayload || {};
-  const manualEnabled = Boolean(state?.manualEnabled ?? state?.manual ?? false);
-  const autoEnabled = Boolean(state?.autoEnabled ?? state?.auto ?? false);
-  const isEnabled = Boolean(state?.enabled ?? state?.active ?? (manualEnabled || autoEnabled));
-
-  toggleBtn.dataset.maintenanceEnabled = isEnabled ? "true" : "false";
-  toggleBtn.dataset.manualEnabled = manualEnabled ? "true" : "false";
-  toggleBtn.dataset.autoEnabled = autoEnabled ? "true" : "false";
-
-  toggleBtn.textContent = isEnabled
-    ? translate("adminMaintenanceDisableBtn", "Disable Maintenance")
-    : translate("adminMaintenanceEnableBtn", "Enable Maintenance");
-
-  toggleBtn.classList.toggle("btn-danger", isEnabled);
-  toggleBtn.classList.toggle("btn-primary", !isEnabled);
-
-  if (clearAutoBtn) {
-    clearAutoBtn.classList.toggle("hidden", !autoEnabled);
-  }
-
-  if (statusEl) {
-    let statusLabel = translate("adminMaintenanceOffStatus", "Off");
-    if (manualEnabled && autoEnabled) {
-      statusLabel = translate("adminMaintenanceManualAndAutoStatus", "Active (Manual + Auto)");
-    } else if (manualEnabled) {
-      statusLabel = translate("adminMaintenanceManualStatus", "Active (Manual)");
-    } else if (autoEnabled) {
-      statusLabel = translate("adminMaintenanceAutoStatus", "Active (Automatic)");
-    } else if (isEnabled) {
-      statusLabel = translate("adminMaintenanceOnStatus", "Active");
-    }
-    statusEl.textContent = `${translate("adminMaintenanceStatusLabel", "Status")}: ${statusLabel}`;
-  }
-}
-
-async function refreshMaintenanceControl({ silent = true } = {}) {
-  if (!serverVerifiedAdmin) return null;
-  ensureMaintenanceToggleControl();
-  try {
-    const data = await fetchMaintenanceStatusForAdmin();
-    renderMaintenanceControlState(data);
-    return data;
-  } catch (err) {
-    if (!silent) {
-      notify(
-        err?.message ||
-          translate("adminMaintenanceLoadFailed", "Failed to load maintenance status"),
-        "error"
-      );
-    }
-    return null;
-  }
-}
-
 async function verifyAdminAccessWithServer(actorId, adminKey = "") {
   try {
     const lang =
@@ -385,7 +228,9 @@ async function verifyAdminAccessWithServer(actorId, adminKey = "") {
     const params = new URLSearchParams({ lang });
     if (actorId) params.set("userId", String(actorId));
 
-    const headers = buildAdminHeaders(actorId, adminKey);
+    const headers = {};
+    if (actorId) headers["x-user-id"] = String(actorId);
+    if (adminKey) headers["x-admin-key"] = String(adminKey);
 
     const data = await requestApi(`/admin/health?${params.toString()}`, {
       method: "GET",
@@ -415,7 +260,6 @@ async function ensureVerifiedAdmin({ notifyUnauthorized = false } = {}) {
   }
 
   unlockAdminSurface();
-  ensureMaintenanceToggleControl();
   return true;
 }
 
@@ -424,9 +268,12 @@ function hideAllAdminPanels(exceptPanel = null) {
   const pendingContainer = document.getElementById("admin-container");
   const financePanel = document.getElementById("admin-finance-panel");
 
-  if (exceptPanel !== "workspace" && workspace) {
-    workspace.classList.add("hidden");
-    workspace.innerHTML = "";
+  if (exceptPanel !== "workspace") {
+    cleanupMaintenancePanelListeners();
+    if (workspace) {
+      workspace.classList.add("hidden");
+      workspace.innerHTML = "";
+    }
   }
   if (exceptPanel !== "pending-channels" && pendingContainer) {
     pendingContainer.classList.add("hidden");
@@ -673,8 +520,6 @@ export async function loadAdminPanel({ silentMissingKey = false } = {}) {
   try {
     const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: !silentMissingKey });
     if (!authorized) return null;
-
-    await refreshMaintenanceControl({ silent: true });
 
     const adminKey = getAdminKey();
     if (!adminKey) {
@@ -1051,73 +896,6 @@ export function bindAdminEvents(onWalletRefresh) {
       return;
     }
 
-    const maintenanceToggleBtn = target.closest(
-      '#adminMaintenanceToggleBtn, [data-action="admin-maintenance-toggle"]'
-    );
-    if (maintenanceToggleBtn) {
-      if (maintenanceToggleBtn.hasAttribute("disabled") || maintenanceToggleBtn.disabled) return;
-      const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-      if (!authorized) return;
-
-      const currentlyEnabled = maintenanceToggleBtn.dataset.maintenanceEnabled === "true";
-      const nextEnabled = !currentlyEnabled;
-      maintenanceToggleBtn.disabled = true;
-      try {
-        const res = await updateMaintenanceStatusForAdmin({
-          enabled: nextEnabled,
-          manualEnabled: nextEnabled,
-          clearAuto: !nextEnabled
-        });
-        renderMaintenanceControlState(res);
-        notify(
-          nextEnabled
-            ? translate("adminMaintenanceEnabledSuccess", "Maintenance mode enabled")
-            : translate("adminMaintenanceDisabledSuccess", "Maintenance mode disabled"),
-          "success"
-        );
-      } catch (err) {
-        notify(
-          err?.message ||
-            translate("adminMaintenanceUpdateFailed", "Failed to update maintenance mode"),
-          "error"
-        );
-      } finally {
-        maintenanceToggleBtn.disabled = false;
-      }
-      return;
-    }
-
-    const clearAutoBtn = target.closest(
-      '#adminMaintenanceClearAutoBtn, [data-action="admin-maintenance-clear-auto"]'
-    );
-    if (clearAutoBtn) {
-      if (clearAutoBtn.hasAttribute("disabled") || clearAutoBtn.disabled) return;
-      const authorized = await ensureVerifiedAdmin({ notifyUnauthorized: true });
-      if (!authorized) return;
-
-      clearAutoBtn.disabled = true;
-      try {
-        const res = await updateMaintenanceStatusForAdmin({
-          clearAuto: true,
-          autoEnabled: false
-        });
-        renderMaintenanceControlState(res);
-        notify(
-          translate("adminMaintenanceAutoClearedSuccess", "Automatic maintenance cleared"),
-          "success"
-        );
-      } catch (err) {
-        notify(
-          err?.message ||
-            translate("adminMaintenanceUpdateFailed", "Failed to update maintenance mode"),
-          "error"
-        );
-      } finally {
-        clearAutoBtn.disabled = false;
-      }
-      return;
-    }
-
     const approveBtn = target.closest(".dep-approve-btn");
     const rejectDepBtn = target.closest(".dep-reject-btn");
     const updateWdBtn = target.closest(".wd-update-btn");
@@ -1285,6 +1063,227 @@ function bindWorkspaceAction(workspace, selector, errorFallback, handler) {
       notify(err?.message || errorFallback, "error");
     }
   });
+}
+
+async function fetchMaintenanceStateForAdmin() {
+  const data = await requestApi("/admin/maintenance", {
+    method: "GET",
+    headers: buildMaintenanceHeaders()
+  });
+  const src = data?.state && typeof data.state === "object" ? data.state : data || {};
+  return {
+    active: Boolean(src.active),
+    manualEnabled: Boolean(src.manualEnabled ?? src.manual_enabled),
+    autoEnabled: Boolean(src.autoEnabled ?? src.auto_enabled),
+    envManual: Boolean(src.envManual ?? src.env_manual),
+    reasonCode: src.reasonCode ?? src.reason_code ?? null
+  };
+}
+
+async function postMaintenanceMutation(payload) {
+  const data = await requestApi("/admin/maintenance", {
+    method: "POST",
+    headers: {
+      ...buildMaintenanceHeaders(),
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload)
+  });
+  const src = data?.state && typeof data.state === "object" ? data.state : data || {};
+  return {
+    active: Boolean(src.active),
+    manualEnabled: Boolean(src.manualEnabled ?? src.manual_enabled),
+    autoEnabled: Boolean(src.autoEnabled ?? src.auto_enabled),
+    envManual: Boolean(src.envManual ?? src.env_manual),
+    reasonCode: src.reasonCode ?? src.reason_code ?? null
+  };
+}
+
+async function renderAdminMaintenancePanel(targetWorkspace) {
+  cleanupMaintenancePanelListeners();
+  maintenancePanelAbortController = new AbortController();
+  const { signal } = maintenancePanelAbortController;
+
+  const title = translate("adminMaintenanceTitle", "Platform Maintenance Mode");
+  const loadingText = translate("adminMaintenanceLoading", "Loading maintenance status...");
+
+  targetWorkspace.innerHTML = `
+    ${renderWorkspaceHeader(title)}
+    <p class="hint-text">${escapeHtml(loadingText)}</p>
+  `;
+
+  let state = null;
+  let loadFailed = false;
+
+  try {
+    state = await fetchMaintenanceStateForAdmin();
+  } catch {
+    loadFailed = true;
+    state = {
+      active: false,
+      manualEnabled: false,
+      autoEnabled: false,
+      envManual: false,
+      reasonCode: null
+    };
+  }
+
+  if (signal.aborted) return;
+
+  const activeLabel = escapeHtml(translate("adminMaintenanceActive", "Active"));
+  const manualLabel = escapeHtml(translate("adminMaintenanceManual", "Manual"));
+  const autoLabel = escapeHtml(translate("adminMaintenanceAuto", "Auto"));
+  const envLabel = escapeHtml(translate("adminMaintenanceEnv", "Env Manual"));
+  const reasonLabel = escapeHtml(translate("adminMaintenanceReason", "Reason Code"));
+  const yesText = escapeHtml(translate("yesLabel", "Yes"));
+  const noText = escapeHtml(translate("noLabel", "No"));
+
+  const toggleManualText = escapeHtml(
+    state.manualEnabled
+      ? translate("adminDisableManualMaintenance", "Disable Manual Maintenance")
+      : translate("adminEnableManualMaintenance", "Enable Manual Maintenance")
+  );
+  const clearAutoText = escapeHtml(
+    translate("adminClearAutoMaintenance", "Clear Auto Maintenance")
+  );
+  const refreshText = escapeHtml(translate("adminRefreshStatusBtn", "Refresh Status"));
+
+  targetWorkspace.innerHTML = `
+    ${renderWorkspaceHeader(title)}
+    ${
+      loadFailed
+        ? `<p class="hint-text mb-12">${escapeHtml(
+            translate("adminMaintenanceLoadFailed", "Unable to load maintenance status.")
+          )}</p>`
+        : ""
+    }
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="mb-12">
+      <div class="glass-panel" style="padding:12px;border-radius:12px;">
+        <small style="color:var(--text-muted)">${activeLabel}</small>
+        <div style="font-weight:700;margin-top:4px;">${state.active ? yesText : noText}</div>
+      </div>
+      <div class="glass-panel" style="padding:12px;border-radius:12px;">
+        <small style="color:var(--text-muted)">${manualLabel}</small>
+        <div style="font-weight:700;margin-top:4px;">${state.manualEnabled ? yesText : noText}</div>
+      </div>
+      <div class="glass-panel" style="padding:12px;border-radius:12px;">
+        <small style="color:var(--text-muted)">${autoLabel}</small>
+        <div style="font-weight:700;margin-top:4px;">${state.autoEnabled ? yesText : noText}</div>
+      </div>
+      <div class="glass-panel" style="padding:12px;border-radius:12px;">
+        <small style="color:var(--text-muted)">${envLabel}</small>
+        <div style="font-weight:700;margin-top:4px;">${state.envManual ? yesText : noText}</div>
+      </div>
+      <div class="glass-panel" style="padding:12px;border-radius:12px;grid-column:1 / -1;">
+        <small style="color:var(--text-muted)">${reasonLabel}</small>
+        <div style="font-weight:700;margin-top:4px;">${escapeHtml(state.reasonCode || "—")}</div>
+      </div>
+    </div>
+    <div class="row-gap" style="display:flex;flex-wrap:wrap;gap:8px;">
+      <button type="button" class="primary-btn btn-sm" id="maint-toggle-manual-btn">${toggleManualText}</button>
+      <button type="button" class="ghost-btn btn-sm" id="maint-clear-auto-btn">${clearAutoText}</button>
+      <button type="button" class="ghost-btn btn-sm" id="maint-refresh-btn">${refreshText}</button>
+    </div>
+  `;
+
+  const toggleBtn = targetWorkspace.querySelector("#maint-toggle-manual-btn");
+  const clearAutoBtn = targetWorkspace.querySelector("#maint-clear-auto-btn");
+  const refreshBtn = targetWorkspace.querySelector("#maint-refresh-btn");
+
+  const setButtonsDisabled = (disabled) => {
+    [toggleBtn, clearAutoBtn, refreshBtn].forEach((b) => {
+      if (b) b.disabled = disabled;
+    });
+  };
+
+  if (toggleBtn && !toggleBtn.dataset.bound) {
+    toggleBtn.dataset.bound = "true";
+    toggleBtn.addEventListener(
+      "click",
+      async () => {
+        try {
+          const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!ok || signal.aborted) return;
+
+          setButtonsDisabled(true);
+          await postMaintenanceMutation({
+            enabled: !state.manualEnabled,
+            reason: "admin_toggle"
+          });
+          notify(
+            translate("adminMaintenanceUpdated", "Maintenance state updated"),
+            "success"
+          );
+          if (!signal.aborted) {
+            await renderAdminMaintenancePanel(targetWorkspace);
+          }
+        } catch {
+          notify(
+            translate("adminMaintenanceUpdateFailed", "Failed to update maintenance state"),
+            "error"
+          );
+          if (!signal.aborted) setButtonsDisabled(false);
+        }
+      },
+      { signal }
+    );
+  }
+
+  if (clearAutoBtn && !clearAutoBtn.dataset.bound) {
+    clearAutoBtn.dataset.bound = "true";
+    clearAutoBtn.addEventListener(
+      "click",
+      async () => {
+        try {
+          const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!ok || signal.aborted) return;
+
+          setButtonsDisabled(true);
+          await postMaintenanceMutation({
+            clearAuto: true,
+            reason: "admin_clear_auto"
+          });
+          notify(
+            translate("adminMaintenanceCleared", "Auto maintenance cleared"),
+            "success"
+          );
+          if (!signal.aborted) {
+            await renderAdminMaintenancePanel(targetWorkspace);
+          }
+        } catch {
+          notify(
+            translate("adminMaintenanceClearFailed", "Failed to clear auto maintenance"),
+            "error"
+          );
+          if (!signal.aborted) setButtonsDisabled(false);
+        }
+      },
+      { signal }
+    );
+  }
+
+  if (refreshBtn && !refreshBtn.dataset.bound) {
+    refreshBtn.dataset.bound = "true";
+    refreshBtn.addEventListener(
+      "click",
+      async () => {
+        try {
+          const ok = await ensureVerifiedAdmin({ notifyUnauthorized: true });
+          if (!ok || signal.aborted) return;
+
+          setButtonsDisabled(true);
+          await renderAdminMaintenancePanel(targetWorkspace);
+        } catch {
+          notify(
+            translate("adminMaintenanceLoadFailed", "Unable to load maintenance status."),
+            "error"
+          );
+          if (!signal.aborted) setButtonsDisabled(false);
+        }
+      },
+      { signal }
+    );
+  }
 }
 
 async function renderAdminSupportInbox(targetWorkspace) {
@@ -1455,7 +1454,6 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
   }
 
   unlockAdminSurface();
-  ensureMaintenanceToggleControl();
   bindPendingChannelsList();
   bindAdminEvents(currentWalletRefresh);
 
@@ -1468,7 +1466,6 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
       const ok = await ensureVerifiedAdmin({ notifyUnauthorized: false });
       if (!ok) return;
       closeAdminPanels();
-      void refreshMaintenanceControl({ silent: true });
     });
   }
 
@@ -1742,8 +1739,6 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
         const opened = openAdminPanel("finance", { toggleIfSame: true });
         if (!opened) return;
 
-        await refreshMaintenanceControl({ silent: true });
-
         const key = getAdminKey();
         if (key) {
           await loadAdminPanel({ silentMissingKey: true });
@@ -1763,6 +1758,15 @@ export async function initAdminModule(apiServiceOrCtx, _ignoredIsOwnerArg, optio
     translate("adminSupportLoadFailed", "Failed to load support messages"),
     async (targetWorkspace) => {
       await renderAdminSupportInbox(targetWorkspace);
+    }
+  );
+
+  bindWorkspaceAction(
+    workspace,
+    '[data-action="admin-maintenance"]',
+    translate("adminMaintenanceLoadFailed", "Unable to load maintenance status."),
+    async (targetWorkspace) => {
+      await renderAdminMaintenancePanel(targetWorkspace);
     }
   );
 
