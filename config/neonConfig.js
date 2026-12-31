@@ -36,31 +36,31 @@ if (!globalForPg.__tgAdsSyncEnvValidated) {
 
 const CONNECTION_TIMEOUT_MS = parsePositiveNumberEnv(
   dbConfig.connectionTimeoutMillis,
-  10000
+  IS_VERCEL ? 7000 : 10000
 );
 const LOCK_TIMEOUT_MS = parsePositiveNumberEnv(
   process.env.PG_LOCK_TIMEOUT_MS,
-  IS_VERCEL ? 3000 : 5000
+  IS_VERCEL ? 2500 : 5000
 );
 const STATEMENT_TIMEOUT_MS = Math.max(
-  LOCK_TIMEOUT_MS + 3000,
+  LOCK_TIMEOUT_MS + 2500,
   parsePositiveNumberEnv(
     process.env.PG_STATEMENT_TIMEOUT_MS,
-    IS_VERCEL ? 10000 : 30000
+    IS_VERCEL ? 8000 : 30000
   )
 );
 const QUERY_TIMEOUT_MS = Math.max(
-  STATEMENT_TIMEOUT_MS + 2000,
+  STATEMENT_TIMEOUT_MS + 1000,
   parsePositiveNumberEnv(
     process.env.PG_QUERY_TIMEOUT_MS,
-    STATEMENT_TIMEOUT_MS + 2000
+    IS_VERCEL ? 9000 : STATEMENT_TIMEOUT_MS + 2000
   )
 );
 const IDLE_TIMEOUT_MS = IS_VERCEL
-  ? Math.min(Math.max(1000, Number(dbConfig.idleTimeoutMillis) || 3000), 3000)
+  ? Math.min(Math.max(1000, Number(dbConfig.idleTimeoutMillis) || 2500), 3000)
   : Math.max(5000, Number(dbConfig.idleTimeoutMillis) || 30000);
 const POOL_MAX_CONNECTIONS = IS_VERCEL
-  ? Math.min(Math.max(1, Number(dbConfig.max) || 2), 2)
+  ? Math.min(Math.max(1, Number(dbConfig.max) || 1), 2)
   : Math.max(1, Number(dbConfig.max) || 10);
 
 export function sanitizeDbError(err) {
