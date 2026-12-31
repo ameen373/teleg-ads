@@ -27,7 +27,10 @@ import {
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import { mimeTypesByExt } from "../middlewares/errorMiddleware.js";
-import { telegramApi } from "../bot/telegramBot.js";
+import {
+  telegramApi,
+  safeDeleteTelegramMessage
+} from "../bot/telegramBot.js";
 import { sendSystemNotification } from "../bot/botNotifications.js";
 import {
   buildReferralLink,
@@ -47,12 +50,12 @@ import {
 } from "./walletService.js";
 
 const DEFAULT_QUERY_LIMIT = 50;
-const MAX_VIEWS_SYNC_BATCH_LIMIT = 10;
+const MAX_VIEWS_SYNC_BATCH_LIMIT = 6;
 const MAX_FORWARD_VIEW_RETRIES = 1;
 const FORWARD_VIEW_RETRY_DELAY_MS = 600;
 const EMBED_VIEWS_FETCH_TIMEOUT_MS = Math.min(
-  7000,
-  Number(TG_RATE_LIMIT_CONFIG.requestTimeoutMs || 7000)
+  3500,
+  Math.max(1000, Number(TG_RATE_LIMIT_CONFIG.requestTimeoutMs || 3500))
 );
 const EMBED_USER_AGENT =
   "Mozilla/5.0 (compatible; TGAds-ViewsSync/1.0; +https://t.me)";
@@ -251,8 +254,9 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
     const htmlBody = await res.text();
     return extractViewsFromEmbedHtml(htmlBody);
   } catch (err) {
+    // فشل التضمين (مثل AbortError) غير معطِّل للتسوية
     console.warn(
-      `[TG Ads embed views warning] (log=${safeLogId}, chat=${safeChatId}, msg=${numericMessageId}):`,
+      `[TG Ads embed views non-blocking warning] (log=${safeLogId}, chat=${safeChatId}, msg=${numericMessageId}):`,
       err?.message || err
     );
     return null;
@@ -771,10 +775,7 @@ export async function removeCampaignPostsFromChannels(campaignId, mode = "paused
 
     if (BOT_TOKEN && chatId && messageId) {
       try {
-        await telegramApi("deleteMessage", {
-          chat_id: chatId,
-          message_id: messageId
-        });
+        await safeDeleteTelegramMessage(chatId, messageId);
       } catch (err) {
         console.error(
           `[TG Ads removeCampaignPostsFromChannels deleteMessage Error] (${safeCampaignId} / ${chatId}):`,
@@ -1298,6 +1299,9 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     updatedAt: nowTs
   };
 
+  let cancelledDuringPublish = false;
+  let finalCampStatus = prevStatus || "paused";
+
   await withTransaction(async (client) => {
     const campCheckRes = await query(
       `SELECT status FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
@@ -1307,12 +1311,8 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
     const currentCampStatus = String(campCheckRes.rows[0]?.status || "").toLowerCase();
 
     if (currentCampStatus !== "active") {
-      if (BOT_TOKEN && channel.chatId && sentMessage?.message_id) {
-        await telegramApi("deleteMessage", {
-          chat_id: channel.chatId,
-          message_id: sentMessage.message_id
-        }).catch(() => {});
-      }
+      cancelledDuringPublish = true;
+      finalCampStatus = currentCampStatus || prevStatus || "paused";
       await query(
         `UPDATE ${Tables.POST_LOGS}
          SET message_id = NULL,
@@ -1322,7 +1322,7 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
          WHERE id = $1`,
         [
           logId,
-          currentCampStatus || prevStatus || "paused",
+          finalCampStatus,
           JSON.stringify({
             ...publishedExtra,
             lastRemovedMessageId: newMessageIdStr,
@@ -1354,6 +1354,10 @@ export async function publishCampaignToChannel(campaignInput, channelInput, opti
       client
     );
   });
+
+  if (cancelledDuringPublish && BOT_TOKEN && channel.chatId && sentMessage?.message_id) {
+    await safeDeleteTelegramMessage(channel.chatId, sentMessage.message_id).catch(() => {});
+  }
 
   if (!skipStatsSync) {
     await syncCampaignPublishedStats(campaign.id);
@@ -1577,7 +1581,6 @@ export async function fetchForwardedMessageViews(
 ) {
   const safeLogId = String(logId || "").trim() || "unknown_log";
   const safeChatId = String(channelChatId ?? "").trim() || "unknown_chat";
-  const safeMessageId = String(messageId ?? "").trim() || "unknown_msg";
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
 
   if (!checkChatId) {
@@ -1731,10 +1734,7 @@ export async function fetchForwardedMessageViews(
         };
       } finally {
         if (forwarded?.message_id) {
-          await telegramApi("deleteMessage", {
-            chat_id: checkChatId,
-            message_id: forwarded.message_id
-          }).catch(() => {});
+          await safeDeleteTelegramMessage(checkChatId, forwarded.message_id).catch(() => {});
         }
       }
     }
@@ -1755,65 +1755,61 @@ export async function fetchForwardedMessageViews(
 }
 
 async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncReason = null, currentViewsValue = null) {
-  await withTransaction(async (client) => {
-    const res = await query(
-      `SELECT id, views, status, extra FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
-      [logId],
-      client
-    );
-    if (res.rows.length === 0) return;
+  const res = await query(
+    `SELECT id, views, status, extra FROM ${Tables.POST_LOGS} WHERE id = $1 LIMIT 1`,
+    [logId]
+  );
+  if (res.rows.length === 0) return;
 
-    const row = res.rows[0];
-    if (String(row.status || "").toLowerCase() !== "published") return;
+  const row = res.rows[0];
+  if (String(row.status || "").toLowerCase() !== "published") return;
 
-    const prevExtra = parseJsonSafe(row.extra, {});
-    const safeCheckTs = Number.isFinite(Number(checkTimestamp))
-      ? Number(checkTimestamp)
-      : Date.now();
-    const prevUnavailableCount = parseNonNegativeIntSafe(prevExtra.viewsUnavailableCount) ?? 0;
-    const isUnavailableReason =
-      viewSyncReason === "views_unavailable" ||
-      viewSyncReason === "telegram_forward_error" ||
-      viewSyncReason === "missing_views_check_chat_id";
-    const nextUnavailableCount = isUnavailableReason
-      ? prevUnavailableCount + 1
-      : viewSyncReason
-        ? prevUnavailableCount
-        : 0;
-    const nextExtra = {
-      ...prevExtra,
-      lastCheckedAt: safeCheckTs,
-      lastViewSyncAt: safeCheckTs,
-      viewsUnavailableCount: nextUnavailableCount,
-      updatedAt: safeCheckTs
-    };
-    if (viewSyncReason) {
-      nextExtra.lastViewSyncReason = viewSyncReason;
-      if (isUnavailableReason) {
-        nextExtra.lastViewsUnavailableAt = safeCheckTs;
-      }
-    } else {
-      nextExtra.lastViewSyncReason = null;
-      nextExtra.viewsUnavailableCount = 0;
+  const prevExtra = parseJsonSafe(row.extra, {});
+  const safeCheckTs = Number.isFinite(Number(checkTimestamp))
+    ? Number(checkTimestamp)
+    : Date.now();
+  const prevUnavailableCount = parseNonNegativeIntSafe(prevExtra.viewsUnavailableCount) ?? 0;
+  const isUnavailableReason =
+    viewSyncReason === "views_unavailable" ||
+    viewSyncReason === "telegram_forward_error" ||
+    viewSyncReason === "missing_views_check_chat_id";
+  const nextUnavailableCount = isUnavailableReason
+    ? prevUnavailableCount + 1
+    : viewSyncReason
+      ? prevUnavailableCount
+      : 0;
+  const nextExtra = {
+    ...prevExtra,
+    lastCheckedAt: safeCheckTs,
+    lastViewSyncAt: safeCheckTs,
+    viewsUnavailableCount: nextUnavailableCount,
+    updatedAt: safeCheckTs
+  };
+  if (viewSyncReason) {
+    nextExtra.lastViewSyncReason = viewSyncReason;
+    if (isUnavailableReason) {
+      nextExtra.lastViewsUnavailableAt = safeCheckTs;
     }
+  } else {
+    nextExtra.lastViewSyncReason = null;
+    nextExtra.viewsUnavailableCount = 0;
+  }
 
-    const parsedCurrentViews = parseNonNegativeIntSafe(currentViewsValue);
-    const parsedExistingViews = parseNonNegativeIntSafe(row.views) ?? 0;
-    const nextViews =
-      parsedCurrentViews !== null
-        ? Math.max(parsedExistingViews, parsedCurrentViews)
-        : parsedExistingViews;
+  const parsedCurrentViews = parseNonNegativeIntSafe(currentViewsValue);
+  const parsedExistingViews = parseNonNegativeIntSafe(row.views) ?? 0;
+  const nextViews =
+    parsedCurrentViews !== null
+      ? Math.max(parsedExistingViews, parsedCurrentViews)
+      : parsedExistingViews;
 
-    await query(
-      `UPDATE ${Tables.POST_LOGS}
-       SET views = $2,
-           extra = $3::jsonb,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [logId, nextViews, JSON.stringify(nextExtra)],
-      client
-    );
-  });
+  await query(
+    `UPDATE ${Tables.POST_LOGS}
+     SET views = $2,
+         extra = $3::jsonb,
+         updated_at = NOW()
+     WHERE id = $1 AND status = 'published'`,
+    [logId, nextViews, JSON.stringify(nextExtra)]
+  );
 }
 
 function computeActualPostDeltaViews({
@@ -1848,7 +1844,6 @@ function computeActualPostDeltaViews({
   let deltaMode = "steady";
 
   if (isDifferentMessageRun) {
-    // إعادة نشر: القراءة الفعلية الحالية هي rawForwardedViews فقط (بدون جمع previousRunViews فوقها)
     const baselineBeforeRepublish = Math.max(
       0,
       Number(prevExtra.lastObservedRawViews ?? 0)
@@ -1912,9 +1907,9 @@ export async function syncViewsAndSettle() {
     return { syncedLogs: 0, status: "skipped", reason: "missing_views_check_chat_id" };
   }
 
-  const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || 10;
+  const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || MAX_VIEWS_SYNC_BATCH_LIMIT;
   const batchLimit = Math.min(MAX_VIEWS_SYNC_BATCH_LIMIT, Math.max(1, configuredBatch));
-  const candidatePoolLimit = Math.min(batchLimit * 2, batchLimit + 8);
+  const candidatePoolLimit = Math.min(batchLimit * 2, batchLimit + 6);
 
   let logsRes;
   try {
@@ -2075,36 +2070,26 @@ export async function syncViewsAndSettle() {
       }
 
       if (deletedFromChannel) {
-        await withTransaction(async (client) => {
-          const lockRes = await query(
-            `SELECT id, status, message_id, extra FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
-            [log.id],
-            client
-          );
-          if (lockRes.rows.length === 0) return;
-          const lockedRow = lockRes.rows[0];
-          if (String(lockedRow.message_id || "") !== String(log.messageId || "")) return;
-          const baseExtra = parseJsonSafe(lockedRow.extra, {});
-          await query(
-            `UPDATE ${Tables.POST_LOGS}
-             SET status = 'deleted_by_publisher',
-                 extra = $2::jsonb,
-                 updated_at = NOW()
-             WHERE id = $1`,
-            [
-              log.id,
-              JSON.stringify({
-                ...baseExtra,
-                deletedFromChannel: true,
-                lastCheckedAt: attemptTimestamp,
-                lastViewSyncAt: attemptTimestamp,
-                lastViewSyncReason: "message_missing",
-                updatedAt: attemptTimestamp
-              })
-            ],
-            client
-          );
-        }).catch(() => {});
+        await query(
+          `UPDATE ${Tables.POST_LOGS}
+           SET status = 'deleted_by_publisher',
+               extra = COALESCE(extra, '{}'::jsonb) || $2::jsonb,
+               updated_at = NOW()
+           WHERE id = $1
+             AND status = 'published'
+             AND message_id = $3`,
+          [
+            log.id,
+            JSON.stringify({
+              deletedFromChannel: true,
+              lastCheckedAt: attemptTimestamp,
+              lastViewSyncAt: attemptTimestamp,
+              lastViewSyncReason: "message_missing",
+              updatedAt: attemptTimestamp
+            }),
+            String(log.messageId || "")
+          ]
+        ).catch(() => {});
         await syncCampaignPublishedStats(campaignId).catch(() => {});
         continue;
       }
@@ -2121,6 +2106,41 @@ export async function syncViewsAndSettle() {
           effectiveReason,
           previousRecordedViews
         ).catch(() => {});
+        continue;
+      }
+
+      const prevLogExtra = parseJsonSafe(log.extra, {});
+      const preComputedDelta = computeActualPostDeltaViews({
+        log,
+        prevExtra: prevLogExtra,
+        rawForwardedViews: parsedForwardedViews,
+        sourceKind: sourceKind || "unknown",
+        checkTimestamp: attemptTimestamp
+      });
+
+      // تخطّي الأقفال الثقيلة عند عدم وجود دلتا: تحديث خفيف لـ POST_LOGS فقط
+      if (preComputedDelta.deltaViews <= 0) {
+        await query(
+          `UPDATE ${Tables.POST_LOGS}
+           SET views = $2,
+               extra = $3::jsonb,
+               updated_at = NOW()
+           WHERE id = $1
+             AND status = 'published'`,
+          [
+            log.id,
+            preComputedDelta.nextRecordedViews,
+            JSON.stringify({
+              ...prevLogExtra,
+              ...preComputedDelta.nextExtraPatch,
+              lastCheckedAt: attemptTimestamp,
+              lastViewSyncAt: attemptTimestamp,
+              lastViewSyncReason: null,
+              viewsUnavailableCount: 0,
+              updatedAt: attemptTimestamp
+            })
+          ]
+        );
         continue;
       }
 
@@ -2168,10 +2188,10 @@ export async function syncViewsAndSettle() {
           return;
         }
 
-        const prevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
+        const txPrevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
         const computedDelta = computeActualPostDeltaViews({
           log: freshLogData,
-          prevExtra: prevLogExtra,
+          prevExtra: txPrevLogExtra,
           rawForwardedViews: parsedForwardedViews,
           sourceKind: sourceKind || "unknown",
           checkTimestamp
@@ -2191,7 +2211,7 @@ export async function syncViewsAndSettle() {
               log.id,
               effectiveCurrentViews,
               JSON.stringify({
-                ...prevLogExtra,
+                ...txPrevLogExtra,
                 ...computedDelta.nextExtraPatch,
                 lastCheckedAt: checkTimestamp,
                 lastViewSyncAt: checkTimestamp,
@@ -2341,7 +2361,7 @@ export async function syncViewsAndSettle() {
             effectiveCurrentViews,
             nextSettledAmount,
             JSON.stringify({
-              ...prevLogExtra,
+              ...txPrevLogExtra,
               ...computedDelta.nextExtraPatch,
               unbilledCostUsd: nextUnbilledCostUsd,
               settledAmount: nextSettledAmount,
