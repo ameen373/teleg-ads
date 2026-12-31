@@ -84,6 +84,26 @@ function normalizeCampaignFormat(payload = {}, existing = null) {
   return existingFormat === "quick_ad" ? "quick_ad" : "standard";
 }
 
+function extractCustomCtaLabel(payload = {}, existing = null, ctaKey = "") {
+  const rawCustom =
+    payload.customCtaLabel ??
+    payload.custom_cta_label ??
+    existing?.customCtaLabel ??
+    existing?.custom_cta_label ??
+    "";
+  const normalizedCustom = String(rawCustom ?? "").trim();
+  if (normalizedCustom) return normalizedCustom;
+
+  if (String(ctaKey || "").trim().toLowerCase() === "custom") {
+    const fallbackButtonText = String(
+      payload.buttonText ?? existing?.buttonText ?? ""
+    ).trim();
+    if (fallbackButtonText) return fallbackButtonText;
+  }
+
+  return "";
+}
+
 async function resolveQuickAdFields(payload = {}, existing = null) {
   const lang = payload.lang === "en" ? "en" : "ar";
   const targetUrl = String(
@@ -102,6 +122,11 @@ async function resolveQuickAdFields(payload = {}, existing = null) {
       existing?.cta_key ??
       "open_app"
   ).trim();
+
+  const customCtaLabel = extractCustomCtaLabel(payload, existing, ctaKey);
+  const buttonTextFallback =
+    String(payload.buttonText ?? "").trim() ||
+    (ctaKey.toLowerCase() === "custom" ? customCtaLabel : "");
 
   let preview =
     payload.previewPayload && typeof payload.previewPayload === "object"
@@ -122,6 +147,9 @@ async function resolveQuickAdFields(payload = {}, existing = null) {
   const formatted = buildQuickAdPayload({
     targetUrl,
     ctaKey,
+    customCtaLabel: customCtaLabel || undefined,
+    custom_cta_label: customCtaLabel || undefined,
+    buttonText: buttonTextFallback || undefined,
     preview,
     lang
   });
@@ -134,6 +162,21 @@ async function resolveQuickAdFields(payload = {}, existing = null) {
   }
 
   const card = formatted.payload;
+  const telegramButtonText =
+    formatted?.payload?.telegram?.replyMarkup?.inline_keyboard?.[0]?.[0]?.text;
+  const ctaLabels =
+    card?.ctaLabels && typeof card.ctaLabels === "object" ? card.ctaLabels : {};
+
+  const resolvedButtonText = String(
+    telegramButtonText ||
+      customCtaLabel ||
+      ctaLabels[lang] ||
+      ctaLabels.en ||
+      payload.buttonText ||
+      card.buttonText ||
+      "Open"
+  ).slice(0, 64);
+
   const resolvedMediaUrl = String(
     payload.mediaUrl || card.mediaUrl || existing?.mediaUrl || ""
   ).trim();
@@ -146,12 +189,13 @@ async function resolveQuickAdFields(payload = {}, existing = null) {
     adFormat: "quick_ad",
     targetUrl: card.targetUrl,
     ctaKey: card.ctaKey,
+    customCtaLabel,
     previewPayload: card,
     title: String(payload.title || card.title || "TG Ads").slice(0, 100),
     adText: String(payload.adText || card.description || card.title || "TG Ads").slice(0, 1000),
     mediaUrl: resolvedMediaUrl,
     mediaType: resolvedMediaType,
-    buttonText: String(card.buttonText || "Open").slice(0, 64),
+    buttonText: resolvedButtonText,
     buttonUrl: String(card.buttonUrl || card.targetUrl).slice(0, 500)
   };
 }
@@ -458,6 +502,15 @@ async function runScopedSettleCheckBeforeClose(campaignId) {
 }
 
 async function updateQuickAdColumnsIfPresent(client, campaignId, data, contextLabel) {
+  const payloadToStore =
+    data.customCtaLabel && data.previewPayload && typeof data.previewPayload === "object"
+      ? {
+          ...data.previewPayload,
+          customCtaLabel: data.customCtaLabel,
+          custom_cta_label: data.customCtaLabel
+        }
+      : data.previewPayload || {};
+
   try {
     await query(
       `UPDATE ${Tables.CAMPAIGNS}
@@ -471,7 +524,7 @@ async function updateQuickAdColumnsIfPresent(client, campaignId, data, contextLa
         data.adFormat,
         data.targetUrl || null,
         data.ctaKey || null,
-        JSON.stringify(data.previewPayload || {})
+        JSON.stringify(payloadToStore)
       ],
       client
     );
@@ -481,6 +534,15 @@ async function updateQuickAdColumnsIfPresent(client, campaignId, data, contextLa
       err?.message || err
     );
   }
+}
+
+async function fetchCampaignById(campaignId, client = null) {
+  const res = await query(
+    `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
+    [campaignId],
+    client
+  );
+  return res.rows[0] ? mapCampaignRow(res.rows[0]) : null;
 }
 
 // رفع وسائط الحملات الإعلانية في TG Ads
@@ -567,15 +629,11 @@ router.get(
       await triggerPassiveMonitoringIfDue({ force: true, includeChannelPermissions: false });
     }
 
-    const campRes = await query(
-      `SELECT id, advertiser_id FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-      [campaignId]
-    );
-    if (campRes.rows.length === 0) {
+    const campaignData = await fetchCampaignById(campaignId);
+    if (!campaignData) {
       return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
-    const campaignData = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(campaignData.advertiserId || "").trim();
 
     if (!req.isAdmin && ownerId !== req.uid) {
@@ -609,13 +667,10 @@ router.get(
       await triggerPassiveMonitoringIfDue({ force: true, includeChannelPermissions: false });
     }
 
-    const includeLogs =
-      String(req.query?.includeLogs ?? req.query?.withLogs ?? "")
-        .trim()
-        .toLowerCase() === "1" ||
-      String(req.query?.includeLogs ?? req.query?.withLogs ?? "")
-        .trim()
-        .toLowerCase() === "true";
+    const rawIncludeLogs = String(req.query?.includeLogs ?? req.query?.withLogs ?? "")
+      .trim()
+      .toLowerCase();
+    const includeLogs = rawIncludeLogs === "1" || rawIncludeLogs === "true";
 
     const campRes = await query(
       `SELECT * FROM ${Tables.CAMPAIGNS} WHERE advertiser_id = $1 ORDER BY created_at DESC LIMIT $2`,
@@ -715,6 +770,7 @@ router.post(
     let buttonUrl = payload.buttonUrl || "";
     let targetUrl = String(payload.targetUrl || payload.target_url || "").trim();
     let ctaKey = String(payload.ctaKey || payload.cta_key || "").trim();
+    let customCtaLabel = extractCustomCtaLabel(payload, null, ctaKey);
     let previewPayload = null;
 
     if (adFormat === "quick_ad") {
@@ -730,6 +786,7 @@ router.post(
         buttonUrl = quickResolved.buttonUrl;
         targetUrl = quickResolved.targetUrl;
         ctaKey = quickResolved.ctaKey;
+        customCtaLabel = quickResolved.customCtaLabel;
         previewPayload = quickResolved.previewPayload;
       }
     } else if (!isDraft && (!title || !adText)) {
@@ -804,6 +861,7 @@ router.post(
       campaignType: adFormat,
       targetUrl,
       ctaKey,
+      customCtaLabel,
       previewPayload,
       title: (title || "TG Ads").slice(0, 100),
       adText: (adText || "TG Ads").slice(0, 1000),
@@ -906,7 +964,7 @@ router.post(
           await updateQuickAdColumnsIfPresent(
             client,
             campaignId,
-            { adFormat, targetUrl, ctaKey, previewPayload },
+            { adFormat, targetUrl, ctaKey, customCtaLabel, previewPayload },
             "POST /campaigns"
           );
         }
@@ -925,22 +983,13 @@ router.post(
 
       let dispatchSummary = { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
       if (status === "active") {
-        const cRes = await query(
-          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-          [campaignId]
-        );
-        if (cRes.rows.length > 0) {
-          dispatchSummary = await dispatchCampaign(mapCampaignRow(cRes.rows[0]));
+        const activeCampaign = await fetchCampaignById(campaignId);
+        if (activeCampaign) {
+          dispatchSummary = await dispatchCampaign(activeCampaign);
         }
       }
 
-      const freshRes = await query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-        [campaignId]
-      );
-      const latestCampaign = freshRes.rows[0]
-        ? mapCampaignRow(freshRes.rows[0])
-        : created.campaign;
+      const latestCampaign = (await fetchCampaignById(campaignId)) || created.campaign;
 
       return res.status(201).json({
         success: true,
@@ -951,6 +1000,7 @@ router.post(
           adFormat,
           targetUrl: targetUrl || latestCampaign.targetUrl || "",
           ctaKey: ctaKey || latestCampaign.ctaKey || "",
+          customCtaLabel: customCtaLabel || latestCampaign.customCtaLabel || "",
           previewPayload: previewPayload || latestCampaign.previewPayload || null
         },
         transaction: created.transaction,
@@ -974,15 +1024,11 @@ router.patch(
     const campaignId = (req.params.id || "").toString().trim();
     const body = req.body || {};
 
-    const campRes = await query(
-      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-      [campaignId]
-    );
-    if (campRes.rows.length === 0) {
+    const existingCampaign = await fetchCampaignById(campaignId);
+    if (!existingCampaign) {
       return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
-    const existingCampaign = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(existingCampaign.advertiserId || "");
     if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتعديل هذه الحملة", platform: "TG Ads" });
@@ -1016,11 +1062,18 @@ router.patch(
     }
 
     const adFormat = normalizeCampaignFormat(body, existingCampaign);
-    let quickUpdate = null;
-    if (
+    const shouldRecomputeQuickAd =
       adFormat === "quick_ad" &&
-      (body.targetUrl !== undefined || body.target_url !== undefined || body.ctaKey !== undefined || body.cta_key !== undefined)
-    ) {
+      (body.targetUrl !== undefined ||
+        body.target_url !== undefined ||
+        body.ctaKey !== undefined ||
+        body.cta_key !== undefined ||
+        body.customCtaLabel !== undefined ||
+        body.custom_cta_label !== undefined ||
+        body.buttonText !== undefined);
+
+    let quickUpdate = null;
+    if (shouldRecomputeQuickAd) {
       const resolvedQuick = await resolveQuickAdFields(body, existingCampaign);
       if (resolvedQuick.ok) {
         quickUpdate = resolvedQuick;
@@ -1229,7 +1282,29 @@ router.patch(
               adFormat,
               targetUrl: quickUpdate.targetUrl,
               ctaKey: quickUpdate.ctaKey,
+              customCtaLabel: quickUpdate.customCtaLabel,
               previewPayload: quickUpdate.previewPayload
+            },
+            "PATCH /campaigns/:id"
+          );
+        } else if (
+          adFormat === "quick_ad" &&
+          (body.customCtaLabel !== undefined || body.custom_cta_label !== undefined)
+        ) {
+          const explicitCustomCtaLabel = extractCustomCtaLabel(
+            body,
+            curr,
+            body.ctaKey ?? body.cta_key ?? curr.ctaKey
+          );
+          await updateQuickAdColumnsIfPresent(
+            client,
+            campaignId,
+            {
+              adFormat,
+              targetUrl: curr.targetUrl,
+              ctaKey: curr.ctaKey,
+              customCtaLabel: explicitCustomCtaLabel,
+              previewPayload: curr.previewPayload
             },
             "PATCH /campaigns/:id"
           );
@@ -1245,23 +1320,18 @@ router.patch(
         });
       }
 
-      const updatedRes = await query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-        [campaignId]
-      );
-      const updatedCamp = mapCampaignRow(updatedRes.rows[0]);
       let dispatchSummary = { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
-
       if (String(nextStatus).toLowerCase() === "active") {
-        dispatchSummary = await dispatchCampaign(updatedCamp);
+        const updatedCamp = await fetchCampaignById(campaignId);
+        if (updatedCamp) {
+          dispatchSummary = await dispatchCampaign(updatedCamp);
+        }
       }
 
-      const finalRes = await query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-        [campaignId]
-      );
-      const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const finalData = mapCampaignRow(finalRes.rows[0]);
+      const [finalData, publishedCount] = await Promise.all([
+        fetchCampaignById(campaignId),
+        syncCampaignPublishedStats(campaignId)
+      ]);
 
       return res.json({
         success: true,
@@ -1271,7 +1341,7 @@ router.patch(
           ...finalData,
           adFormat,
           stats: {
-            ...(finalData.stats || {}),
+            ...(finalData?.stats || {}),
             channelsPublished: publishedCount
           }
         },
@@ -1299,15 +1369,11 @@ router.post(
       return res.status(400).json({ error: "قيمة الميزانية المضافة غير صالحة", platform: "TG Ads" });
     }
 
-    const campRes = await query(
-      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-      [campaignId]
-    );
-    if (campRes.rows.length === 0) {
+    const initialCampaign = await fetchCampaignById(campaignId);
+    if (!initialCampaign) {
       return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
-    const initialCampaign = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(initialCampaign.advertiserId || "");
     if (ownerId !== req.uid && !req.isAdmin) {
       return res.status(403).json({ error: "غير مصرح لك باستئناف هذه الحملة", platform: "TG Ads" });
@@ -1406,18 +1472,15 @@ router.post(
         });
       }
 
-      const refreshedRes = await query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-        [campaignId]
-      );
-      const dispatchSummary = await dispatchCampaign(mapCampaignRow(refreshedRes.rows[0]));
+      const refreshedCamp = await fetchCampaignById(campaignId);
+      const dispatchSummary = refreshedCamp
+        ? await dispatchCampaign(refreshedCamp)
+        : { eligibleChannelsCount: 0, publishedChannelsCount: 0 };
 
-      const updatedRes = await query(
-        `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-        [campaignId]
-      );
-      const publishedCount = await syncCampaignPublishedStats(campaignId);
-      const updatedData = mapCampaignRow(updatedRes.rows[0]);
+      const [updatedData, publishedCount] = await Promise.all([
+        fetchCampaignById(campaignId),
+        syncCampaignPublishedStats(campaignId)
+      ]);
 
       res.json({
         success: true,
@@ -1426,7 +1489,7 @@ router.post(
         campaign: {
           ...updatedData,
           stats: {
-            ...(updatedData.stats || {}),
+            ...(updatedData?.stats || {}),
             channelsPublished: publishedCount
           }
         },
@@ -1461,14 +1524,10 @@ router.post(
       return res.status(400).json({ error: "معرف الحملة مطلوب", platform: "TG Ads" });
     }
 
-    const preRes = await query(
-      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-      [campaignId]
-    );
-    if (preRes.rows.length === 0) {
+    const preCheckData = await fetchCampaignById(campaignId);
+    if (!preCheckData) {
       return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
-    const preCheckData = mapCampaignRow(preRes.rows[0]);
     if (!req.isAdmin && preCheckData.advertiserId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بتسوية هذه الحملة", platform: "TG Ads" });
     }
@@ -1581,15 +1640,11 @@ router.delete(
       return res.status(400).json({ error: "معرف الحملة مطلوب", platform: "TG Ads" });
     }
 
-    const campRes = await query(
-      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 LIMIT 1`,
-      [campaignId]
-    );
-    if (campRes.rows.length === 0) {
+    const campaign = await fetchCampaignById(campaignId);
+    if (!campaign) {
       return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
     }
 
-    const campaign = mapCampaignRow(campRes.rows[0]);
     const ownerId = String(campaign.advertiserId || "");
     if (!req.isAdmin && ownerId !== req.uid) {
       return res.status(403).json({ error: "غير مصرح لك بحذف هذه الحملة", platform: "TG Ads" });
