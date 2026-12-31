@@ -36,6 +36,78 @@ const adminRateLimitBuckets =
   globalForServer.__tgAdsAdminRateLimitBuckets || new Map();
 globalForServer.__tgAdsAdminRateLimitBuckets = adminRateLimitBuckets;
 
+function redactErrorText(input) {
+  const raw =
+    typeof input === "string"
+      ? input
+      : input?.message || input?.description || String(input || "");
+  return raw
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, "[REDACTED_DATABASE_URL]")
+    .replace(/(bot\d+:)[A-Za-z0-9_-]+/gi, "$1[REDACTED_BOT_TOKEN]")
+    .replace(/(password|secret|token|api[_-]?key)=[^\s&'"]+/gi, "$1=[REDACTED]");
+}
+
+function isIgnorableDeleteMessageError(err) {
+  const text = [
+    err?.message,
+    err?.description,
+    err?.cause?.message,
+    err?.response?.description
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  if (!text) return false;
+
+  const isIgnorableReason =
+    text.includes("message to delete not found") ||
+    text.includes("message_id_invalid") ||
+    text.includes("message can't be deleted");
+
+  if (!isIgnorableReason) return false;
+
+  return (
+    text.includes("deletemessage") ||
+    text.includes("delete message") ||
+    text.includes("message to delete not found") ||
+    text.includes("message_id_invalid") ||
+    text.includes("message can't be deleted")
+  );
+}
+
+if (!globalForServer.__tgAdsProcessGuardsRegistered) {
+  globalForServer.__tgAdsProcessGuardsRegistered = true;
+
+  process.on("unhandledRejection", (reason) => {
+    if (isIgnorableDeleteMessageError(reason)) {
+      console.warn(
+        "[TG Ads Process Guard] Ignored deleteMessage rejection:",
+        redactErrorText(reason)
+      );
+      return;
+    }
+    console.error(
+      "[TG Ads Unhandled Rejection]:",
+      redactErrorText(reason)
+    );
+  });
+
+  process.on("uncaughtException", (err) => {
+    if (isIgnorableDeleteMessageError(err)) {
+      console.warn(
+        "[TG Ads Process Guard] Ignored deleteMessage exception:",
+        redactErrorText(err)
+      );
+      return;
+    }
+    console.error(
+      "[TG Ads Uncaught Exception]:",
+      redactErrorText(err)
+    );
+  });
+}
+
 function parseAllowedOrigins() {
   const raw = String(process.env.ALLOWED_ORIGINS || "").trim();
   if (!raw) return [];
@@ -164,7 +236,7 @@ function invokeCronSyncRoute(req, res, next) {
   Promise.resolve(cronSyncHandler(req, res, next)).catch((err) => {
     console.error(
       `[TG Ads Cron Route Error] (${req.method} ${req.originalUrl || req.url}):`,
-      err?.message || err
+      redactErrorText(err)
     );
     if (res.headersSent) {
       return next(err);
@@ -233,7 +305,7 @@ function createTgAdsApp() {
       }
       console.error(
         `[TG Ads Maintenance Middleware Error] (${req.method} ${req.originalUrl || req.url}):`,
-        err?.message || err
+        redactErrorText(err)
       );
       if (res.headersSent) {
         return next(err);
