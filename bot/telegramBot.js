@@ -168,6 +168,50 @@ function redactSensitiveLogs(text) {
     .replace(/(password|secret|token|api[_-]?key)=[^\s&'"]+/gi, "$1=[REDACTED]");
 }
 
+function isIgnorableDeleteMessageError(err) {
+  const text = [
+    err?.message,
+    err?.description,
+    err?.cause?.message,
+    err?.response?.description
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  return (
+    text.includes("message to delete not found") ||
+    text.includes("message_id_invalid") ||
+    text.includes("message can't be deleted")
+  );
+}
+
+export async function safeDeleteTelegramMessage(chatId, messageId) {
+  if (
+    chatId === null ||
+    chatId === undefined ||
+    String(chatId).trim() === "" ||
+    messageId === null ||
+    messageId === undefined ||
+    String(messageId).trim() === ""
+  ) {
+    return false;
+  }
+
+  try {
+    await telegramApi("deleteMessage", {
+      chat_id: chatId,
+      message_id: messageId
+    });
+    return true;
+  } catch (err) {
+    if (isIgnorableDeleteMessageError(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 function resolveMaintenanceNotice(lang) {
   const normalized = String(lang || "").trim().toLowerCase();
   if (normalized.startsWith("ar")) {
@@ -468,5 +512,5 @@ export function clearTelegramTargetCooldown(chatId, options = {}) {
 
 // روابط الملف:
 // يستورد من: ../config/envConfig.js (BOT_TOKEN, TG_RATE_LIMIT_CONFIG)، ../services/maintenanceService.js (getMaintenanceState, isNeonOrDbOutageError)، وnode-telegram-bot-api (عبر import ديناميكي مع fallback آمن).
-// يصدّر: bot وtelegramApi وgetBotMeCached وclearTelegramTargetCooldown وgetBotMaintenanceNotice وhandleBotError.
+// يصدّر: bot وtelegramApi وsafeDeleteTelegramMessage وgetBotMeCached وclearTelegramTargetCooldown وgetBotMaintenanceNotice وhandleBotError.
 // يرتبط بـ: bot/botNotifications.js وbot/botCommands.js وservices/channelService.js وservices/campaignService.js وjobs/releaseEarningsJob.js وroutes/adminRoutes.js.
