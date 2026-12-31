@@ -227,15 +227,34 @@ function toWesternDigits(text = '') {
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776));
 }
 
+function decodeBasicHtmlEntities(text = '') {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}
+
 export function sanitizeCustomCtaLabel(rawLabel = '', maxLength = 40) {
   if (typeof rawLabel !== 'string' && typeof rawLabel !== 'number') return '';
-  const cleaned = toWesternDigits(String(rawLabel))
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/<[^>]*>/g, '')
-    .trim()
-    .replace(/\s+/g, ' ');
+  const limit = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0
+    ? Math.floor(Number(maxLength))
+    : 40;
+
+  const withoutTags = String(rawLabel)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ');
+
+  const cleaned = toWesternDigits(decodeBasicHtmlEntities(withoutTags))
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   if (!cleaned) return '';
-  return cleaned.slice(0, maxLength);
+  return Array.from(cleaned).slice(0, limit).join('').trim();
 }
 
 export function getQuickAdBotDirectUrl() {
@@ -256,11 +275,12 @@ export function resolveQuickAdCta(ctaKey = 'open_app', lang = 'ar', customLabel 
   const entry = CTA_MAP.get(normalizedKey) || CTA_MAP.get('open_app');
   const sanitizedCustom = sanitizeCustomCtaLabel(customLabel);
 
-  const labels = SUPPORTED_QUICK_AD_LANGS.reduce((acc, code) => {
+  const labels = {};
+  for (let i = 0; i < SUPPORTED_QUICK_AD_LANGS.length; i += 1) {
+    const code = SUPPORTED_QUICK_AD_LANGS[i];
     const baseLabel = entry[code] ?? entry.en;
-    acc[code] = entry.key === 'custom' ? sanitizedCustom || baseLabel : baseLabel;
-    return acc;
-  }, {});
+    labels[code] = entry.key === 'custom' ? sanitizedCustom || baseLabel : baseLabel;
+  }
 
   const label = labels[normalizedLang] ?? labels.en;
 
@@ -406,6 +426,7 @@ export function buildQuickAdPayload({
   targetUrl,
   ctaKey,
   customCtaLabel = '',
+  custom_cta_label = '',
   ctaLabel = '',
   preview = {},
   lang = 'ar',
@@ -420,7 +441,9 @@ export function buildQuickAdPayload({
   }
 
   const normalizedLang = normalizeQuickAdLang(lang);
-  const sanitizedCustomLabel = sanitizeCustomCtaLabel(customCtaLabel || ctaLabel);
+  const sanitizedCustomLabel = sanitizeCustomCtaLabel(
+    customCtaLabel || custom_cta_label || ctaLabel
+  );
   const cta = resolveQuickAdCta(ctaKey, normalizedLang, sanitizedCustomLabel);
   const botDirectUrl = getQuickAdBotDirectUrl();
   const normalizedPreview = normalizeQuickAdPreviewPayload(preview, normalizedUrl.url);
@@ -437,6 +460,14 @@ export function buildQuickAdPayload({
     },
     normalizedLang
   );
+
+  const primaryButton = Array.isArray(inlineKeyboard?.[0]) ? inlineKeyboard[0][0] : null;
+  const resolvedButtonText = sanitizeCustomCtaLabel(
+    primaryButton?.text || sanitizedCustomLabel || cta.label || 'Open',
+    64
+  ) || 'Open';
+  const resolvedButtonUrl =
+    normalizeHttpUrl(primaryButton?.url) || normalizedUrl.url;
 
   const isMediaPresent = Boolean(normalizedPreview.mediaUrl);
   const linkPreviewOptions = {
@@ -455,6 +486,8 @@ export function buildQuickAdPayload({
       ctaKey: cta.key,
       ctaLabels: cta.labels,
       customCtaLabel: sanitizedCustomLabel || null,
+      buttonText: resolvedButtonText,
+      buttonUrl: resolvedButtonUrl,
       brandUrl: botDirectUrl,
       preview: normalizedPreview,
       telegram: {
