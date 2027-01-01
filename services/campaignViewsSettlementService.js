@@ -45,6 +45,13 @@ const SYNC_TIME_BUDGET_MS = Math.max(
   Number(VIEWS_SYNC_CONFIG?.syncBudgetMs || TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
 );
 const SYNC_BUDGET_SAFETY_MARGIN_MS = 2000;
+const ENDED_CAMPAIGN_STATUSES = new Set([
+  "completed",
+  "ended",
+  "expired",
+  "cancelled",
+  "canceled"
+]);
 
 function sleepMs(ms) {
   const delay = Math.max(0, Number(ms) || 0);
@@ -60,64 +67,6 @@ function parseJsonSafe(rawValue, fallback = {}) {
   } catch {
     return fallback;
   }
-}
-
-async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncReason = null, currentViewsValue = null) {
-  const res = await query(
-    `SELECT id, views, status, extra FROM ${Tables.POST_LOGS} WHERE id = $1 LIMIT 1`,
-    [logId]
-  );
-  if (res.rows.length === 0) return;
-
-  const row = res.rows[0];
-  if (String(row.status || "").toLowerCase() !== "published") return;
-
-  const prevExtra = parseJsonSafe(row.extra, {});
-  const safeCheckTs = Number.isFinite(Number(checkTimestamp))
-    ? Number(checkTimestamp)
-    : Date.now();
-  const prevUnavailableCount = parseNonNegativeIntSafe(prevExtra.viewsUnavailableCount) ?? 0;
-  const isUnavailableReason =
-    viewSyncReason === "views_unavailable" ||
-    viewSyncReason === "telegram_forward_error" ||
-    viewSyncReason === "missing_views_check_chat_id";
-  const nextUnavailableCount = isUnavailableReason
-    ? prevUnavailableCount + 1
-    : viewSyncReason
-      ? prevUnavailableCount
-      : 0;
-  const nextExtra = {
-    ...prevExtra,
-    lastCheckedAt: safeCheckTs,
-    lastViewSyncAt: safeCheckTs,
-    viewsUnavailableCount: nextUnavailableCount,
-    updatedAt: safeCheckTs
-  };
-  if (viewSyncReason) {
-    nextExtra.lastViewSyncReason = viewSyncReason;
-    if (isUnavailableReason) {
-      nextExtra.lastViewsUnavailableAt = safeCheckTs;
-    }
-  } else {
-    nextExtra.lastViewSyncReason = null;
-    nextExtra.viewsUnavailableCount = 0;
-  }
-
-  const parsedCurrentViews = parseNonNegativeIntSafe(currentViewsValue);
-  const parsedExistingViews = parseNonNegativeIntSafe(row.views) ?? 0;
-  const nextViews =
-    parsedCurrentViews !== null
-      ? Math.max(parsedExistingViews, parsedCurrentViews)
-      : parsedExistingViews;
-
-  await query(
-    `UPDATE ${Tables.POST_LOGS}
-     SET views = $2,
-         extra = $3::jsonb,
-         updated_at = NOW()
-     WHERE id = $1 AND status = 'published'`,
-    [logId, nextViews, JSON.stringify(nextExtra)]
-  );
 }
 
 function computeActualPostDeltaViews({
@@ -199,6 +148,724 @@ function computeActualPostDeltaViews({
   };
 }
 
+function invalidateSettlementCaches(caches, { campaignId, channelId, logId }) {
+  if (campaignId && caches?.campaignCache) {
+    caches.campaignCache.delete(campaignId);
+  }
+  if (channelId && caches?.channelCache) {
+    caches.channelCache.delete(channelId);
+  }
+  if (logId && caches?.postLogCache) {
+    caches.postLogCache.delete(logId);
+  }
+}
+
+async function markPostLogDeletedInsideTx(client, { logId, messageId, timestamp }) {
+  await query(
+    `UPDATE ${Tables.POST_LOGS}
+     SET status = 'deleted_by_publisher',
+         extra = COALESCE(extra, '{}'::jsonb) || $2::jsonb,
+         updated_at = NOW()
+     WHERE id = $1
+       AND status = 'published'
+       AND message_id = $3`,
+    [
+      logId,
+      JSON.stringify({
+        deletedFromChannel: true,
+        lastCheckedAt: timestamp,
+        lastViewSyncAt: timestamp,
+        lastViewSyncReason: "message_missing",
+        updatedAt: timestamp
+      }),
+      String(messageId || "")
+    ],
+    client
+  );
+}
+
+async function updatePostLogSyncMetadataInsideTx(
+  client,
+  { logId, extraPatch, viewsValue = null, reason = null, timestamp, isUnavailable = false }
+) {
+  const res = await query(
+    `SELECT id, views, status, extra FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
+    [logId],
+    client
+  );
+  if (res.rows.length === 0) return;
+
+  const row = res.rows[0];
+  if (String(row.status || "").toLowerCase() !== "published") return;
+
+  const prevExtra = parseJsonSafe(row.extra, {});
+  const prevUnavailableCount = parseNonNegativeIntSafe(prevExtra.viewsUnavailableCount) ?? 0;
+  const nextUnavailableCount = isUnavailable
+    ? prevUnavailableCount + 1
+    : reason
+      ? prevUnavailableCount
+      : 0;
+
+  const nextExtra = {
+    ...prevExtra,
+    ...(extraPatch || {}),
+    lastCheckedAt: timestamp,
+    lastViewSyncAt: timestamp,
+    viewsUnavailableCount: nextUnavailableCount,
+    updatedAt: timestamp
+  };
+
+  if (reason) {
+    nextExtra.lastViewSyncReason = reason;
+    if (isUnavailable) {
+      nextExtra.lastViewsUnavailableAt = timestamp;
+    }
+  } else {
+    nextExtra.lastViewSyncReason = null;
+    nextExtra.viewsUnavailableCount = 0;
+  }
+
+  const parsedCurrentViews = parseNonNegativeIntSafe(viewsValue);
+  const parsedExistingViews = parseNonNegativeIntSafe(row.views) ?? 0;
+  const nextViews =
+    parsedCurrentViews !== null
+      ? Math.max(parsedExistingViews, parsedCurrentViews)
+      : parsedExistingViews;
+
+  await query(
+    `UPDATE ${Tables.POST_LOGS}
+     SET views = $2,
+         extra = $3::jsonb,
+         updated_at = NOW()
+     WHERE id = $1 AND status = 'published'`,
+    [logId, nextViews, JSON.stringify(nextExtra)],
+    client
+  );
+}
+
+async function settleFetchedPostViewsInTransaction({
+  logId,
+  campaignId,
+  channelId,
+  expectedMessageId,
+  parsedForwardedViews,
+  sourceKind,
+  attemptTimestamp
+}) {
+  const now = new Date(attemptTimestamp);
+  const nowIso = now.toISOString();
+  const releaseAtIso = new Date(
+    attemptTimestamp + config.earningsHoldHours * 60 * 60 * 1000
+  ).toISOString();
+
+  return withTransaction(async (client) => {
+    const logTxRes = await query(
+      `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
+      [logId],
+      client
+    );
+    const campTxRes = await query(
+      `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
+      [campaignId],
+      client
+    );
+    const chTxRes = await query(
+      `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 FOR UPDATE`,
+      [channelId],
+      client
+    );
+
+    if (logTxRes.rows.length === 0 || campTxRes.rows.length === 0 || chTxRes.rows.length === 0) {
+      return { settled: false, reason: "missing_entities", budgetExhausted: false, rewardInfo: null };
+    }
+
+    const freshLogRaw = logTxRes.rows[0];
+    const freshLogData = mapPostLogRow(freshLogRaw);
+    const freshStatusLower = String(freshLogData.status || "").toLowerCase();
+
+    if (freshLogData.deletedFromChannel === true) {
+      await markPostLogDeletedInsideTx(client, {
+        logId,
+        messageId: freshLogData.messageId || expectedMessageId,
+        timestamp: attemptTimestamp
+      });
+      return {
+        settled: false,
+        reason: "deleted_from_channel",
+        needsCleanupSync: true,
+        budgetExhausted: false,
+        rewardInfo: null
+      };
+    }
+
+    if (
+      freshStatusLower !== "published" ||
+      !freshLogData.messageId ||
+      (expectedMessageId && String(freshLogData.messageId) !== String(expectedMessageId))
+    ) {
+      return { settled: false, reason: "stale_or_unpublished", budgetExhausted: false, rewardInfo: null };
+    }
+
+    const txPrevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
+    const computedDelta = computeActualPostDeltaViews({
+      log: freshLogData,
+      prevExtra: txPrevLogExtra,
+      rawForwardedViews: parsedForwardedViews,
+      sourceKind: sourceKind || "unknown",
+      checkTimestamp: attemptTimestamp
+    });
+
+    const deltaViews = computedDelta.deltaViews;
+    const effectiveCurrentViews = computedDelta.nextRecordedViews;
+
+    if (deltaViews <= 0) {
+      await query(
+        `UPDATE ${Tables.POST_LOGS}
+         SET views = $2,
+             extra = $3::jsonb,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [
+          logId,
+          effectiveCurrentViews,
+          JSON.stringify({
+            ...txPrevLogExtra,
+            ...computedDelta.nextExtraPatch,
+            lastCheckedAt: attemptTimestamp,
+            lastViewSyncAt: attemptTimestamp,
+            lastViewSyncReason: null,
+            viewsUnavailableCount: 0,
+            updatedAt: attemptTimestamp
+          })
+        ],
+        client
+      );
+      return { settled: false, reason: "no_delta", budgetExhausted: false, rewardInfo: null };
+    }
+
+    const campData = mapCampaignRow(campTxRes.rows[0]);
+    const chData = mapChannelRow(chTxRes.rows[0]);
+
+    const freshCampStatus = String(campData.status || "").toLowerCase();
+    const totalCampaignBudget = roundMoney(campData.budgetUsd ?? 0);
+    const prevSpent = roundMoney(campData.spentUsd ?? 0);
+    const latestRemaining = roundMoney(
+      campData.remainingBudgetUsd ?? Math.max(0, totalCampaignBudget - prevSpent)
+    );
+
+    const channelStatusLower = String(chData.status || "").toLowerCase();
+    const hasAdmin = Boolean(chData.botHasAdmin ?? chData.botIsAdmin);
+    const isChannelValid = channelStatusLower === "approved" && hasAdmin && Boolean(chData.chatId);
+    const isCampaignValid =
+      freshCampStatus === "active" &&
+      !ENDED_CAMPAIGN_STATUSES.has(freshCampStatus) &&
+      latestRemaining > 0;
+
+    if (!isCampaignValid || !isChannelValid) {
+      await query(
+        `UPDATE ${Tables.POST_LOGS}
+         SET views = $2,
+             extra = $3::jsonb,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [
+          logId,
+          effectiveCurrentViews,
+          JSON.stringify({
+            ...txPrevLogExtra,
+            ...computedDelta.nextExtraPatch,
+            lastCheckedAt: attemptTimestamp,
+            lastViewSyncAt: attemptTimestamp,
+            lastViewSyncReason: !isCampaignValid ? "campaign_inactive_or_exhausted" : "channel_invalid",
+            viewsUnavailableCount: 0,
+            updatedAt: attemptTimestamp
+          })
+        ],
+        client
+      );
+      return {
+        settled: false,
+        reason: !isCampaignValid ? "campaign_inactive_or_exhausted" : "channel_invalid",
+        budgetExhausted: latestRemaining <= 0,
+        rewardInfo: null
+      };
+    }
+
+    const rewardCalc = calculateBudgetReward(
+      totalCampaignBudget,
+      prevSpent,
+      latestRemaining <= 0
+    );
+    const rewardRate = roundExact(campData.budgetRewardRate ?? rewardCalc.rewardRate, 4);
+    const rewardPercentage = Number(
+      campData.budgetRewardPercentage ?? rewardCalc.rewardPercentage
+    );
+    const rewardAmountUsd = roundMoney(
+      campData.budgetRewardAmountUsd ?? roundMoney(totalCampaignBudget * rewardRate)
+    );
+    const currentRewardStatus = Object.values(BUDGET_REWARD_STATUS).includes(
+      campData.budgetRewardStatus
+    )
+      ? campData.budgetRewardStatus
+      : campData.budgetRewardClaimed === true
+        ? BUDGET_REWARD_STATUS.CLAIMED
+        : BUDGET_REWARD_STATUS.PENDING;
+
+    const advertiserId = String(campData.advertiserId || "").trim();
+    const cpm = Math.max(0, Number(chData.cpmPrice ?? CONFIG.MIN_CPM_PRICE));
+    const prevUnbilled = Math.max(0, Number(txPrevLogExtra.unbilledCostUsd ?? freshLogData.unbilledCostUsd ?? 0));
+    const rawCharge = (deltaViews / 1000) * cpm + prevUnbilled;
+    const desiredChargeableCost = roundMoney(rawCharge);
+    const chargeableCost = roundMoney(Math.min(latestRemaining, desiredChargeableCost));
+    const nextUnbilledCostUsd =
+      chargeableCost > 0
+        ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
+        : Math.max(0, Number(rawCharge.toFixed(8)));
+
+    const txPublisherId = String(chData.ownerId || "").trim();
+    let publisherData = null;
+    if (txPublisherId) {
+      const pubRes = await query(
+        `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+        [txPublisherId],
+        client
+      );
+      if (pubRes.rows.length > 0) {
+        publisherData = mapUserRow(pubRes.rows[0]);
+      }
+    }
+
+    let referralCommission = 0;
+    let referrerId = null;
+    let referrerData = null;
+
+    if (chargeableCost > 0 && publisherData) {
+      const refCandidate = publisherData.referredBy || publisherData.referredByPublisherId;
+      if (refCandidate && String(refCandidate) !== txPublisherId) {
+        const refRes = await query(
+          `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+          [String(refCandidate)],
+          client
+        );
+        if (refRes.rows.length > 0) {
+          referrerId = String(refCandidate);
+          referrerData = mapUserRow(refRes.rows[0]);
+          referralCommission = roundMoney(chargeableCost * config.referralCommissionRate);
+        }
+      }
+    }
+
+    const publisherCommission =
+      chargeableCost > 0
+        ? calculatePublisherCommission(chargeableCost, config.platformFeeRate)
+        : {
+            grossAmountUsd: 0,
+            platformFeeUsd: 0,
+            netAmountUsd: 0
+          };
+
+    const netPublisherEarnings =
+      chargeableCost > 0
+        ? roundMoney(Math.max(0, publisherCommission.netAmountUsd - referralCommission))
+        : 0;
+    const nextSpent =
+      chargeableCost > 0 ? roundMoney(prevSpent + chargeableCost) : prevSpent;
+    const newRemainingBudget =
+      totalCampaignBudget > 0
+        ? roundMoney(Math.max(0, totalCampaignBudget - nextSpent))
+        : chargeableCost > 0
+          ? roundMoney(Math.max(0, latestRemaining - chargeableCost))
+          : latestRemaining;
+
+    const isNowExhausted =
+      newRemainingBudget <= 0 ||
+      (totalCampaignBudget > 0 && nextSpent >= totalCampaignBudget);
+
+    const shouldUnlockReward =
+      isNowExhausted &&
+      totalCampaignBudget > 0 &&
+      rewardAmountUsd > 0 &&
+      currentRewardStatus === BUDGET_REWARD_STATUS.PENDING;
+
+    const nextRewardStatus = shouldUnlockReward
+      ? BUDGET_REWARD_STATUS.CLAIMABLE
+      : currentRewardStatus;
+
+    const prevSettledAmount = roundMoney(
+      Number(freshLogData.settledAmount ?? freshLogRaw.earned_usd ?? 0)
+    );
+    const nextSettledAmount = roundMoney(prevSettledAmount + chargeableCost);
+
+    await query(
+      `UPDATE ${Tables.POST_LOGS}
+       SET views = $2,
+           earned_usd = $3,
+           extra = $4::jsonb,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [
+        logId,
+        effectiveCurrentViews,
+        nextSettledAmount,
+        JSON.stringify({
+          ...txPrevLogExtra,
+          ...computedDelta.nextExtraPatch,
+          unbilledCostUsd: nextUnbilledCostUsd,
+          settledAmount: nextSettledAmount,
+          lastCheckedAt: attemptTimestamp,
+          lastViewSyncAt: attemptTimestamp,
+          lastViewSyncReason: null,
+          viewsUnavailableCount: 0,
+          updatedAt: attemptTimestamp
+        })
+      ],
+      client
+    );
+
+    const nextCampTotalViews = Number(campData.totalViews || 0) + deltaViews;
+    const nextCampStats = {
+      ...(campData.stats || {}),
+      totalViews: nextCampTotalViews,
+      lastSyncAt: attemptTimestamp
+    };
+
+    await query(
+      `UPDATE ${Tables.CAMPAIGNS}
+       SET budget_usd = $2,
+           spent_budget_usd = $3,
+           remaining_budget_usd = $4,
+           total_views = $5,
+           stats = $6::jsonb,
+           status = $7,
+           budget_reward_tier_id = $8,
+           budget_reward_rate = $9,
+           budget_reward_percentage = $10,
+           budget_reward_amount_usd = $11,
+           budget_reward_status = $12,
+           updated_at = $13
+       WHERE id = $1`,
+      [
+        campaignId,
+        totalCampaignBudget,
+        nextSpent,
+        newRemainingBudget,
+        nextCampTotalViews,
+        JSON.stringify(nextCampStats),
+        isNowExhausted ? "paused" : campData.status,
+        campData.budgetRewardTierId || rewardCalc.tierId,
+        rewardRate,
+        rewardPercentage,
+        rewardAmountUsd,
+        nextRewardStatus,
+        attemptTimestamp
+      ],
+      client
+    );
+
+    await query(
+      `UPDATE ${Tables.CHANNELS}
+       SET total_views_delivered = $2,
+           total_earned = $3,
+           updated_at = $4
+       WHERE id = $1`,
+      [
+        channelId,
+        Number(chData.totalViewsDelivered || 0) + deltaViews,
+        roundMoney(Number(chData.totalEarned || 0) + netPublisherEarnings),
+        attemptTimestamp
+      ],
+      client
+    );
+
+    if (publisherData) {
+      const nextPending = roundMoney(
+        (publisherData.pendingEarningsUsd || 0) + netPublisherEarnings
+      );
+      const nextTotalEarned = roundMoney(
+        (publisherData.totalEarnedUsd || 0) + netPublisherEarnings
+      );
+
+      await query(
+        `UPDATE ${Tables.USERS}
+         SET pending_earnings_usd = $2,
+             total_earned_usd = $3,
+             updated_at = $4::timestamptz
+         WHERE telegram_user_id = $1`,
+        [txPublisherId, nextPending, nextTotalEarned, nowIso],
+        client
+      );
+
+      if (chargeableCost > 0 && netPublisherEarnings > 0) {
+        const holdId = generateId("hold");
+        const holdRec = createEarningHoldRecord({
+          id: holdId,
+          userId: txPublisherId,
+          sourceType: "ad_payout",
+          sourceId: logId,
+          grossAmountUsd: publisherCommission.grossAmountUsd,
+          platformFeeUsd: publisherCommission.platformFeeUsd,
+          commissionPaidUsd: publisherCommission.platformFeeUsd,
+          netAmountUsd: netPublisherEarnings,
+          released: false,
+          earnedAt: nowIso,
+          releaseAt: releaseAtIso
+        });
+
+        await query(
+          `INSERT INTO ${Tables.EARNING_HOLDS} (
+            id, user_id, source_type, source_id, gross_amount_usd, platform_fee_usd,
+            commission_paid_usd, net_amount_usd, released, earned_at, release_at, released_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9::timestamptz, $10::timestamptz, NULL)`,
+          [
+            holdRec.id,
+            holdRec.userId,
+            holdRec.sourceType,
+            holdRec.sourceId,
+            holdRec.grossAmountUsd,
+            holdRec.platformFeeUsd,
+            holdRec.commissionPaidUsd,
+            holdRec.netAmountUsd,
+            holdRec.earnedAt,
+            holdRec.releaseAt
+          ],
+          client
+        );
+
+        const pubTxId = generateId("tx");
+        const pubTxRec = createTransactionRecord({
+          id: pubTxId,
+          userId: txPublisherId,
+          userTelegramId: txPublisherId,
+          walletType: "publisher",
+          type: TRANSACTION_TYPES.EARNING,
+          status: TRANSACTION_STATUS.COMPLETED,
+          amountUsd: netPublisherEarnings,
+          feeUsd: 0,
+          netAmountUsd: netPublisherEarnings,
+          campaignId,
+          notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُتاح للسحب بعد ${config.earningsHoldHours} ساعة`,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+
+        await query(
+          `INSERT INTO ${Tables.TRANSACTIONS} (
+            id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+            network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+            created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
+          [
+            pubTxRec.id,
+            pubTxRec.userId,
+            pubTxRec.walletType,
+            pubTxRec.type,
+            pubTxRec.status,
+            pubTxRec.amountUsd,
+            pubTxRec.feeUsd,
+            pubTxRec.netAmountUsd,
+            pubTxRec.network,
+            pubTxRec.address,
+            pubTxRec.txid,
+            pubTxRec.campaignId,
+            pubTxRec.rewardClaimId,
+            pubTxRec.fromUserId,
+            pubTxRec.notes,
+            nowIso,
+            nowIso
+          ],
+          client
+        );
+      }
+    }
+
+    if (chargeableCost > 0 && referrerData && referrerId && referralCommission > 0) {
+      const nextRefTotal = roundMoney(
+        (referrerData.referralEarningsUsd || 0) + referralCommission
+      );
+      const nextRefEarned = roundMoney(
+        (referrerData.totalEarnedUsd || 0) + referralCommission
+      );
+
+      await query(
+        `UPDATE ${Tables.USERS}
+         SET referral_earnings_usd = $2,
+             total_earned_usd = $3,
+             updated_at = $4::timestamptz
+         WHERE telegram_user_id = $1`,
+        [referrerId, nextRefTotal, nextRefEarned, nowIso],
+        client
+      );
+
+      const refHoldId = generateId("hold");
+      const refHoldRec = createEarningHoldRecord({
+        id: refHoldId,
+        userId: referrerId,
+        sourceType: "referral_commission",
+        sourceId: logId,
+        grossAmountUsd: referralCommission,
+        commissionPaidUsd: 0,
+        netAmountUsd: referralCommission,
+        released: false,
+        earnedAt: nowIso,
+        releaseAt: releaseAtIso
+      });
+
+      await query(
+        `INSERT INTO ${Tables.EARNING_HOLDS} (
+          id, user_id, source_type, source_id, gross_amount_usd, commission_paid_usd,
+          net_amount_usd, released, earned_at, release_at, released_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8::timestamptz, $9::timestamptz, NULL)`,
+        [
+          refHoldRec.id,
+          refHoldRec.userId,
+          refHoldRec.sourceType,
+          refHoldRec.sourceId,
+          refHoldRec.grossAmountUsd,
+          refHoldRec.commissionPaidUsd,
+          refHoldRec.netAmountUsd,
+          refHoldRec.earnedAt,
+          refHoldRec.releaseAt
+        ],
+        client
+      );
+
+      const refTxId = generateId("tx");
+      const refTxRec = createTransactionRecord({
+        id: refTxId,
+        userId: referrerId,
+        userTelegramId: referrerId,
+        walletType: "publisher",
+        type: TRANSACTION_TYPES.REFERRAL_COMMISSION,
+        status: TRANSACTION_STATUS.COMPLETED,
+        amountUsd: referralCommission,
+        feeUsd: 0,
+        netAmountUsd: referralCommission,
+        campaignId,
+        fromUserId: txPublisherId || null,
+        notes: `عمولة إحالة من مشاهدات (${deltaViews} مشاهدة) - تُتاح للسحب بعد ${config.earningsHoldHours} ساعة`,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+
+      await query(
+        `INSERT INTO ${Tables.TRANSACTIONS} (
+          id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+          network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
+        [
+          refTxRec.id,
+          refTxRec.userId,
+          refTxRec.walletType,
+          refTxRec.type,
+          refTxRec.status,
+          refTxRec.amountUsd,
+          refTxRec.feeUsd,
+          refTxRec.netAmountUsd,
+          refTxRec.network,
+          refTxRec.address,
+          refTxRec.txid,
+          refTxRec.campaignId,
+          refTxRec.rewardClaimId,
+          refTxRec.fromUserId,
+          refTxRec.notes,
+          nowIso,
+          nowIso
+        ],
+        client
+      );
+    }
+
+    let rewardInfo = null;
+    if (shouldUnlockReward && advertiserId) {
+      const rewardLockRes = await query(
+        `SELECT telegram_user_id, claimable_budget_rewards_usd
+         FROM ${Tables.USERS}
+         WHERE telegram_user_id = $1
+         FOR UPDATE`,
+        [advertiserId],
+        client
+      );
+      if (rewardLockRes.rows.length > 0) {
+        const currentClaimable = roundMoney(
+          rewardLockRes.rows[0].claimable_budget_rewards_usd || 0
+        );
+        await query(
+          `UPDATE ${Tables.USERS}
+           SET claimable_budget_rewards_usd = $2,
+               updated_at = $3::timestamptz
+           WHERE telegram_user_id = $1`,
+          [advertiserId, roundMoney(currentClaimable + rewardAmountUsd), nowIso],
+          client
+        );
+      }
+
+      const rewardTxId = generateId("tx");
+      const rewardTxRec = createTransactionRecord({
+        id: rewardTxId,
+        userId: advertiserId,
+        userTelegramId: advertiserId,
+        walletType: "advertiser",
+        type: TRANSACTION_TYPES.BUDGET_REWARD,
+        status: TRANSACTION_STATUS.COMPLETED,
+        amountUsd: rewardAmountUsd,
+        feeUsd: 0,
+        netAmountUsd: rewardAmountUsd,
+        campaignId,
+        notes: `مكافأة استهلاك ميزانية الحملة (${rewardPercentage}%) جاهزة للمطالبة`,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+
+      await query(
+        `INSERT INTO ${Tables.TRANSACTIONS} (
+          id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+          network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
+        [
+          rewardTxRec.id,
+          rewardTxRec.userId,
+          rewardTxRec.walletType,
+          rewardTxRec.type,
+          rewardTxRec.status,
+          rewardTxRec.amountUsd,
+          rewardTxRec.feeUsd,
+          rewardTxRec.netAmountUsd,
+          rewardTxRec.network,
+          rewardTxRec.address,
+          rewardTxRec.txid,
+          rewardTxRec.campaignId,
+          rewardTxRec.rewardClaimId,
+          rewardTxRec.fromUserId,
+          rewardTxRec.notes,
+          nowIso,
+          nowIso
+        ],
+        client
+      );
+
+      rewardInfo = {
+        campaignId,
+        advertiserId,
+        campaignTitle: String(campData.title || "").trim(),
+        budgetUsd: totalCampaignBudget,
+        rewardPercentage,
+        rewardAmountUsd
+      };
+    }
+
+    return {
+      settled: true,
+      deltaViews,
+      chargeableCost,
+      nextUnbilledCostUsd,
+      budgetExhausted: isNowExhausted,
+      rewardInfo
+    };
+  });
+}
+
 export async function syncViewsAndSettle() {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
   const syncStartedAt = Date.now();
@@ -260,10 +927,15 @@ export async function syncViewsAndSettle() {
   let skippedRecentOrCooldownLogs = 0;
   let unavailableViewLogs = 0;
   let stoppedByBudget = false;
+
   const exhaustedCampaignIds = new Set();
+  const cleanupCampaignIds = new Set();
   const rewardUnlockedNotifications = new Map();
-  const campaignCache = new Map();
-  const channelCache = new Map();
+  const caches = {
+    campaignCache: new Map(),
+    channelCache: new Map(),
+    postLogCache: new Map()
+  };
 
   const nowCheckMs = Date.now();
   const eligibleLogs = logsRes.rows
@@ -300,8 +972,8 @@ export async function syncViewsAndSettle() {
 
     const campaignId = String(log.campaignId || "").trim();
     const channelId = String(log.channelId || "").trim();
-    if (!campaignId || !channelId) continue;
-    if (exhaustedCampaignIds.has(campaignId)) continue;
+    const logId = String(log.id || "").trim();
+    if (!campaignId || !channelId || !logId) continue;
 
     const lastCheckedMs = toTimeMs(log.lastCheckedAt ?? log.lastViewSyncAt ?? 0);
     const prevExtraForCheck = parseJsonSafe(log.extra, {});
@@ -320,9 +992,8 @@ export async function syncViewsAndSettle() {
     }
 
     try {
-      let campaign = campaignCache.get(campaignId);
-      let channel = channelCache.get(channelId);
-
+      let campaign = caches.campaignCache.get(campaignId);
+      let channel = caches.channelCache.get(channelId);
       const needCampaign = !campaign;
       const needChannel = !channel;
 
@@ -353,35 +1024,39 @@ export async function syncViewsAndSettle() {
 
         if (needCampaign) {
           campaign = cRes?.rows?.[0] ? mapCampaignRow(cRes.rows[0]) : null;
-          campaignCache.set(campaignId, campaign);
+          caches.campaignCache.set(campaignId, campaign);
         }
         if (needChannel) {
           channel = chRes?.rows?.[0] ? mapChannelRow(chRes.rows[0]) : null;
-          channelCache.set(channelId, channel);
+          caches.channelCache.set(channelId, channel);
         }
       }
 
       if (!campaign || !channel) continue;
 
       const campaignStatusLower = String(campaign.status || "").toLowerCase();
-      const isCampaignActive = campaignStatusLower === "active";
-      const isCampaignEnded = [
-        "completed",
-        "ended",
-        "expired",
-        "cancelled",
-        "canceled"
-      ].includes(campaignStatusLower);
       const campaignRemaining = Number(campaign.remainingBudgetUsd ?? 0);
-
-      if (!isCampaignActive || isCampaignEnded || campaignRemaining <= 0) {
-        if (campaignRemaining <= 0) exhaustedCampaignIds.add(campaignId);
-        continue;
-      }
+      const isCampaignActive =
+        campaignStatusLower === "active" &&
+        !ENDED_CAMPAIGN_STATUSES.has(campaignStatusLower) &&
+        campaignRemaining > 0;
 
       const channelStatusLower = String(channel.status || "").toLowerCase();
       const hasAdmin = Boolean(channel.botHasAdmin ?? channel.botIsAdmin);
-      if (channelStatusLower !== "approved" || !hasAdmin || !channel.chatId) {
+      const isChannelValid = channelStatusLower === "approved" && hasAdmin && Boolean(channel.chatId);
+
+      if (!isCampaignActive || !isChannelValid) {
+        if (campaignRemaining <= 0) exhaustedCampaignIds.add(campaignId);
+        await withTransaction(async (client) => {
+          await updatePostLogSyncMetadataInsideTx(client, {
+            logId,
+            viewsValue: log.countedViews ?? log.trackedViews ?? log.views ?? 0,
+            reason: !isCampaignActive ? "campaign_inactive_or_exhausted" : "channel_invalid",
+            timestamp: Date.now(),
+            isUnavailable: false
+          });
+        });
+        invalidateSettlementCaches(caches, { campaignId, channelId, logId });
         continue;
       }
 
@@ -411,27 +1086,15 @@ export async function syncViewsAndSettle() {
       }
 
       if (deletedFromChannel) {
-        await query(
-          `UPDATE ${Tables.POST_LOGS}
-           SET status = 'deleted_by_publisher',
-               extra = COALESCE(extra, '{}'::jsonb) || $2::jsonb,
-               updated_at = NOW()
-           WHERE id = $1
-             AND status = 'published'
-             AND message_id = $3`,
-          [
-            log.id,
-            JSON.stringify({
-              deletedFromChannel: true,
-              lastCheckedAt: attemptTimestamp,
-              lastViewSyncAt: attemptTimestamp,
-              lastViewSyncReason: "message_missing",
-              updatedAt: attemptTimestamp
-            }),
-            String(log.messageId || "")
-          ]
-        ).catch(() => {});
-        await syncCampaignPublishedStats(campaignId).catch(() => {});
+        await withTransaction(async (client) => {
+          await markPostLogDeletedInsideTx(client, {
+            logId,
+            messageId: log.messageId,
+            timestamp: attemptTimestamp
+          });
+        });
+        cleanupCampaignIds.add(campaignId);
+        invalidateSettlementCaches(caches, { campaignId, channelId, logId });
         continue;
       }
 
@@ -441,538 +1104,47 @@ export async function syncViewsAndSettle() {
 
       if (parsedForwardedViews === null) {
         unavailableViewLogs += 1;
-        await touchPostLogViewSyncTimestamps(
-          log.id,
-          attemptTimestamp,
-          effectiveReason,
-          previousRecordedViews
-        ).catch(() => {});
-        continue;
-      }
-
-      const prevLogExtra = parseJsonSafe(log.extra, {});
-      const preComputedDelta = computeActualPostDeltaViews({
-        log,
-        prevExtra: prevLogExtra,
-        rawForwardedViews: parsedForwardedViews,
-        sourceKind: sourceKind || "unknown",
-        checkTimestamp: attemptTimestamp
-      });
-
-      if (preComputedDelta.deltaViews <= 0) {
-        await query(
-          `UPDATE ${Tables.POST_LOGS}
-           SET views = $2,
-               extra = $3::jsonb,
-               updated_at = NOW()
-           WHERE id = $1
-             AND status = 'published'`,
-          [
-            log.id,
-            preComputedDelta.nextRecordedViews,
-            JSON.stringify({
-              ...prevLogExtra,
-              ...preComputedDelta.nextExtraPatch,
-              lastCheckedAt: attemptTimestamp,
-              lastViewSyncAt: attemptTimestamp,
-              lastViewSyncReason: null,
-              viewsUnavailableCount: 0,
-              updatedAt: attemptTimestamp
-            })
-          ]
-        );
-        continue;
-      }
-
-      const now = new Date();
-      const nowIso = now.toISOString();
-      const checkTimestamp = now.getTime();
-      const releaseAtIso = new Date(
-        now.getTime() + config.earningsHoldHours * 60 * 60 * 1000
-      ).toISOString();
-
-      let budgetExhausted = false;
-      let newlyUnlockedRewardInfo = null;
-      let didSettleInTx = false;
-
-      await withTransaction(async (client) => {
-        const logTxRes = await query(
-          `SELECT * FROM ${Tables.POST_LOGS} WHERE id = $1 FOR UPDATE`,
-          [log.id],
-          client
-        );
-        const campTxRes = await query(
-          `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
-          [campaignId],
-          client
-        );
-        const chTxRes = await query(
-          `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 FOR UPDATE`,
-          [channelId],
-          client
-        );
-
-        if (logTxRes.rows.length === 0 || campTxRes.rows.length === 0 || chTxRes.rows.length === 0) {
-          return;
-        }
-
-        const freshLogRaw = logTxRes.rows[0];
-        const freshLogData = mapPostLogRow(freshLogRaw);
-        const freshStatusLower = String(freshLogData.status || "").toLowerCase();
-
-        if (
-          freshStatusLower !== "published" ||
-          !freshLogData.messageId ||
-          String(freshLogData.messageId) !== String(log.messageId)
-        ) {
-          return;
-        }
-
-        const txPrevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
-        const computedDelta = computeActualPostDeltaViews({
-          log: freshLogData,
-          prevExtra: txPrevLogExtra,
-          rawForwardedViews: parsedForwardedViews,
-          sourceKind: sourceKind || "unknown",
-          checkTimestamp
-        });
-
-        const deltaViews = computedDelta.deltaViews;
-        const effectiveCurrentViews = computedDelta.nextRecordedViews;
-
-        if (deltaViews <= 0) {
-          await query(
-            `UPDATE ${Tables.POST_LOGS}
-             SET views = $2,
-                 extra = $3::jsonb,
-                 updated_at = NOW()
-             WHERE id = $1`,
-            [
-              log.id,
-              effectiveCurrentViews,
-              JSON.stringify({
-                ...txPrevLogExtra,
-                ...computedDelta.nextExtraPatch,
-                lastCheckedAt: checkTimestamp,
-                lastViewSyncAt: checkTimestamp,
-                lastViewSyncReason: null,
-                viewsUnavailableCount: 0,
-                updatedAt: checkTimestamp
-              })
-            ],
-            client
-          );
-          return;
-        }
-
-        const campData = mapCampaignRow(campTxRes.rows[0]);
-        const freshCampStatus = String(campData.status || "").toLowerCase();
-        const totalCampaignBudget = roundMoney(campData.budgetUsd ?? 0);
-        const prevSpent = roundMoney(campData.spentUsd ?? 0);
-        const latestRemaining = roundMoney(
-          campData.remainingBudgetUsd ?? Math.max(0, totalCampaignBudget - prevSpent)
-        );
-
-        if (freshCampStatus !== "active" || latestRemaining <= 0) {
-          if (latestRemaining <= 0) budgetExhausted = true;
-          return;
-        }
-
-        const chData = mapChannelRow(chTxRes.rows[0]);
-
-        const rewardCalc = calculateBudgetReward(
-          totalCampaignBudget,
-          prevSpent,
-          latestRemaining <= 0
-        );
-        const rewardRate = roundExact(campData.budgetRewardRate ?? rewardCalc.rewardRate, 4);
-        const rewardPercentage = Number(
-          campData.budgetRewardPercentage ?? rewardCalc.rewardPercentage
-        );
-        const rewardAmountUsd = roundMoney(
-          campData.budgetRewardAmountUsd ?? roundMoney(totalCampaignBudget * rewardRate)
-        );
-        const currentRewardStatus = Object.values(BUDGET_REWARD_STATUS).includes(
-          campData.budgetRewardStatus
-        )
-          ? campData.budgetRewardStatus
-          : campData.budgetRewardClaimed === true
-            ? BUDGET_REWARD_STATUS.CLAIMED
-            : BUDGET_REWARD_STATUS.PENDING;
-
-        const advertiserId = String(campData.advertiserId || "").trim();
-        const cpm = Math.max(0, Number(chData.cpmPrice ?? CONFIG.MIN_CPM_PRICE));
-        const prevUnbilled = Math.max(0, Number(freshLogData.unbilledCostUsd || 0));
-        const rawCharge = (deltaViews / 1000) * cpm + prevUnbilled;
-        const desiredChargeableCost = roundMoney(rawCharge);
-        const chargeableCost = roundMoney(Math.min(latestRemaining, desiredChargeableCost));
-        const nextUnbilledCostUsd =
-          chargeableCost > 0
-            ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
-            : Math.max(0, Number(rawCharge.toFixed(8)));
-
-        const txPublisherId = String(chData.ownerId || "").trim();
-        let publisherData = null;
-        if (txPublisherId) {
-          const pubRes = await query(
-            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-            [txPublisherId],
-            client
-          );
-          if (pubRes.rows.length > 0) {
-            publisherData = mapUserRow(pubRes.rows[0]);
-          }
-        }
-
-        let referralCommission = 0;
-        let referrerId = null;
-        let referrerData = null;
-
-        if (chargeableCost > 0 && publisherData) {
-          const refCandidate = publisherData.referredBy || publisherData.referredByPublisherId;
-          if (refCandidate && String(refCandidate) !== txPublisherId) {
-            const refRes = await query(
-              `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-              [String(refCandidate)],
-              client
-            );
-            if (refRes.rows.length > 0) {
-              referrerId = String(refCandidate);
-              referrerData = mapUserRow(refRes.rows[0]);
-              referralCommission = roundMoney(chargeableCost * config.referralCommissionRate);
-            }
-          }
-        }
-
-        const publisherCommission =
-          chargeableCost > 0
-            ? calculatePublisherCommission(chargeableCost, config.platformFeeRate)
-            : {
-                grossAmountUsd: 0,
-                platformFeeUsd: 0,
-                netAmountUsd: 0
-              };
-
-        const netPublisherEarnings =
-          chargeableCost > 0
-            ? roundMoney(Math.max(0, publisherCommission.netAmountUsd - referralCommission))
-            : 0;
-        const nextSpent =
-          chargeableCost > 0 ? roundMoney(prevSpent + chargeableCost) : prevSpent;
-        const newRemainingBudget =
-          totalCampaignBudget > 0
-            ? roundMoney(Math.max(0, totalCampaignBudget - nextSpent))
-            : chargeableCost > 0
-              ? roundMoney(Math.max(0, latestRemaining - chargeableCost))
-              : latestRemaining;
-
-        const isNowExhausted =
-          newRemainingBudget <= 0 ||
-          (totalCampaignBudget > 0 && nextSpent >= totalCampaignBudget);
-
-        if (isNowExhausted) {
-          budgetExhausted = true;
-        }
-
-        const shouldUnlockReward =
-          isNowExhausted &&
-          totalCampaignBudget > 0 &&
-          rewardAmountUsd > 0 &&
-          currentRewardStatus === BUDGET_REWARD_STATUS.PENDING;
-
-        const nextRewardStatus = shouldUnlockReward
-          ? BUDGET_REWARD_STATUS.CLAIMABLE
-          : currentRewardStatus;
-
-        const prevSettledAmount = roundMoney(
-          Number(freshLogData.settledAmount ?? freshLogRaw.earned_usd ?? 0)
-        );
-        const nextSettledAmount = roundMoney(prevSettledAmount + chargeableCost);
-
-        await query(
-          `UPDATE ${Tables.POST_LOGS}
-           SET views = $2,
-               earned_usd = $3,
-               extra = $4::jsonb,
-               updated_at = NOW()
-           WHERE id = $1`,
-          [
-            log.id,
-            effectiveCurrentViews,
-            nextSettledAmount,
-            JSON.stringify({
-              ...txPrevLogExtra,
-              ...computedDelta.nextExtraPatch,
-              unbilledCostUsd: nextUnbilledCostUsd,
-              settledAmount: nextSettledAmount,
-              lastCheckedAt: checkTimestamp,
-              lastViewSyncAt: checkTimestamp,
-              lastViewSyncReason: null,
-              viewsUnavailableCount: 0,
-              updatedAt: checkTimestamp
-            })
-          ],
-          client
-        );
-
-        const nextCampTotalViews = Number(campData.totalViews || 0) + deltaViews;
-        const nextCampStats = {
-          ...(campData.stats || {}),
-          totalViews: nextCampTotalViews,
-          lastSyncAt: checkTimestamp
-        };
-
-        await query(
-          `UPDATE ${Tables.CAMPAIGNS}
-           SET budget_usd = $2,
-               spent_budget_usd = $3,
-               remaining_budget_usd = $4,
-               total_views = $5,
-               stats = $6::jsonb,
-               status = $7,
-               budget_reward_tier_id = $8,
-               budget_reward_rate = $9,
-               budget_reward_percentage = $10,
-               budget_reward_amount_usd = $11,
-               budget_reward_status = $12,
-               updated_at = $13
-           WHERE id = $1`,
-          [
-            campaignId,
-            totalCampaignBudget,
-            nextSpent,
-            newRemainingBudget,
-            nextCampTotalViews,
-            JSON.stringify(nextCampStats),
-            isNowExhausted ? "paused" : campData.status,
-            campData.budgetRewardTierId || rewardCalc.tierId,
-            rewardRate,
-            rewardPercentage,
-            rewardAmountUsd,
-            nextRewardStatus,
-            Date.now()
-          ],
-          client
-        );
-
-        await query(
-          `UPDATE ${Tables.CHANNELS}
-           SET total_views_delivered = $2,
-               total_earned = $3,
-               updated_at = $4
-           WHERE id = $1`,
-          [
-            channelId,
-            Number(chData.totalViewsDelivered || 0) + deltaViews,
-            roundMoney(Number(chData.totalEarned || 0) + netPublisherEarnings),
-            Date.now()
-          ],
-          client
-        );
-
-        if (publisherData) {
-          const nextPending = roundMoney(
-            (publisherData.pendingEarningsUsd || 0) + netPublisherEarnings
-          );
-          const nextTotalEarned = roundMoney(
-            (publisherData.totalEarnedUsd || 0) + netPublisherEarnings
-          );
-
-          await query(
-            `UPDATE ${Tables.USERS}
-             SET pending_earnings_usd = $2,
-                 total_earned_usd = $3,
-                 updated_at = $4::timestamptz
-             WHERE telegram_user_id = $1`,
-            [txPublisherId, nextPending, nextTotalEarned, nowIso],
-            client
-          );
-
-          if (chargeableCost > 0 && netPublisherEarnings > 0) {
-            const holdId = generateId("hold");
-            const holdRec = createEarningHoldRecord({
-              id: holdId,
-              userId: txPublisherId,
-              sourceType: "ad_payout",
-              sourceId: log.id,
-              grossAmountUsd: publisherCommission.grossAmountUsd,
-              platformFeeUsd: publisherCommission.platformFeeUsd,
-              commissionPaidUsd: publisherCommission.platformFeeUsd,
-              netAmountUsd: netPublisherEarnings,
-              released: false,
-              earnedAt: nowIso,
-              releaseAt: releaseAtIso
-            });
-
-            await query(
-              `INSERT INTO ${Tables.EARNING_HOLDS} (
-                id, user_id, source_type, source_id, gross_amount_usd, platform_fee_usd,
-                commission_paid_usd, net_amount_usd, released, earned_at, release_at, released_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9::timestamptz, $10::timestamptz, NULL)`,
-              [
-                holdRec.id,
-                holdRec.userId,
-                holdRec.sourceType,
-                holdRec.sourceId,
-                holdRec.grossAmountUsd,
-                holdRec.platformFeeUsd,
-                holdRec.commissionPaidUsd,
-                holdRec.netAmountUsd,
-                holdRec.earnedAt,
-                holdRec.releaseAt
-              ],
-              client
-            );
-
-            const pubTxId = generateId("tx");
-            const pubTxRec = createTransactionRecord({
-              id: pubTxId,
-              userId: txPublisherId,
-              userTelegramId: txPublisherId,
-              walletType: "publisher",
-              type: TRANSACTION_TYPES.EARNING,
-              status: TRANSACTION_STATUS.COMPLETED,
-              amountUsd: netPublisherEarnings,
-              feeUsd: 0,
-              netAmountUsd: netPublisherEarnings,
-              campaignId: log.campaignId,
-              notes: `أرباح مشاهدات (${deltaViews} مشاهدة) - تُتاح للسحب بعد ${config.earningsHoldHours} ساعة`,
-              createdAt: nowIso,
-              updatedAt: nowIso
-            });
-
-            await query(
-              `INSERT INTO ${Tables.TRANSACTIONS} (
-                id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
-                network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
-                created_at, updated_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
-              [
-                pubTxRec.id,
-                pubTxRec.userId,
-                pubTxRec.walletType,
-                pubTxRec.type,
-                pubTxRec.status,
-                pubTxRec.amountUsd,
-                pubTxRec.feeUsd,
-                pubTxRec.netAmountUsd,
-                pubTxRec.network,
-                pubTxRec.address,
-                pubTxRec.txid,
-                pubTxRec.campaignId,
-                pubTxRec.rewardClaimId,
-                pubTxRec.fromUserId,
-                pubTxRec.notes,
-                nowIso,
-                nowIso
-              ],
-              client
-            );
-          }
-        }
-
-        if (chargeableCost > 0 && referrerData && referrerId && referralCommission > 0) {
-          const nextRefTotal = roundMoney(
-            (referrerData.referralEarningsUsd || 0) + referralCommission
-          );
-          const nextRefEarned = roundMoney(
-            (referrerData.totalEarnedUsd || 0) + referralCommission
-          );
-
-          await query(
-            `UPDATE ${Tables.USERS}
-             SET referral_earnings_usd = $2,
-                 total_earned_usd = $3,
-                 updated_at = $4::timestamptz
-             WHERE telegram_user_id = $1`,
-            [referrerId, nextRefTotal, nextRefEarned, nowIso],
-            client
-          );
-
-          const refHoldId = generateId("hold");
-          const refHoldRec = createEarningHoldRecord({
-            id: refHoldId,
-            userId: referrerId,
-            sourceType: "referral_commission",
-            sourceId: log.id,
-            grossAmountUsd: referralCommission,
-            commissionPaidUsd: 0,
-            netAmountUsd: referralCommission,
-            released: false,
-            earnedAt: nowIso,
-            releaseAt: releaseAtIso
+        await withTransaction(async (client) => {
+          await updatePostLogSyncMetadataInsideTx(client, {
+            logId,
+            viewsValue: previousRecordedViews,
+            reason: effectiveReason,
+            timestamp: attemptTimestamp,
+            isUnavailable: true
           });
-
-          await query(
-            `INSERT INTO ${Tables.EARNING_HOLDS} (
-              id, user_id, source_type, source_id, gross_amount_usd, commission_paid_usd,
-              net_amount_usd, released, earned_at, release_at, released_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8::timestamptz, $9::timestamptz, NULL)`,
-            [
-              refHoldRec.id,
-              refHoldRec.userId,
-              refHoldRec.sourceType,
-              refHoldRec.sourceId,
-              refHoldRec.grossAmountUsd,
-              refHoldRec.commissionPaidUsd,
-              refHoldRec.netAmountUsd,
-              refHoldRec.earnedAt,
-              refHoldRec.releaseAt
-            ],
-            client
-          );
-        }
-
-        if (shouldUnlockReward && advertiserId) {
-          const rewardLockRes = await query(
-            `SELECT telegram_user_id, claimable_budget_rewards_usd
-             FROM ${Tables.USERS}
-             WHERE telegram_user_id = $1
-             FOR UPDATE`,
-            [advertiserId],
-            client
-          );
-          if (rewardLockRes.rows.length > 0) {
-            const currentClaimable = roundMoney(
-              rewardLockRes.rows[0].claimable_budget_rewards_usd || 0
-            );
-            await query(
-              `UPDATE ${Tables.USERS}
-               SET claimable_budget_rewards_usd = $2,
-                   updated_at = $3::timestamptz
-               WHERE telegram_user_id = $1`,
-              [advertiserId, roundMoney(currentClaimable + rewardAmountUsd), nowIso],
-              client
-            );
-          }
-
-          newlyUnlockedRewardInfo = {
-            campaignId: log.campaignId,
-            advertiserId,
-            campaignTitle: String(campData.title || "").trim(),
-            budgetUsd: totalCampaignBudget,
-            rewardPercentage,
-            rewardAmountUsd
-          };
-        }
-
-        didSettleInTx = true;
-      });
-
-      if (didSettleInTx) {
-        syncedLogs += 1;
-        campaignCache.delete(campaignId);
-        channelCache.delete(channelId);
+        });
+        invalidateSettlementCaches(caches, { campaignId, channelId, logId });
+        continue;
       }
 
-      if (newlyUnlockedRewardInfo && newlyUnlockedRewardInfo.campaignId) {
+      const settlementResult = await settleFetchedPostViewsInTransaction({
+        logId,
+        campaignId,
+        channelId,
+        expectedMessageId: log.messageId,
+        parsedForwardedViews,
+        sourceKind: sourceKind || "unknown",
+        attemptTimestamp
+      });
+
+      invalidateSettlementCaches(caches, { campaignId, channelId, logId });
+
+      if (settlementResult.needsCleanupSync) {
+        cleanupCampaignIds.add(campaignId);
+      }
+
+      if (settlementResult.settled) {
+        syncedLogs += 1;
+      }
+
+      if (settlementResult.rewardInfo && settlementResult.rewardInfo.campaignId) {
         rewardUnlockedNotifications.set(
-          newlyUnlockedRewardInfo.campaignId,
-          newlyUnlockedRewardInfo
+          settlementResult.rewardInfo.campaignId,
+          settlementResult.rewardInfo
         );
       }
 
-      if (budgetExhausted && campaignId) {
+      if (settlementResult.budgetExhausted && campaignId) {
         exhaustedCampaignIds.add(campaignId);
       }
 
@@ -982,18 +1154,23 @@ export async function syncViewsAndSettle() {
     } catch (logErr) {
       failedLogs += 1;
       console.error(
-        `[TG Ads syncViewsAndSettle error] (log=${log.id}, campaign=${campaignId}, channel=${channelId}): Failed settling views/budget -> ${logErr?.message || logErr}`
+        `[TG Ads syncViewsAndSettle error] (log=${logId}, campaign=${campaignId}, channel=${channelId}): Failed settling views/budget -> ${logErr?.message || logErr}`
       );
-      campaignCache.delete(campaignId);
-      channelCache.delete(channelId);
+      invalidateSettlementCaches(caches, { campaignId, channelId, logId });
+    }
+  }
+
+  for (const cleanupCampaignId of cleanupCampaignIds) {
+    try {
+      await syncCampaignPublishedStats(cleanupCampaignId);
+    } catch (statsErr) {
+      console.error(
+        `[TG Ads syncViewsAndSettle error] (campaign=${cleanupCampaignId}): Failed syncing published stats after deletion -> ${statsErr?.message || statsErr}`
+      );
     }
   }
 
   for (const exhaustedCampaignId of exhaustedCampaignIds) {
-    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
-      stoppedByBudget = true;
-      break;
-    }
     try {
       await removeCampaignPostsFromChannels(exhaustedCampaignId, "paused");
     } catch (removeErr) {
@@ -1004,10 +1181,6 @@ export async function syncViewsAndSettle() {
   }
 
   for (const rewardInfo of rewardUnlockedNotifications.values()) {
-    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
-      stoppedByBudget = true;
-      break;
-    }
     try {
       await sendSystemNotification(
         rewardInfo.advertiserId,
