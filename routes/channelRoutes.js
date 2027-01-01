@@ -1,4 +1,3 @@
-// routes/channelRoutes.js
 import express from "express";
 import { CONFIG, mapChannelRow } from "../models.js";
 import { BOT_TOKEN, BOT_USERNAME } from "../config/envConfig.js";
@@ -21,6 +20,7 @@ import {
   deleteChannelByOwner,
   createChannelSchema
 } from "../services/channelService.js";
+import { settleViewsForScope } from "../services/campaignService.js";
 import { toTimeMs, generateId } from "../services/walletService.js";
 import { isForceSyncRequested } from "../jobs/releaseEarningsJob.js";
 
@@ -32,6 +32,7 @@ const DETECTED_RECHECK_MIN_INTERVAL_MS = 3 * 60 * 1000;
 const DETECTED_QUERY_LIMIT = 50;
 const USER_CHANNELS_QUERY_LIMIT = 100;
 const VERIFIED_CHANNELS_QUERY_LIMIT = 200;
+const CHANNEL_SETTLE_TIMEOUT_MS = 6500;
 
 const ALREADY_VERIFIED_STATUSES = new Set([
   "approved",
@@ -94,6 +95,36 @@ function setCachedVerifiedChannels(channels) {
     data: channels,
     expiresAt: Date.now() + VERIFIED_CHANNELS_CACHE_TTL_MS
   };
+}
+
+async function runScopedChannelSettlement(channelId, { budgetMs = CHANNEL_SETTLE_TIMEOUT_MS, force = false } = {}) {
+  const cleanId = String(channelId || "").trim();
+  if (!cleanId) return { syncedLogs: 0, status: "skipped" };
+
+  let timerId = null;
+  try {
+    return await Promise.race([
+      settleViewsForScope({
+        channelId: cleanId,
+        budgetMs,
+        force
+      }),
+      new Promise((resolve) => {
+        timerId = setTimeout(
+          () => resolve({ syncedLogs: 0, status: "timeout" }),
+          Math.max(1500, Number(budgetMs) || CHANNEL_SETTLE_TIMEOUT_MS)
+        );
+      })
+    ]);
+  } catch (err) {
+    console.warn(
+      `[TG Ads channel scoped settlement warning] (${cleanId}):`,
+      err?.message || err
+    );
+    return { syncedLogs: 0, status: "error" };
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
 }
 
 function parseOptionalBool(value) {
@@ -414,11 +445,10 @@ router.get(
   asyncHandler(async (req, res) => {
     const includeArchived = String(req.query.includeArchived || "").toLowerCase() === "true";
     const forceSync = isForceSyncRequested(req);
-    if (!forceSync && !includeArchived) {
-      const cachedChannels = getCachedUserChannels(req.uid);
-      if (cachedChannels) {
-        return res.json({ channels: cachedChannels, platform: "TG Ads" });
-      }
+    const cachedChannels = !forceSync && !includeArchived ? getCachedUserChannels(req.uid) : null;
+
+    if (cachedChannels) {
+      return res.json({ channels: cachedChannels, platform: "TG Ads" });
     }
 
     const sql = includeArchived
@@ -444,7 +474,30 @@ router.get(
        ORDER BY COALESCE(updated_at, 0) DESC
        LIMIT $2`;
 
-    const chRes = await query(sql, [req.uid, USER_CHANNELS_QUERY_LIMIT]);
+    let chRes = await query(sql, [req.uid, USER_CHANNELS_QUERY_LIMIT]);
+
+    if (forceSync && chRes.rows.length > 0) {
+      const targetChannelIds = chRes.rows
+        .filter((r) => String(r.status || "").toLowerCase() === "approved")
+        .slice(0, 3)
+        .map((r) => String(r.id));
+
+      let anySettled = false;
+      for (const chId of targetChannelIds) {
+        const settleRes = await runScopedChannelSettlement(chId, {
+          budgetMs: 3500,
+          force: false
+        });
+        if (Number(settleRes?.syncedLogs || 0) > 0) {
+          anySettled = true;
+        }
+      }
+      if (anySettled) {
+        clearChannelsCache(req.uid);
+        chRes = await query(sql, [req.uid, USER_CHANNELS_QUERY_LIMIT]);
+      }
+    }
+
     const channels = chRes.rows
       .map((r) => {
         const data = mapChannelRow(r);
@@ -1087,20 +1140,49 @@ router.post(
     try {
       const targetKey = req.channelRecord?.chat_id || req.channelRecord?.id || req.params.id;
       invalidateChannelSnapshotCache(targetKey, { clearTelegramCooldown: true });
-      const syncResult = await syncChannelById(req.params.id, {
-        actorId: req.uid,
-        isAdmin: Boolean(req.isAdmin)
-      });
+
+      const [syncResult, settlementResult] = await Promise.all([
+        syncChannelById(req.params.id, {
+          actorId: req.uid,
+          isAdmin: Boolean(req.isAdmin)
+        }),
+        runScopedChannelSettlement(req.params.id, {
+          budgetMs: CHANNEL_SETTLE_TIMEOUT_MS,
+          force: false
+        })
+      ]);
+
       invalidateChannelSnapshotCache(
         syncResult?.channel?.chatId || targetKey,
         { clearTelegramCooldown: false }
       );
       clearChannelsCache(req.channelRecord?.owner_id || req.uid);
+
+      let finalChannel = syncResult.channel;
+      if (Number(settlementResult?.syncedLogs || 0) > 0) {
+        const freshRes = await query(
+          `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 LIMIT 1`,
+          [String(req.params.id)]
+        );
+        if (freshRes.rows.length > 0) {
+          const freshMapped = mapChannelRow(freshRes.rows[0]);
+          const botHasAdmin = resolveChannelAdminFlag(freshRes.rows[0], freshMapped);
+          finalChannel = {
+            ...syncResult.channel,
+            totalViewsDelivered: freshMapped.totalViewsDelivered ?? syncResult.channel?.totalViewsDelivered,
+            totalEarned: freshMapped.totalEarned ?? syncResult.channel?.totalEarned,
+            botHasAdmin,
+            isBotAdmin: botHasAdmin
+          };
+        }
+      }
+
       return res.json({
         ok: true,
         valid: syncResult.valid,
         skipped: Boolean(syncResult.skipped),
-        channel: syncResult.channel,
+        settlement: settlementResult,
+        channel: finalChannel,
         platform: "TG Ads"
       });
     } catch (err) {
