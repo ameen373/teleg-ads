@@ -45,18 +45,6 @@ const SYNC_TIME_BUDGET_MS = Math.max(
   Number(VIEWS_SYNC_CONFIG?.syncBudgetMs || TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
 );
 const SYNC_BUDGET_SAFETY_MARGIN_MS = 2000;
-const SCOPE_COOLDOWN_MS = Math.max(
-  1500,
-  Number(VIEWS_SYNC_CONFIG?.scopeCooldownMs || 3000)
-);
-const SCOPE_LOCK_WAIT_TIMEOUT_MS = Math.max(
-  4000,
-  Number(VIEWS_SYNC_CONFIG?.scopeLockTimeoutMs || 12000)
-);
-const MAX_UNBILLED_COST_USD = 1000000;
-
-const scopeLocks = new Map();
-const scopeCooldowns = new Map();
 
 function sleepMs(ms) {
   const delay = Math.max(0, Number(ms) || 0);
@@ -74,64 +62,7 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
-function normalizeScopeKey({ campaignId, channelId }) {
-  const cleanCampaignId = String(campaignId || "").trim();
-  const cleanChannelId = String(channelId || "").trim();
-  if (cleanCampaignId && cleanChannelId) {
-    return `campaign:${cleanCampaignId}:channel:${cleanChannelId}`;
-  }
-  if (cleanCampaignId) {
-    return `campaign:${cleanCampaignId}`;
-  }
-  if (cleanChannelId) {
-    return `channel:${cleanChannelId}`;
-  }
-  return "global";
-}
-
-function pruneScopeCooldowns(nowMs = Date.now()) {
-  if (scopeCooldowns.size < 256) return;
-  for (const [key, expiresAt] of scopeCooldowns.entries()) {
-    if (expiresAt <= nowMs) {
-      scopeCooldowns.delete(key);
-    }
-  }
-}
-
-async function acquireScopeLock(scopeKey, timeoutMs = SCOPE_LOCK_WAIT_TIMEOUT_MS) {
-  const startedAt = Date.now();
-  while (scopeLocks.has(scopeKey)) {
-    const existingPromise = scopeLocks.get(scopeKey);
-    const remainingMs = timeoutMs - (Date.now() - startedAt);
-    if (remainingMs <= 0) {
-      return { acquired: false, release: () => {} };
-    }
-    await Promise.race([
-      existingPromise.catch(() => {}),
-      sleepMs(Math.min(remainingMs, 150))
-    ]);
-  }
-
-  let releaseFn = () => {};
-  const lockPromise = new Promise((resolve) => {
-    releaseFn = () => {
-      if (scopeLocks.get(scopeKey) === lockPromise) {
-        scopeLocks.delete(scopeKey);
-      }
-      resolve();
-    };
-  });
-
-  scopeLocks.set(scopeKey, lockPromise);
-  return { acquired: true, release: releaseFn };
-}
-
-async function touchPostLogViewSyncTimestamps(
-  logId,
-  checkTimestamp,
-  viewSyncReason = null,
-  currentViewsValue = null
-) {
+async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncReason = null, currentViewsValue = null) {
   const res = await query(
     `SELECT id, views, status, extra FROM ${Tables.POST_LOGS} WHERE id = $1 LIMIT 1`,
     [logId]
@@ -196,12 +127,10 @@ function computeActualPostDeltaViews({
   sourceKind = "unknown",
   checkTimestamp = Date.now()
 }) {
-  const safeRawViews = Math.max(0, parseNonNegativeIntSafe(rawForwardedViews) ?? 0);
-  const currentMessageId = String(log?.messageId || "").trim();
-  const lastObservedMessageId = String(prevExtra?.lastObservedMessageId || "").trim();
-  const lastPublishedMessageId = String(prevExtra?.lastPublishedMessageId || "").trim();
-  const lastRemovedMessageId = String(prevExtra?.lastRemovedMessageId || "").trim();
-
+  const currentMessageId = String(log.messageId || "").trim();
+  const lastObservedMessageId = String(prevExtra.lastObservedMessageId || "").trim();
+  const lastPublishedMessageId = String(prevExtra.lastPublishedMessageId || "").trim();
+  const lastRemovedMessageId = String(prevExtra.lastRemovedMessageId || "").trim();
   const isDifferentMessageRun =
     Boolean(currentMessageId) &&
     ((lastObservedMessageId && lastObservedMessageId !== currentMessageId) ||
@@ -209,14 +138,14 @@ function computeActualPostDeltaViews({
       (lastPublishedMessageId &&
         lastPublishedMessageId === currentMessageId &&
         !lastObservedMessageId &&
-        Number(prevExtra?.republishedAt || prevExtra?.publishedAt || 0) >
-          Number(prevExtra?.lastViewSyncAt || 0)));
+        Number(prevExtra.republishedAt || prevExtra.publishedAt || 0) >
+          Number(prevExtra.lastViewSyncAt || 0)));
 
   const previousRecordedViews = Math.max(
     0,
-    parseNonNegativeIntSafe(log?.countedViews ?? log?.trackedViews ?? log?.views ?? 0) ?? 0
+    Number(log.countedViews ?? log.trackedViews ?? log.views ?? 0)
   );
-  const prevObservedRawViews = parseNonNegativeIntSafe(prevExtra?.lastObservedRawViews);
+  const prevObservedRawViews = parseNonNegativeIntSafe(prevExtra.lastObservedRawViews);
 
   let deltaViews = 0;
   let nextRecordedViews = previousRecordedViews;
@@ -225,17 +154,17 @@ function computeActualPostDeltaViews({
   if (isDifferentMessageRun) {
     const baselineBeforeRepublish = Math.max(
       0,
-      parseNonNegativeIntSafe(prevExtra?.lastObservedRawViews ?? 0) ?? 0
+      Number(prevExtra.lastObservedRawViews ?? 0)
     );
     deltaViews =
       lastObservedMessageId && lastObservedMessageId !== currentMessageId
-        ? safeRawViews
-        : Math.max(0, safeRawViews - Math.min(safeRawViews, baselineBeforeRepublish));
-    nextRecordedViews = Math.max(previousRecordedViews, previousRecordedViews + deltaViews);
+        ? rawForwardedViews
+        : Math.max(0, rawForwardedViews - Math.min(rawForwardedViews, baselineBeforeRepublish));
+    nextRecordedViews = Math.max(previousRecordedViews, deltaViews);
     deltaMode = "republish_actual_reads";
   } else if (prevObservedRawViews !== null) {
-    if (safeRawViews >= prevObservedRawViews) {
-      deltaViews = safeRawViews - prevObservedRawViews;
+    if (rawForwardedViews >= prevObservedRawViews) {
+      deltaViews = rawForwardedViews - prevObservedRawViews;
       nextRecordedViews = Math.max(previousRecordedViews, previousRecordedViews + deltaViews);
       deltaMode = "observed_diff";
     } else {
@@ -244,18 +173,15 @@ function computeActualPostDeltaViews({
       deltaMode = "counter_reset_guarded";
     }
   } else {
-    const baselineViews = Math.max(
-      0,
-      parseNonNegativeIntSafe(prevExtra?.previousRunViews ?? 0) ?? 0
-    );
-    deltaViews = Math.max(0, safeRawViews - Math.min(safeRawViews, baselineViews));
-    nextRecordedViews = Math.max(previousRecordedViews, safeRawViews);
+    const baselineViews = Math.max(0, Number(prevExtra.previousRunViews ?? 0));
+    deltaViews = Math.max(0, rawForwardedViews - Math.min(rawForwardedViews, baselineViews));
+    nextRecordedViews = Math.max(previousRecordedViews, rawForwardedViews);
     deltaMode = "initial_actual_reads";
   }
 
   const nextExtraPatch = {
     lastObservedMessageId: currentMessageId,
-    lastObservedRawViews: safeRawViews,
+    lastObservedRawViews: rawForwardedViews,
     lastObservedSourceKind: sourceKind,
     lastObservedAt: checkTimestamp,
     lastDeltaViews: deltaViews,
@@ -273,36 +199,13 @@ function computeActualPostDeltaViews({
   };
 }
 
-function normalizeUnbilledCostUsd(rawValue, prevExtra = {}) {
-  const candidates = [
-    rawValue,
-    prevExtra?.unbilledCostUsd,
-    prevExtra?.pendingUnbilledCostUsd
-  ];
-  for (const val of candidates) {
-    if (val === null || val === undefined || val === "") continue;
-    const num = Number(val);
-    if (Number.isFinite(num) && num >= 0 && num <= MAX_UNBILLED_COST_USD) {
-      return Number(num.toFixed(8));
-    }
-  }
-  return 0;
-}
-
-async function runSettlementPass({
-  campaignId = null,
-  channelId = null,
-  budgetMs = null,
-  force = false,
-  isScoped = false
-} = {}) {
+export async function syncViewsAndSettle() {
   const checkChatId = sanitizeEnvId(VIEWS_CHECK_CHAT_ID);
   const syncStartedAt = Date.now();
-  const rawBudgetMs = Number(budgetMs);
-  const effectiveTimeBudgetMs =
-    Number.isFinite(rawBudgetMs) && rawBudgetMs > 0
-      ? Math.max(2500, Math.min(rawBudgetMs, 60000))
-      : Math.max(5000, SYNC_TIME_BUDGET_MS - SYNC_BUDGET_SAFETY_MARGIN_MS);
+  const effectiveTimeBudgetMs = Math.max(
+    5000,
+    SYNC_TIME_BUDGET_MS - SYNC_BUDGET_SAFETY_MARGIN_MS
+  );
 
   if (!BOT_TOKEN) {
     return { syncedLogs: 0, status: "skipped", reason: "missing_bot_token" };
@@ -312,48 +215,17 @@ async function runSettlementPass({
     return { syncedLogs: 0, status: "skipped", reason: "missing_views_check_chat_id" };
   }
 
-  const cleanCampaignId = campaignId ? String(campaignId).trim() : "";
-  const cleanChannelId = channelId ? String(channelId).trim() : "";
-
   const configuredBatch = Math.max(1, Math.floor(Number(VIEWS_SYNC_BATCH_SIZE) || 10));
   const maxBatchLimit = Math.max(
     configuredBatch,
     Math.floor(Number(VIEWS_SYNC_CONFIG?.maxBatchSize) || configuredBatch)
   );
-  const batchLimit = isScoped
-    ? Math.min(Math.max(configuredBatch, 15), 30)
-    : Math.min(maxBatchLimit, configuredBatch);
-
-  const minResyncIntervalMs = isScoped
-    ? 0
-    : Math.max(
-        15000,
-        Number(VIEWS_SYNC_CONFIG?.minIntervalMs || config.liveStatsSyncIntervalMs || 60000)
-      );
-  const candidatePoolLimit = isScoped
-    ? Math.min(batchLimit * 2, 60)
-    : Math.min(Math.max(batchLimit * 3, batchLimit + 8), 60);
-
-  const whereClauses = [
-    "pl.status = 'published'",
-    "pl.message_id IS NOT NULL",
-    "BTRIM(pl.message_id::text) <> ''",
-    "LOWER(COALESCE(c.status, '')) = 'active'",
-    "COALESCE(c.remaining_budget_usd, 0) > 0"
-  ];
-  const queryParams = [];
-
-  if (cleanCampaignId) {
-    queryParams.push(cleanCampaignId);
-    whereClauses.push(`pl.campaign_id = $${queryParams.length}`);
-  }
-  if (cleanChannelId) {
-    queryParams.push(cleanChannelId);
-    whereClauses.push(`pl.channel_id = $${queryParams.length}`);
-  }
-
-  queryParams.push(candidatePoolLimit);
-  const limitParamIndex = queryParams.length;
+  const batchLimit = Math.min(maxBatchLimit, configuredBatch);
+  const minResyncIntervalMs = Math.max(
+    15000,
+    Number(VIEWS_SYNC_CONFIG?.minIntervalMs || config.liveStatsSyncIntervalMs || 60000)
+  );
+  const candidatePoolLimit = Math.min(Math.max(batchLimit * 3, batchLimit + 8), 60);
 
   let logsRes;
   try {
@@ -362,14 +234,18 @@ async function runSettlementPass({
               pl.status, pl.extra, pl.updated_at, pl.created_at
        FROM ${Tables.POST_LOGS} pl
        INNER JOIN ${Tables.CAMPAIGNS} c ON c.id = pl.campaign_id
-       WHERE ${whereClauses.join("\n         AND ")}
-       ORDER BY pl.updated_at ASC NULLS FIRST
-       LIMIT $${limitParamIndex}`,
-      queryParams
+       WHERE pl.status = 'published'
+         AND pl.message_id IS NOT NULL
+         AND BTRIM(pl.message_id::text) <> ''
+         AND LOWER(COALESCE(c.status, '')) = 'active'
+         AND COALESCE(c.remaining_budget_usd, 0) > 0
+       ORDER BY pl.updated_at DESC NULLS LAST
+       LIMIT $1`,
+      [candidatePoolLimit]
     );
   } catch (dbErr) {
     console.error(
-      "[TG Ads settleViews error]: Failed to query published post logs ->",
+      "[TG Ads syncViewsAndSettle error]: Failed to query published post logs ->",
       dbErr?.message || dbErr
     );
     throw dbErr;
@@ -406,14 +282,12 @@ async function runSettlementPass({
 
       const aLagMs = aChecked > 0 ? Math.max(0, nowCheckMs - aChecked) : Number.MAX_SAFE_INTEGER;
       const bLagMs = bChecked > 0 ? Math.max(0, nowCheckMs - bChecked) : Number.MAX_SAFE_INTEGER;
-      if (bLagMs !== aLagMs) return bLagMs - aLagMs;
+      const aRecencyMs = toTimeMs(a.rawRow?.updated_at ?? a.rawRow?.created_at ?? 0);
+      const bRecencyMs = toTimeMs(b.rawRow?.updated_at ?? b.rawRow?.created_at ?? 0);
 
-      const aExtra = parseJsonSafe(a.rawRow?.extra, {});
-      const bExtra = parseJsonSafe(b.rawRow?.extra, {});
-      const aUnbilled = normalizeUnbilledCostUsd(a.data.unbilledCostUsd, aExtra);
-      const bUnbilled = normalizeUnbilledCostUsd(b.data.unbilledCostUsd, bExtra);
-      if (bUnbilled !== aUnbilled) return bUnbilled - aUnbilled;
-
+      const aPriority = aLagMs * 0.7 + (aRecencyMs / 1000) * 0.3;
+      const bPriority = bLagMs * 0.7 + (bRecencyMs / 1000) * 0.3;
+      if (bPriority !== aPriority) return bPriority - aPriority;
       return String(a.data.id || "").localeCompare(String(b.data.id || ""));
     })
     .slice(0, batchLimit);
@@ -424,33 +298,30 @@ async function runSettlementPass({
       break;
     }
 
-    const logCampaignId = String(log.campaignId || "").trim();
-    const logChannelId = String(log.channelId || "").trim();
-    if (!logCampaignId || !logChannelId) continue;
-    if (exhaustedCampaignIds.has(logCampaignId)) continue;
+    const campaignId = String(log.campaignId || "").trim();
+    const channelId = String(log.channelId || "").trim();
+    if (!campaignId || !channelId) continue;
+    if (exhaustedCampaignIds.has(campaignId)) continue;
 
-    const prevExtraForCheck = parseJsonSafe(log.extra, {});
     const lastCheckedMs = toTimeMs(log.lastCheckedAt ?? log.lastViewSyncAt ?? 0);
+    const prevExtraForCheck = parseJsonSafe(log.extra, {});
     const unavailableStreak = parseNonNegativeIntSafe(prevExtraForCheck.viewsUnavailableCount) ?? 0;
+    const effectiveMinIntervalMs =
+      unavailableStreak > 0
+        ? Math.min(
+            minResyncIntervalMs * 4,
+            Math.round(minResyncIntervalMs * Math.pow(1.5, Math.min(unavailableStreak, 4)))
+          )
+        : minResyncIntervalMs;
 
-    if (!force && !isScoped) {
-      const effectiveMinIntervalMs =
-        unavailableStreak > 0
-          ? Math.min(
-              minResyncIntervalMs * 4,
-              Math.round(minResyncIntervalMs * Math.pow(1.5, Math.min(unavailableStreak, 4)))
-            )
-          : minResyncIntervalMs;
-
-      if (lastCheckedMs > 0 && nowCheckMs - lastCheckedMs < effectiveMinIntervalMs) {
-        skippedRecentOrCooldownLogs += 1;
-        continue;
-      }
+    if (lastCheckedMs > 0 && nowCheckMs - lastCheckedMs < effectiveMinIntervalMs) {
+      skippedRecentOrCooldownLogs += 1;
+      continue;
     }
 
     try {
-      let campaign = campaignCache.get(logCampaignId);
-      let channel = channelCache.get(logChannelId);
+      let campaign = campaignCache.get(campaignId);
+      let channel = channelCache.get(channelId);
 
       const needCampaign = !campaign;
       const needChannel = !channel;
@@ -465,7 +336,7 @@ async function runSettlementPass({
                  FROM ${Tables.CAMPAIGNS}
                  WHERE id = $1
                  LIMIT 1`,
-                [logCampaignId]
+                [campaignId]
               )
             : Promise.resolve(null),
           needChannel
@@ -475,18 +346,18 @@ async function runSettlementPass({
                  FROM ${Tables.CHANNELS}
                  WHERE id = $1
                  LIMIT 1`,
-                [logChannelId]
+                [channelId]
               )
             : Promise.resolve(null)
         ]);
 
         if (needCampaign) {
           campaign = cRes?.rows?.[0] ? mapCampaignRow(cRes.rows[0]) : null;
-          campaignCache.set(logCampaignId, campaign);
+          campaignCache.set(campaignId, campaign);
         }
         if (needChannel) {
           channel = chRes?.rows?.[0] ? mapChannelRow(chRes.rows[0]) : null;
-          channelCache.set(logChannelId, channel);
+          channelCache.set(channelId, channel);
         }
       }
 
@@ -504,7 +375,7 @@ async function runSettlementPass({
       const campaignRemaining = Number(campaign.remainingBudgetUsd ?? 0);
 
       if (!isCampaignActive || isCampaignEnded || campaignRemaining <= 0) {
-        if (campaignRemaining <= 0) exhaustedCampaignIds.add(logCampaignId);
+        if (campaignRemaining <= 0) exhaustedCampaignIds.add(campaignId);
         continue;
       }
 
@@ -560,7 +431,7 @@ async function runSettlementPass({
             String(log.messageId || "")
           ]
         ).catch(() => {});
-        await syncCampaignPublishedStats(logCampaignId).catch(() => {});
+        await syncCampaignPublishedStats(campaignId).catch(() => {});
         continue;
       }
 
@@ -580,7 +451,6 @@ async function runSettlementPass({
       }
 
       const prevLogExtra = parseJsonSafe(log.extra, {});
-      const prevUnbilledBeforeTx = normalizeUnbilledCostUsd(log.unbilledCostUsd, prevLogExtra);
       const preComputedDelta = computeActualPostDeltaViews({
         log,
         prevExtra: prevLogExtra,
@@ -589,7 +459,7 @@ async function runSettlementPass({
         checkTimestamp: attemptTimestamp
       });
 
-      if (preComputedDelta.deltaViews <= 0 && prevUnbilledBeforeTx <= 0) {
+      if (preComputedDelta.deltaViews <= 0) {
         await query(
           `UPDATE ${Tables.POST_LOGS}
            SET views = $2,
@@ -633,12 +503,12 @@ async function runSettlementPass({
         );
         const campTxRes = await query(
           `SELECT * FROM ${Tables.CAMPAIGNS} WHERE id = $1 FOR UPDATE`,
-          [logCampaignId],
+          [campaignId],
           client
         );
         const chTxRes = await query(
           `SELECT * FROM ${Tables.CHANNELS} WHERE id = $1 FOR UPDATE`,
-          [logChannelId],
+          [channelId],
           client
         );
 
@@ -659,7 +529,6 @@ async function runSettlementPass({
         }
 
         const txPrevLogExtra = parseJsonSafe(freshLogRaw.extra, {});
-        const prevUnbilled = normalizeUnbilledCostUsd(freshLogData.unbilledCostUsd, txPrevLogExtra);
         const computedDelta = computeActualPostDeltaViews({
           log: freshLogData,
           prevExtra: txPrevLogExtra,
@@ -671,7 +540,7 @@ async function runSettlementPass({
         const deltaViews = computedDelta.deltaViews;
         const effectiveCurrentViews = computedDelta.nextRecordedViews;
 
-        if (deltaViews <= 0 && prevUnbilled <= 0) {
+        if (deltaViews <= 0) {
           await query(
             `UPDATE ${Tables.POST_LOGS}
              SET views = $2,
@@ -733,13 +602,14 @@ async function runSettlementPass({
 
         const advertiserId = String(campData.advertiserId || "").trim();
         const cpm = Math.max(0, Number(chData.cpmPrice ?? CONFIG.MIN_CPM_PRICE));
+        const prevUnbilled = Math.max(0, Number(freshLogData.unbilledCostUsd || 0));
         const rawCharge = (deltaViews / 1000) * cpm + prevUnbilled;
         const desiredChargeableCost = roundMoney(rawCharge);
         const chargeableCost = roundMoney(Math.min(latestRemaining, desiredChargeableCost));
         const nextUnbilledCostUsd =
           chargeableCost > 0
             ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
-            : Math.min(MAX_UNBILLED_COST_USD, Math.max(0, Number(rawCharge.toFixed(8))));
+            : Math.max(0, Number(rawCharge.toFixed(8)));
 
         const txPublisherId = String(chData.ownerId || "").trim();
         let publisherData = null;
@@ -865,10 +735,10 @@ async function runSettlementPass({
                budget_reward_percentage = $10,
                budget_reward_amount_usd = $11,
                budget_reward_status = $12,
-               updated_at = NOW()
+               updated_at = $13
            WHERE id = $1`,
           [
-            logCampaignId,
+            campaignId,
             totalCampaignBudget,
             nextSpent,
             newRemainingBudget,
@@ -879,7 +749,8 @@ async function runSettlementPass({
             rewardRate,
             rewardPercentage,
             rewardAmountUsd,
-            nextRewardStatus
+            nextRewardStatus,
+            Date.now()
           ],
           client
         );
@@ -888,12 +759,13 @@ async function runSettlementPass({
           `UPDATE ${Tables.CHANNELS}
            SET total_views_delivered = $2,
                total_earned = $3,
-               updated_at = NOW()
+               updated_at = $4
            WHERE id = $1`,
           [
-            logChannelId,
+            channelId,
             Number(chData.totalViewsDelivered || 0) + deltaViews,
-            roundMoney(Number(chData.totalEarned || 0) + netPublisherEarnings)
+            roundMoney(Number(chData.totalEarned || 0) + netPublisherEarnings),
+            Date.now()
           ],
           client
         );
@@ -917,7 +789,7 @@ async function runSettlementPass({
           );
 
           if (chargeableCost > 0 && netPublisherEarnings > 0) {
-            const holdId = `hold_${log.id}_${checkTimestamp}_${generateId("h").slice(-6)}`;
+            const holdId = generateId("hold");
             const holdRec = createEarningHoldRecord({
               id: holdId,
               userId: txPublisherId,
@@ -936,8 +808,7 @@ async function runSettlementPass({
               `INSERT INTO ${Tables.EARNING_HOLDS} (
                 id, user_id, source_type, source_id, gross_amount_usd, platform_fee_usd,
                 commission_paid_usd, net_amount_usd, released, earned_at, release_at, released_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9::timestamptz, $10::timestamptz, NULL)
-              ON CONFLICT (id) DO NOTHING`,
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9::timestamptz, $10::timestamptz, NULL)`,
               [
                 holdRec.id,
                 holdRec.userId,
@@ -953,7 +824,7 @@ async function runSettlementPass({
               client
             );
 
-            const pubTxId = `tx_earn_${log.id}_${checkTimestamp}_${generateId("t").slice(-6)}`;
+            const pubTxId = generateId("tx");
             const pubTxRec = createTransactionRecord({
               id: pubTxId,
               userId: txPublisherId,
@@ -975,8 +846,7 @@ async function runSettlementPass({
                 id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
                 network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
                 created_at, updated_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)
-              ON CONFLICT (id) DO NOTHING`,
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
               [
                 pubTxRec.id,
                 pubTxRec.userId,
@@ -1019,7 +889,7 @@ async function runSettlementPass({
             client
           );
 
-          const refHoldId = `hold_ref_${log.id}_${checkTimestamp}_${generateId("r").slice(-6)}`;
+          const refHoldId = generateId("hold");
           const refHoldRec = createEarningHoldRecord({
             id: refHoldId,
             userId: referrerId,
@@ -1037,8 +907,7 @@ async function runSettlementPass({
             `INSERT INTO ${Tables.EARNING_HOLDS} (
               id, user_id, source_type, source_id, gross_amount_usd, commission_paid_usd,
               net_amount_usd, released, earned_at, release_at, released_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8::timestamptz, $9::timestamptz, NULL)
-            ON CONFLICT (id) DO NOTHING`,
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8::timestamptz, $9::timestamptz, NULL)`,
             [
               refHoldRec.id,
               refHoldRec.userId,
@@ -1092,8 +961,8 @@ async function runSettlementPass({
 
       if (didSettleInTx) {
         syncedLogs += 1;
-        campaignCache.delete(logCampaignId);
-        channelCache.delete(logChannelId);
+        campaignCache.delete(campaignId);
+        channelCache.delete(channelId);
       }
 
       if (newlyUnlockedRewardInfo && newlyUnlockedRewardInfo.campaignId) {
@@ -1103,25 +972,25 @@ async function runSettlementPass({
         );
       }
 
-      if (budgetExhausted && logCampaignId) {
-        exhaustedCampaignIds.add(logCampaignId);
+      if (budgetExhausted && campaignId) {
+        exhaustedCampaignIds.add(campaignId);
       }
 
-      if (!isScoped && BATCH_INTER_ITEM_DELAY_MS > 0) {
+      if (BATCH_INTER_ITEM_DELAY_MS > 0) {
         await sleepMs(BATCH_INTER_ITEM_DELAY_MS);
       }
     } catch (logErr) {
       failedLogs += 1;
       console.error(
-        `[TG Ads settleViews error] (log=${log.id}, campaign=${logCampaignId}, channel=${logChannelId}): Failed settling views/budget -> ${logErr?.message || logErr}`
+        `[TG Ads syncViewsAndSettle error] (log=${log.id}, campaign=${campaignId}, channel=${channelId}): Failed settling views/budget -> ${logErr?.message || logErr}`
       );
-      campaignCache.delete(logCampaignId);
-      channelCache.delete(logChannelId);
+      campaignCache.delete(campaignId);
+      channelCache.delete(channelId);
     }
   }
 
   for (const exhaustedCampaignId of exhaustedCampaignIds) {
-    if (Date.now() - syncStartedAt >= effectiveTimeBudgetMs) {
+    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
       stoppedByBudget = true;
       break;
     }
@@ -1129,13 +998,13 @@ async function runSettlementPass({
       await removeCampaignPostsFromChannels(exhaustedCampaignId, "paused");
     } catch (removeErr) {
       console.error(
-        `[TG Ads settleViews error] (campaign=${exhaustedCampaignId}): Failed pausing/removing posts after budget exhaustion -> ${removeErr?.message || removeErr}`
+        `[TG Ads syncViewsAndSettle error] (campaign=${exhaustedCampaignId}): Failed pausing/removing posts after budget exhaustion -> ${removeErr?.message || removeErr}`
       );
     }
   }
 
   for (const rewardInfo of rewardUnlockedNotifications.values()) {
-    if (Date.now() - syncStartedAt >= effectiveTimeBudgetMs) {
+    if (Date.now() - syncStartedAt >= SYNC_TIME_BUDGET_MS) {
       stoppedByBudget = true;
       break;
     }
@@ -1148,7 +1017,7 @@ async function runSettlementPass({
       );
     } catch (notifyErr) {
       console.error(
-        `[TG Ads settleViews reward notification Error] (${rewardInfo.campaignId}):`,
+        `[TG Ads syncViewsAndSettle reward notification Error] (${rewardInfo.campaignId}):`,
         notifyErr?.message || notifyErr
       );
     }
@@ -1162,95 +1031,4 @@ async function runSettlementPass({
     stoppedByBudget,
     status: failedLogs > 0 ? "partial_error" : "ok"
   };
-}
-
-export async function settleViewsForScope({
-  campaignId = null,
-  channelId = null,
-  budgetMs = 9000,
-  force = false
-} = {}) {
-  const cleanCampaignId = campaignId ? String(campaignId).trim() : null;
-  const cleanChannelId = channelId ? String(channelId).trim() : null;
-
-  if (!cleanCampaignId && !cleanChannelId) {
-    return syncViewsAndSettle();
-  }
-
-  const scopeKey = normalizeScopeKey({
-    campaignId: cleanCampaignId,
-    channelId: cleanChannelId
-  });
-  const nowMs = Date.now();
-  pruneScopeCooldowns(nowMs);
-
-  const cooldownUntil = scopeCooldowns.get(scopeKey) || 0;
-  if (!force && cooldownUntil > nowMs) {
-    return {
-      syncedLogs: 0,
-      failedLogs: 0,
-      skippedRecentOrCooldownLogs: 1,
-      unavailableViewLogs: 0,
-      stoppedByBudget: false,
-      status: "cooldown",
-      scopeKey,
-      retryAfterMs: cooldownUntil - nowMs
-    };
-  }
-
-  const lock = await acquireScopeLock(scopeKey);
-  if (!lock.acquired) {
-    return {
-      syncedLogs: 0,
-      failedLogs: 0,
-      skippedRecentOrCooldownLogs: 1,
-      unavailableViewLogs: 0,
-      stoppedByBudget: false,
-      status: "locked",
-      scopeKey
-    };
-  }
-
-  try {
-    const afterLockNow = Date.now();
-    const afterLockCooldown = scopeCooldowns.get(scopeKey) || 0;
-    if (!force && afterLockCooldown > afterLockNow) {
-      return {
-        syncedLogs: 0,
-        failedLogs: 0,
-        skippedRecentOrCooldownLogs: 1,
-        unavailableViewLogs: 0,
-        stoppedByBudget: false,
-        status: "cooldown",
-        scopeKey,
-        retryAfterMs: afterLockCooldown - afterLockNow
-      };
-    }
-
-    const result = await runSettlementPass({
-      campaignId: cleanCampaignId,
-      channelId: cleanChannelId,
-      budgetMs,
-      force,
-      isScoped: true
-    });
-
-    scopeCooldowns.set(scopeKey, Date.now() + SCOPE_COOLDOWN_MS);
-    return {
-      ...result,
-      scopeKey
-    };
-  } finally {
-    lock.release();
-  }
-}
-
-export async function syncViewsAndSettle() {
-  return runSettlementPass({
-    campaignId: null,
-    channelId: null,
-    budgetMs: null,
-    force: false,
-    isScoped: false
-  });
 }
