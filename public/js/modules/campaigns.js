@@ -1,9 +1,11 @@
 // public/js/modules/campaigns.js
 import { showToast } from "/js/modules/ui.js";
-import { fetchCampaigns as apiFetchCampaigns, fetchVerifiedChannels as apiFetchVerifiedChannels } from "/js/modules/api.js";
+import {
+  fetchCampaigns as apiFetchCampaigns,
+  fetchVerifiedChannels as apiFetchVerifiedChannels
+} from "/js/modules/api.js";
 import {
   buildFilterSelectOptions,
-  escapeHtml,
   safeTranslate
 } from "/js/modules/campaignFormatters.js";
 import {
