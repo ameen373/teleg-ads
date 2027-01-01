@@ -17,6 +17,7 @@ import {
   BOT_TOKEN,
   BOT_USERNAME,
   CRON_SECRET,
+  VIEWS_SYNC_CONFIG,
   TG_RATE_LIMIT_CONFIG,
   config
 } from "../config/envConfig.js";
@@ -34,12 +35,18 @@ import { runChannelsSyncJob } from "./syncChannelsJob.js";
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-const HARD_MIN_INTERVAL_MS = 120 * 1000;
-const CRON_MIN_COOLDOWN_MS = Math.max(
-  HARD_MIN_INTERVAL_MS,
-  Number(TG_RATE_LIMIT_CONFIG?.cronMinCooldownMs || 5 * 60 * 1000)
+const HARD_MIN_INTERVAL_MS = Math.max(
+  15000,
+  Number(VIEWS_SYNC_CONFIG?.minIntervalMs || config.liveStatsSyncIntervalMs || 60 * 1000)
 );
-const PASSIVE_LOCK_STALE_MS = 90 * 1000;
+const CRON_MIN_COOLDOWN_MS = Math.max(
+  15000,
+  Math.min(
+    HARD_MIN_INTERVAL_MS,
+    Number(TG_RATE_LIMIT_CONFIG?.cronMinCooldownMs || 45 * 1000)
+  )
+);
+const PASSIVE_LOCK_STALE_MS = 60 * 1000;
 const CHANNELS_QUERY_LIMIT = 25;
 const SCHEDULED_CAMPAIGNS_QUERY_LIMIT = 25;
 const PENDING_REWARDS_QUERY_LIMIT = 25;
@@ -49,22 +56,27 @@ const CHANNEL_BATCH_DELAY_MS = Math.min(
   Math.max(100, Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150))
 );
 const CHANNEL_RECHECK_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000;
-const CYCLE_TIME_BUDGET_MS = Math.max(
-  10000,
-  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
+const CHANNEL_PERMISSIONS_JOB_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const CYCLE_TIME_BUDGET_MS = Math.min(
+  24000,
+  Math.max(
+    10000,
+    Number(VIEWS_SYNC_CONFIG?.syncBudgetMs || TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
+  )
 );
 const PASSIVE_CAMPAIGN_SYNC_BUDGET_MS = Math.min(
-  8000,
-  Math.max(3000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.35))
+  14000,
+  Math.max(5000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.65))
 );
 const FULL_CYCLE_DEADLINE_MS = Math.min(
-  45000,
-  Math.max(15000, CYCLE_TIME_BUDGET_MS + 12000)
+  27000,
+  Math.max(15000, CYCLE_TIME_BUDGET_MS + 4000)
 );
 
 let inMemoryLastSyncAt = 0;
 let inMemoryCycleStartedAt = 0;
 let inMemoryLockWarnAt = 0;
+let inMemoryLastChannelSyncAt = 0;
 let activePassiveRunPromise = null;
 let activeFullCyclePromise = null;
 let cronJobStarted = false;
@@ -197,6 +209,7 @@ async function readMonitoringLockState(nowMs = Date.now()) {
         ok: true,
         payload: {},
         lastRunAt: 0,
+        lastChannelSyncAt: 0,
         startedAt: 0,
         completedAt: 0,
         isRemoteActive: false
@@ -210,6 +223,7 @@ async function readMonitoringLockState(nowMs = Date.now()) {
       Number(payload?.lastRunAt || 0),
       Number(payload?.completedAt || 0)
     );
+    const lastChannelSyncAt = Number(payload?.lastChannelSyncAt || 0);
     const startedAt = Number(payload?.startedAt || 0);
     const completedAt = Number(payload?.completedAt || 0);
     const effectiveStart = startedAt || (Number.isFinite(updatedAtMs) ? updatedAtMs : 0);
@@ -222,6 +236,7 @@ async function readMonitoringLockState(nowMs = Date.now()) {
       ok: true,
       payload,
       lastRunAt,
+      lastChannelSyncAt,
       startedAt,
       completedAt,
       isRemoteActive
@@ -238,6 +253,7 @@ async function readMonitoringLockState(nowMs = Date.now()) {
       ok: false,
       payload: {},
       lastRunAt: 0,
+      lastChannelSyncAt: 0,
       startedAt: 0,
       completedAt: 0,
       isRemoteActive: false
@@ -801,17 +817,25 @@ async function hasDuePassiveWork(nowIso) {
   }
 }
 
-export async function runFullMonitoringCycle() {
+export async function runFullMonitoringCycle(options = {}) {
   if (activeFullCyclePromise) {
     return activeFullCyclePromise;
   }
 
+  const lightViewsOnly = Boolean(options?.lightViewsOnly);
   const cycleStartedAt = Date.now();
+  const prevLockState = await readMonitoringLockState(cycleStartedAt);
+  const prevChannelSyncAt = Math.max(
+    inMemoryLastChannelSyncAt,
+    prevLockState.ok ? prevLockState.lastChannelSyncAt : 0
+  );
+
   await upsertMonitoringLockSafely(
     {
       lastRunAt: inMemoryLastSyncAt || cycleStartedAt,
+      lastChannelSyncAt: prevChannelSyncAt,
       startedAt: cycleStartedAt,
-      mode: "full_cycle"
+      mode: lightViewsOnly ? "minute_views_sync" : "full_cycle"
     },
     cycleStartedAt,
     true
@@ -822,27 +846,26 @@ export async function runFullMonitoringCycle() {
     const isBudgetExhausted = () => Date.now() >= deadlineAt;
 
     let channelsSyncResult = null;
-    try {
-      channelsSyncResult = await runWithBudget(
-        runChannelsSyncJob({ forceAll: false }),
-        Math.min(12000, Math.floor(FULL_CYCLE_DEADLINE_MS * 0.35)),
-        "channels_sync"
-      );
-    } catch (syncErr) {
-      console.warn(
-        "[TG Ads runFullMonitoringCycle syncChannelsJob warning]:",
-        syncErr?.message || syncErr
-      );
-    }
+    const shouldRunChannelsSync =
+      !lightViewsOnly &&
+      (Boolean(options?.forceChannelsSync) ||
+        prevChannelSyncAt <= 0 ||
+        cycleStartedAt - prevChannelSyncAt >= CHANNEL_PERMISSIONS_JOB_INTERVAL_MS);
 
-    let schedResult = { activatedCount: 0 };
-    if (!isBudgetExhausted()) {
+    if (shouldRunChannelsSync) {
       try {
-        schedResult = await activateDueScheduledCampaigns();
-      } catch (schedErr) {
+        channelsSyncResult = await runWithBudget(
+          runChannelsSyncJob({ forceAll: false }),
+          Math.min(7000, Math.floor(FULL_CYCLE_DEADLINE_MS * 0.28)),
+          "channels_sync"
+        );
+        if (channelsSyncResult && !channelsSyncResult.timedOut) {
+          inMemoryLastChannelSyncAt = Math.max(inMemoryLastChannelSyncAt, Date.now());
+        }
+      } catch (syncErr) {
         console.warn(
-          "[TG Ads runFullMonitoringCycle activateDueScheduledCampaigns warning]:",
-          schedErr?.message || schedErr
+          "[TG Ads runFullMonitoringCycle syncChannelsJob warning]:",
+          syncErr?.message || syncErr
         );
       }
     }
@@ -855,10 +878,10 @@ export async function runFullMonitoringCycle() {
     };
     if (!isBudgetExhausted()) {
       try {
-        const remainingMs = Math.max(3000, deadlineAt - Date.now());
+        const remainingMs = Math.max(5000, deadlineAt - Date.now() - 2500);
         const outcome = await runWithBudget(
           syncViewsAndSettle(),
-          Math.min(18000, remainingMs),
+          Math.min(CYCLE_TIME_BUDGET_MS, remainingMs),
           "sync_views_and_settle"
         );
         if (outcome && !outcome.timedOut) {
@@ -879,14 +902,28 @@ export async function runFullMonitoringCycle() {
       }
     }
 
+    let schedResult = { activatedCount: 0 };
+    if (!isBudgetExhausted()) {
+      try {
+        schedResult = await activateDueScheduledCampaigns();
+      } catch (schedErr) {
+        console.warn(
+          "[TG Ads runFullMonitoringCycle activateDueScheduledCampaigns warning]:",
+          schedErr?.message || schedErr
+        );
+      }
+    }
+
     let releaseResult = { releasedUsersCount: 0, releasedHoldsCount: 0 };
-    try {
-      releaseResult = await releaseAllDueMatureEarnings();
-    } catch (relErr) {
-      console.warn(
-        "[TG Ads runFullMonitoringCycle releaseAllDueMatureEarnings warning]:",
-        relErr?.message || relErr
-      );
+    if (!isBudgetExhausted()) {
+      try {
+        releaseResult = await releaseAllDueMatureEarnings();
+      } catch (relErr) {
+        console.warn(
+          "[TG Ads runFullMonitoringCycle releaseAllDueMatureEarnings warning]:",
+          relErr?.message || relErr
+        );
+      }
     }
 
     let rewardResult = { unlockedCount: 0 };
@@ -906,9 +943,10 @@ export async function runFullMonitoringCycle() {
     await upsertMonitoringLockSafely(
       {
         lastRunAt: completedAt,
+        lastChannelSyncAt: Math.max(inMemoryLastChannelSyncAt, prevChannelSyncAt),
         startedAt: cycleStartedAt,
         completedAt,
-        mode: "full_cycle"
+        mode: lightViewsOnly ? "minute_views_sync" : "full_cycle"
       },
       completedAt,
       false
@@ -943,6 +981,7 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
   await upsertMonitoringLockSafely(
     {
       lastRunAt: inMemoryLastSyncAt || now,
+      lastChannelSyncAt: inMemoryLastChannelSyncAt,
       startedAt: now,
       forced: Boolean(force),
       mode: "passive"
@@ -952,20 +991,6 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
   );
 
   try {
-    const [releaseOutcome, schedOutcome] = await Promise.allSettled([
-      releaseAllDueMatureEarnings(),
-      activateDueScheduledCampaigns()
-    ]);
-
-    const releaseResult =
-      releaseOutcome.status === "fulfilled"
-        ? releaseOutcome.value
-        : { releasedUsersCount: 0, releasedHoldsCount: 0 };
-    const schedResult =
-      schedOutcome.status === "fulfilled"
-        ? schedOutcome.value
-        : { activatedCount: 0 };
-
     let syncedLogs = 0;
     let unavailableViewLogs = 0;
     try {
@@ -985,16 +1010,31 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
       );
     }
 
+    const [releaseOutcome, schedOutcome] = await Promise.allSettled([
+      releaseAllDueMatureEarnings(),
+      activateDueScheduledCampaigns()
+    ]);
+
+    const releaseResult =
+      releaseOutcome.status === "fulfilled"
+        ? releaseOutcome.value
+        : { releasedUsersCount: 0, releasedHoldsCount: 0 };
+    const schedResult =
+      schedOutcome.status === "fulfilled"
+        ? schedOutcome.value
+        : { activatedCount: 0 };
+
     let checkedChannels = 0;
     if (includeChannelPermissions) {
       try {
         const permOutcome = await runWithBudget(
           monitorAllChannelsPermissions(),
-          Math.min(10000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.5)),
+          Math.min(8000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.4)),
           "passive_channel_permissions"
         );
         if (permOutcome && !permOutcome.timedOut) {
           checkedChannels = permOutcome?.checkedChannels || 0;
+          inMemoryLastChannelSyncAt = Math.max(inMemoryLastChannelSyncAt, Date.now());
         }
       } catch (permErr) {
         console.warn(
@@ -1010,6 +1050,7 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
     await upsertMonitoringLockSafely(
       {
         lastRunAt: finishedAt,
+        lastChannelSyncAt: inMemoryLastChannelSyncAt,
         startedAt: now,
         completedAt: finishedAt,
         forced: Boolean(force),
@@ -1045,7 +1086,7 @@ async function executePassiveCycleBody(now, includeChannelPermissions, force) {
 
 export async function triggerPassiveMonitoringIfDue({
   includeChannelPermissions = false,
-  minIntervalMs = AUTO_SYNC_INTERVAL_MS,
+  minIntervalMs = HARD_MIN_INTERVAL_MS,
   force = false
 } = {}) {
   if (activePassiveRunPromise) {
@@ -1061,8 +1102,8 @@ export async function triggerPassiveMonitoringIfDue({
 
   const now = Date.now();
   const effectiveIntervalMs = Math.max(
-    HARD_MIN_INTERVAL_MS,
-    Number(minIntervalMs) || AUTO_SYNC_INTERVAL_MS
+    15000,
+    Number(minIntervalMs) || HARD_MIN_INTERVAL_MS
   );
 
   if (!force) {
@@ -1124,10 +1165,6 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
   const forced = isForceSyncRequested(req);
   const now = Date.now();
   const lockState = await readMonitoringLockState(now);
-  const effectiveLastSync = Math.max(
-    inMemoryLastSyncAt,
-    lockState.ok ? lockState.lastRunAt : 0
-  );
 
   if (!forced && lockState.ok && lockState.isRemoteActive) {
     return res.json({
@@ -1139,25 +1176,14 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
     });
   }
 
-  if (
-    !forced &&
-    effectiveLastSync > 0 &&
-    now - effectiveLastSync < CRON_MIN_COOLDOWN_MS
-  ) {
-    return res.json({
-      ok: true,
-      platform: "TG Ads",
-      skipped: true,
-      reason: "cron_cooldown_active",
-      timestamp: now
-    });
-  }
-
   if (forced && inMemoryCycleStartedAt > 0 && isLockStale(inMemoryCycleStartedAt, now)) {
     inMemoryCycleStartedAt = 0;
   }
 
-  const viewSync = await runFullMonitoringCycle();
+  const viewSync = await runFullMonitoringCycle({
+    lightViewsOnly: !forced,
+    forceChannelsSync: forced
+  });
   const finishedAt = Date.now();
   inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, finishedAt);
 
@@ -1183,7 +1209,7 @@ export function startReleaseEarningsJob() {
         includeChannelPermissions: false,
         minIntervalMs: Math.max(AUTO_SYNC_INTERVAL_MS, 10 * 60 * 1000)
       });
-      await runFullMonitoringCycle();
+      await runFullMonitoringCycle({ lightViewsOnly: false });
     } catch (err) {
       console.error("[TG Ads releaseEarningsJob cron error]:", err?.message || err);
     }
