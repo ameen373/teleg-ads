@@ -426,7 +426,6 @@ export async function syncViewsAndSettle() {
         checkTimestamp: attemptTimestamp
       });
 
-      // تخطّي الأقفال الثقيلة عند عدم وجود دلتا: تحديث خفيف لـ POST_LOGS فقط
       if (preComputedDelta.deltaViews <= 0) {
         await query(
           `UPDATE ${Tables.POST_LOGS}
