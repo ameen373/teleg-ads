@@ -1,3 +1,4 @@
+// services/campaignViewsSettlementService.js
 import {
   CONFIG,
   TRANSACTION_TYPES,
@@ -19,6 +20,7 @@ import {
   BOT_TOKEN,
   VIEWS_CHECK_CHAT_ID,
   VIEWS_SYNC_BATCH_SIZE,
+  VIEWS_SYNC_CONFIG,
   TG_RATE_LIMIT_CONFIG,
   sanitizeEnvId
 } from "../config/envConfig.js";
@@ -34,15 +36,13 @@ import {
   parseNonNegativeIntSafe
 } from "./campaignTelegramViewsFetcher.js";
 
-const MAX_VIEWS_SYNC_BATCH_LIMIT = 6;
-const MIN_LOG_RESYNC_INTERVAL_MS = 15 * 60 * 1000;
 const BATCH_INTER_ITEM_DELAY_MS = Math.max(
   50,
   Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150)
 );
 const SYNC_TIME_BUDGET_MS = Math.max(
   8000,
-  Number(TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
+  Number(VIEWS_SYNC_CONFIG?.syncBudgetMs || TG_RATE_LIMIT_CONFIG.syncBudgetMs || 20000)
 );
 const SYNC_BUDGET_SAFETY_MARGIN_MS = 2000;
 
@@ -215,19 +215,31 @@ export async function syncViewsAndSettle() {
     return { syncedLogs: 0, status: "skipped", reason: "missing_views_check_chat_id" };
   }
 
-  const configuredBatch = Number(VIEWS_SYNC_BATCH_SIZE) || MAX_VIEWS_SYNC_BATCH_LIMIT;
-  const batchLimit = Math.min(MAX_VIEWS_SYNC_BATCH_LIMIT, Math.max(1, configuredBatch));
-  const candidatePoolLimit = Math.min(batchLimit * 2, batchLimit + 6);
+  const configuredBatch = Math.max(1, Math.floor(Number(VIEWS_SYNC_BATCH_SIZE) || 10));
+  const maxBatchLimit = Math.max(
+    configuredBatch,
+    Math.floor(Number(VIEWS_SYNC_CONFIG?.maxBatchSize) || configuredBatch)
+  );
+  const batchLimit = Math.min(maxBatchLimit, configuredBatch);
+  const minResyncIntervalMs = Math.max(
+    15000,
+    Number(VIEWS_SYNC_CONFIG?.minIntervalMs || config.liveStatsSyncIntervalMs || 60000)
+  );
+  const candidatePoolLimit = Math.min(Math.max(batchLimit * 3, batchLimit + 8), 60);
 
   let logsRes;
   try {
     logsRes = await query(
-      `SELECT id, campaign_id, channel_id, chat_id, message_id, views, earned_usd, status, extra, updated_at
-       FROM ${Tables.POST_LOGS}
-       WHERE status = 'published'
-         AND message_id IS NOT NULL
-         AND BTRIM(message_id::text) <> ''
-       ORDER BY updated_at ASC NULLS FIRST
+      `SELECT pl.id, pl.campaign_id, pl.channel_id, pl.chat_id, pl.message_id, pl.views, pl.earned_usd,
+              pl.status, pl.extra, pl.updated_at, pl.created_at
+       FROM ${Tables.POST_LOGS} pl
+       INNER JOIN ${Tables.CAMPAIGNS} c ON c.id = pl.campaign_id
+       WHERE pl.status = 'published'
+         AND pl.message_id IS NOT NULL
+         AND BTRIM(pl.message_id::text) <> ''
+         AND LOWER(COALESCE(c.status, '')) = 'active'
+         AND COALESCE(c.remaining_budget_usd, 0) > 0
+       ORDER BY pl.updated_at DESC NULLS LAST
        LIMIT $1`,
       [candidatePoolLimit]
     );
@@ -264,7 +276,18 @@ export async function syncViewsAndSettle() {
     .sort((a, b) => {
       const aChecked = toTimeMs(a.data.lastCheckedAt ?? a.data.lastViewSyncAt ?? 0);
       const bChecked = toTimeMs(b.data.lastCheckedAt ?? b.data.lastViewSyncAt ?? 0);
-      if (aChecked !== bChecked) return aChecked - bChecked;
+      const aNeverChecked = aChecked <= 0 ? 1 : 0;
+      const bNeverChecked = bChecked <= 0 ? 1 : 0;
+      if (aNeverChecked !== bNeverChecked) return bNeverChecked - aNeverChecked;
+
+      const aLagMs = aChecked > 0 ? Math.max(0, nowCheckMs - aChecked) : Number.MAX_SAFE_INTEGER;
+      const bLagMs = bChecked > 0 ? Math.max(0, nowCheckMs - bChecked) : Number.MAX_SAFE_INTEGER;
+      const aRecencyMs = toTimeMs(a.rawRow?.updated_at ?? a.rawRow?.created_at ?? 0);
+      const bRecencyMs = toTimeMs(b.rawRow?.updated_at ?? b.rawRow?.created_at ?? 0);
+
+      const aPriority = aLagMs * 0.7 + (aRecencyMs / 1000) * 0.3;
+      const bPriority = bLagMs * 0.7 + (bRecencyMs / 1000) * 0.3;
+      if (bPriority !== aPriority) return bPriority - aPriority;
       return String(a.data.id || "").localeCompare(String(b.data.id || ""));
     })
     .slice(0, batchLimit);
@@ -281,7 +304,17 @@ export async function syncViewsAndSettle() {
     if (exhaustedCampaignIds.has(campaignId)) continue;
 
     const lastCheckedMs = toTimeMs(log.lastCheckedAt ?? log.lastViewSyncAt ?? 0);
-    if (lastCheckedMs > 0 && nowCheckMs - lastCheckedMs < MIN_LOG_RESYNC_INTERVAL_MS) {
+    const prevExtraForCheck = parseJsonSafe(log.extra, {});
+    const unavailableStreak = parseNonNegativeIntSafe(prevExtraForCheck.viewsUnavailableCount) ?? 0;
+    const effectiveMinIntervalMs =
+      unavailableStreak > 0
+        ? Math.min(
+            minResyncIntervalMs * 4,
+            Math.round(minResyncIntervalMs * Math.pow(1.5, Math.min(unavailableStreak, 4)))
+          )
+        : minResyncIntervalMs;
+
+    if (lastCheckedMs > 0 && nowCheckMs - lastCheckedMs < effectiveMinIntervalMs) {
       skippedRecentOrCooldownLogs += 1;
       continue;
     }
