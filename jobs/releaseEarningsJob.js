@@ -1,3 +1,4 @@
+// jobs/releaseEarningsJob.js
 import cron from "node-cron";
 import {
   CONFIG,
@@ -26,8 +27,7 @@ import { sendSystemNotification } from "../bot/botNotifications.js";
 import { fetchTelegramChannelSnapshot } from "../services/channelService.js";
 import {
   dispatchCampaign,
-  syncViewsAndSettle,
-  settleViewsForScope
+  syncViewsAndSettle
 } from "../services/campaignService.js";
 import { releaseMatureEarningsForUser } from "../services/walletService.js";
 import { runChannelsSyncJob } from "./syncChannelsJob.js";
@@ -36,24 +36,24 @@ const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
 const HARD_MIN_INTERVAL_MS = Math.max(
-  5000,
-  Number(VIEWS_SYNC_CONFIG?.minIntervalMs || config.liveStatsSyncIntervalMs || 15000)
+  15000,
+  Number(VIEWS_SYNC_CONFIG?.minIntervalMs || config.liveStatsSyncIntervalMs || 60 * 1000)
 );
 const CRON_MIN_COOLDOWN_MS = Math.max(
-  5000,
+  15000,
   Math.min(
     HARD_MIN_INTERVAL_MS,
-    Number(TG_RATE_LIMIT_CONFIG?.cronMinCooldownMs || 10000)
+    Number(TG_RATE_LIMIT_CONFIG?.cronMinCooldownMs || 45 * 1000)
   )
 );
-const PASSIVE_LOCK_STALE_MS = 45 * 1000;
+const PASSIVE_LOCK_STALE_MS = 60 * 1000;
 const CHANNELS_QUERY_LIMIT = 25;
 const SCHEDULED_CAMPAIGNS_QUERY_LIMIT = 25;
 const PENDING_REWARDS_QUERY_LIMIT = 25;
 const CHANNEL_BATCH_SIZE = 10;
 const CHANNEL_BATCH_DELAY_MS = Math.min(
-  200,
-  Math.max(80, Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 120))
+  250,
+  Math.max(100, Number(TG_RATE_LIMIT_CONFIG.batchDelayMs || 150))
 );
 const CHANNEL_RECHECK_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CHANNEL_PERMISSIONS_JOB_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -65,12 +65,12 @@ const CYCLE_TIME_BUDGET_MS = Math.min(
   )
 );
 const PASSIVE_CAMPAIGN_SYNC_BUDGET_MS = Math.min(
-  15000,
-  Math.max(6000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.72))
+  14000,
+  Math.max(5000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.65))
 );
 const FULL_CYCLE_DEADLINE_MS = Math.min(
-  28000,
-  Math.max(16000, CYCLE_TIME_BUDGET_MS + 4000)
+  27000,
+  Math.max(15000, CYCLE_TIME_BUDGET_MS + 4000)
 );
 
 let inMemoryLastSyncAt = 0;
@@ -818,16 +818,11 @@ async function hasDuePassiveWork(nowIso) {
 }
 
 export async function runFullMonitoringCycle(options = {}) {
-  const scopedCampaignId = options?.campaignId ? String(options.campaignId).trim() : null;
-  const scopedChannelId = options?.channelId ? String(options.channelId).trim() : null;
-  const isScoped = Boolean(scopedCampaignId || scopedChannelId);
-
-  if (!isScoped && activeFullCyclePromise) {
+  if (activeFullCyclePromise) {
     return activeFullCyclePromise;
   }
 
   const lightViewsOnly = Boolean(options?.lightViewsOnly);
-  const forceSettlement = Boolean(options?.force);
   const cycleStartedAt = Date.now();
   const prevLockState = await readMonitoringLockState(cycleStartedAt);
   const prevChannelSyncAt = Math.max(
@@ -835,18 +830,16 @@ export async function runFullMonitoringCycle(options = {}) {
     prevLockState.ok ? prevLockState.lastChannelSyncAt : 0
   );
 
-  if (!isScoped) {
-    await upsertMonitoringLockSafely(
-      {
-        lastRunAt: inMemoryLastSyncAt || cycleStartedAt,
-        lastChannelSyncAt: prevChannelSyncAt,
-        startedAt: cycleStartedAt,
-        mode: lightViewsOnly ? "minute_views_sync" : "full_cycle"
-      },
-      cycleStartedAt,
-      true
-    );
-  }
+  await upsertMonitoringLockSafely(
+    {
+      lastRunAt: inMemoryLastSyncAt || cycleStartedAt,
+      lastChannelSyncAt: prevChannelSyncAt,
+      startedAt: cycleStartedAt,
+      mode: lightViewsOnly ? "minute_views_sync" : "full_cycle"
+    },
+    cycleStartedAt,
+    true
+  );
 
   const cyclePromise = (async () => {
     const deadlineAt = cycleStartedAt + FULL_CYCLE_DEADLINE_MS;
@@ -854,7 +847,6 @@ export async function runFullMonitoringCycle(options = {}) {
 
     let channelsSyncResult = null;
     const shouldRunChannelsSync =
-      !isScoped &&
       !lightViewsOnly &&
       (Boolean(options?.forceChannelsSync) ||
         prevChannelSyncAt <= 0 ||
@@ -864,7 +856,7 @@ export async function runFullMonitoringCycle(options = {}) {
       try {
         channelsSyncResult = await runWithBudget(
           runChannelsSyncJob({ forceAll: false }),
-          Math.min(6000, Math.floor(FULL_CYCLE_DEADLINE_MS * 0.25)),
+          Math.min(7000, Math.floor(FULL_CYCLE_DEADLINE_MS * 0.28)),
           "channels_sync"
         );
         if (channelsSyncResult && !channelsSyncResult.timedOut) {
@@ -886,21 +878,11 @@ export async function runFullMonitoringCycle(options = {}) {
     };
     if (!isBudgetExhausted()) {
       try {
-        const remainingMs = Math.max(5000, deadlineAt - Date.now() - 2000);
-        const budgetForSettle = Math.min(CYCLE_TIME_BUDGET_MS, remainingMs);
-        const settlePromise = isScoped
-          ? settleViewsForScope({
-              campaignId: scopedCampaignId,
-              channelId: scopedChannelId,
-              budgetMs: budgetForSettle,
-              force: forceSettlement
-            })
-          : syncViewsAndSettle();
-
+        const remainingMs = Math.max(5000, deadlineAt - Date.now() - 2500);
         const outcome = await runWithBudget(
-          settlePromise,
-          budgetForSettle,
-          isScoped ? "settle_views_scoped" : "sync_views_and_settle"
+          syncViewsAndSettle(),
+          Math.min(CYCLE_TIME_BUDGET_MS, remainingMs),
+          "sync_views_and_settle"
         );
         if (outcome && !outcome.timedOut) {
           settleResult = outcome;
@@ -921,7 +903,7 @@ export async function runFullMonitoringCycle(options = {}) {
     }
 
     let schedResult = { activatedCount: 0 };
-    if (!isScoped && !isBudgetExhausted()) {
+    if (!isBudgetExhausted()) {
       try {
         schedResult = await activateDueScheduledCampaigns();
       } catch (schedErr) {
@@ -933,7 +915,7 @@ export async function runFullMonitoringCycle(options = {}) {
     }
 
     let releaseResult = { releasedUsersCount: 0, releasedHoldsCount: 0 };
-    if (!isScoped && !isBudgetExhausted()) {
+    if (!isBudgetExhausted()) {
       try {
         releaseResult = await releaseAllDueMatureEarnings();
       } catch (relErr) {
@@ -945,7 +927,7 @@ export async function runFullMonitoringCycle(options = {}) {
     }
 
     let rewardResult = { unlockedCount: 0 };
-    if (!isScoped && !isBudgetExhausted()) {
+    if (!isBudgetExhausted()) {
       try {
         rewardResult = await unlockExhaustedCampaignBudgetRewards();
       } catch (rewErr) {
@@ -958,20 +940,17 @@ export async function runFullMonitoringCycle(options = {}) {
 
     const completedAt = Date.now();
     inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, completedAt);
-
-    if (!isScoped) {
-      await upsertMonitoringLockSafely(
-        {
-          lastRunAt: completedAt,
-          lastChannelSyncAt: Math.max(inMemoryLastChannelSyncAt, prevChannelSyncAt),
-          startedAt: cycleStartedAt,
-          completedAt,
-          mode: lightViewsOnly ? "minute_views_sync" : "full_cycle"
-        },
+    await upsertMonitoringLockSafely(
+      {
+        lastRunAt: completedAt,
+        lastChannelSyncAt: Math.max(inMemoryLastChannelSyncAt, prevChannelSyncAt),
+        startedAt: cycleStartedAt,
         completedAt,
-        false
-      );
-    }
+        mode: lightViewsOnly ? "minute_views_sync" : "full_cycle"
+      },
+      completedAt,
+      false
+    );
 
     return {
       checkedChannels: channelsSyncResult?.processed || 0,
@@ -987,55 +966,36 @@ export async function runFullMonitoringCycle(options = {}) {
       unlockedRewardsCount: rewardResult?.unlockedCount || 0
     };
   })().finally(async () => {
-    if (!isScoped && activeFullCyclePromise === cyclePromise) {
+    if (activeFullCyclePromise === cyclePromise) {
       activeFullCyclePromise = null;
     }
   });
 
-  if (!isScoped) {
-    activeFullCyclePromise = cyclePromise;
-  }
+  activeFullCyclePromise = cyclePromise;
   return cyclePromise;
 }
 
-async function executePassiveCycleBody(
-  now,
-  includeChannelPermissions,
-  force,
-  campaignId = null,
-  channelId = null
-) {
-  const isScoped = Boolean(campaignId || channelId);
-  if (!isScoped) {
-    inMemoryCycleStartedAt = now;
-    await upsertMonitoringLockSafely(
-      {
-        lastRunAt: inMemoryLastSyncAt || now,
-        lastChannelSyncAt: inMemoryLastChannelSyncAt,
-        startedAt: now,
-        forced: Boolean(force),
-        mode: "passive"
-      },
-      now,
-      true
-    );
-  }
+async function executePassiveCycleBody(now, includeChannelPermissions, force) {
+  inMemoryCycleStartedAt = now;
+
+  await upsertMonitoringLockSafely(
+    {
+      lastRunAt: inMemoryLastSyncAt || now,
+      lastChannelSyncAt: inMemoryLastChannelSyncAt,
+      startedAt: now,
+      forced: Boolean(force),
+      mode: "passive"
+    },
+    now,
+    true
+  );
 
   try {
     let syncedLogs = 0;
     let unavailableViewLogs = 0;
     try {
-      const settlePromise = isScoped
-        ? settleViewsForScope({
-            campaignId,
-            channelId,
-            budgetMs: PASSIVE_CAMPAIGN_SYNC_BUDGET_MS,
-            force: Boolean(force)
-          })
-        : syncViewsAndSettle();
-
       const syncOutcome = await runWithBudget(
-        settlePromise,
+        syncViewsAndSettle(),
         PASSIVE_CAMPAIGN_SYNC_BUDGET_MS,
         "passive_campaign_sync"
       );
@@ -1050,15 +1010,10 @@ async function executePassiveCycleBody(
       );
     }
 
-    const [releaseOutcome, schedOutcome] = isScoped
-      ? [
-          { status: "fulfilled", value: { releasedUsersCount: 0 } },
-          { status: "fulfilled", value: { activatedCount: 0 } }
-        ]
-      : await Promise.allSettled([
-          releaseAllDueMatureEarnings(),
-          activateDueScheduledCampaigns()
-        ]);
+    const [releaseOutcome, schedOutcome] = await Promise.allSettled([
+      releaseAllDueMatureEarnings(),
+      activateDueScheduledCampaigns()
+    ]);
 
     const releaseResult =
       releaseOutcome.status === "fulfilled"
@@ -1070,11 +1025,11 @@ async function executePassiveCycleBody(
         : { activatedCount: 0 };
 
     let checkedChannels = 0;
-    if (!isScoped && includeChannelPermissions) {
+    if (includeChannelPermissions) {
       try {
         const permOutcome = await runWithBudget(
           monitorAllChannelsPermissions(),
-          Math.min(7000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.35)),
+          Math.min(8000, Math.floor(CYCLE_TIME_BUDGET_MS * 0.4)),
           "passive_channel_permissions"
         );
         if (permOutcome && !permOutcome.timedOut) {
@@ -1092,20 +1047,18 @@ async function executePassiveCycleBody(
     const finishedAt = Date.now();
     inMemoryLastSyncAt = Math.max(inMemoryLastSyncAt, finishedAt);
 
-    if (!isScoped) {
-      await upsertMonitoringLockSafely(
-        {
-          lastRunAt: finishedAt,
-          lastChannelSyncAt: inMemoryLastChannelSyncAt,
-          startedAt: now,
-          completedAt: finishedAt,
-          forced: Boolean(force),
-          mode: "passive"
-        },
-        finishedAt,
-        false
-      );
-    }
+    await upsertMonitoringLockSafely(
+      {
+        lastRunAt: finishedAt,
+        lastChannelSyncAt: inMemoryLastChannelSyncAt,
+        startedAt: now,
+        completedAt: finishedAt,
+        forced: Boolean(force),
+        mode: "passive"
+      },
+      finishedAt,
+      false
+    );
 
     return {
       ok: true,
@@ -1127,34 +1080,15 @@ async function executePassiveCycleBody(
       error: err?.message || String(err)
     };
   } finally {
-    if (!isScoped) {
-      inMemoryCycleStartedAt = 0;
-    }
+    inMemoryCycleStartedAt = 0;
   }
 }
 
 export async function triggerPassiveMonitoringIfDue({
   includeChannelPermissions = false,
   minIntervalMs = HARD_MIN_INTERVAL_MS,
-  force = false,
-  campaignId = null,
-  channelId = null
+  force = false
 } = {}) {
-  const cleanCampaignId = campaignId ? String(campaignId).trim() : null;
-  const cleanChannelId = channelId ? String(channelId).trim() : null;
-  const isScoped = Boolean(cleanCampaignId || cleanChannelId);
-  const now = Date.now();
-
-  if (isScoped) {
-    return executePassiveCycleBody(
-      now,
-      false,
-      Boolean(force),
-      cleanCampaignId,
-      cleanChannelId
-    );
-  }
-
   if (activePassiveRunPromise) {
     if (!force) {
       return { ok: true, status: "coalesced_in_flight", reason: "cycle_already_running" };
@@ -1166,8 +1100,9 @@ export async function triggerPassiveMonitoringIfDue({
     }
   }
 
+  const now = Date.now();
   const effectiveIntervalMs = Math.max(
-    5000,
+    15000,
     Number(minIntervalMs) || HARD_MIN_INTERVAL_MS
   );
 
@@ -1237,16 +1172,6 @@ export const cronSyncHandler = asyncHandler(async (req, res) => {
       platform: "TG Ads",
       skipped: true,
       reason: "remote_cycle_active",
-      timestamp: now
-    });
-  }
-
-  if (!forced && lockState.ok && lockState.lastRunAt > 0 && now - lockState.lastRunAt < CRON_MIN_COOLDOWN_MS) {
-    return res.json({
-      ok: true,
-      platform: "TG Ads",
-      skipped: true,
-      reason: "cron_cooldown_active",
       timestamp: now
     });
   }
