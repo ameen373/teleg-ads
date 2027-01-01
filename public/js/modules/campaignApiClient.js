@@ -139,10 +139,12 @@ export async function toggleFavoriteChannelRequest(apiService, userId, channelId
 }
 
 export async function fetchWalletOverviewRequest(apiService, userId) {
+  const cleanUserId = String(userId ?? "").trim();
+  if (!cleanUserId) return null;
   if (typeof apiService?.fetchWalletOverview === "function") {
-    return apiService.fetchWalletOverview(userId, "", FORCE_SYNC_OPTIONS);
+    return apiService.fetchWalletOverview(cleanUserId, "", FORCE_SYNC_OPTIONS);
   }
-  return requestApi(`/wallet/overview?userId=${encodeURIComponent(userId)}&forceSync=1`);
+  return requestApi(`/wallet/overview?userId=${encodeURIComponent(cleanUserId)}&forceSync=1`);
 }
 
 export async function fetchLiveStatsRequest(apiService, userId) {
