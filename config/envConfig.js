@@ -171,6 +171,44 @@ const viewsSyncBatchSize = Math.max(
   Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_BATCH_SIZE, 10))
 );
 
+const viewsSyncMaxBatchSize = Math.max(
+  viewsSyncBatchSize,
+  Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_MAX_BATCH_SIZE, viewsSyncBatchSize))
+);
+
+const viewsSyncMinIntervalSec = Math.max(
+  15,
+  Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_MIN_INTERVAL_SEC, 60))
+);
+
+const viewsSyncCooldownSec = Math.max(
+  15,
+  Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_COOLDOWN_SEC, 60))
+);
+
+const viewsSync429BackoffSec = Math.max(
+  15,
+  Math.floor(parsePositiveNumberEnv(process.env.VIEWS_SYNC_429_BACKOFF_SEC, 90))
+);
+
+const vercelFunctionBudgetCapMs = IS_VERCEL ? 25000 : 28000;
+const syncBudgetMs = Math.min(
+  vercelFunctionBudgetCapMs,
+  parsePositiveNumberEnv(process.env.SYNC_BUDGET_MS, 20000)
+);
+
+export const VIEWS_SYNC_CONFIG = {
+  batchSize: viewsSyncBatchSize,
+  maxBatchSize: viewsSyncMaxBatchSize,
+  minIntervalSec: viewsSyncMinIntervalSec,
+  minIntervalMs: viewsSyncMinIntervalSec * 1000,
+  cooldownSec: viewsSyncCooldownSec,
+  cooldownMs: viewsSyncCooldownSec * 1000,
+  rateLimitBackoffSec: viewsSync429BackoffSec,
+  rateLimitBackoffMs: viewsSync429BackoffSec * 1000,
+  syncBudgetMs
+};
+
 export const config = {
   platformName: PLATFORM_NAME,
   env: NODE_ENV,
@@ -221,6 +259,11 @@ export const config = {
   cronSchedule: CRON_SCHEDULE,
   viewsCheckChatId: VIEWS_CHECK_CHAT_ID,
   viewsSyncBatchSize,
+  viewsSyncMaxBatchSize,
+  viewsSyncMinIntervalSec,
+  viewsSyncCooldownSec,
+  viewsSync429BackoffSec,
+  viewsSyncConfig: VIEWS_SYNC_CONFIG,
   initDataMaxAgeSeconds: parsePositiveNumberEnv(
     process.env.INIT_DATA_MAX_AGE_SECONDS,
     86400
@@ -228,6 +271,7 @@ export const config = {
   jsonBodyLimit: stripWrappingQuotes(process.env.JSON_BODY_LIMIT) || "25mb",
   autoSyncIntervalMs: AUTO_SYNC_INTERVAL_MS,
   liveStatsSyncIntervalMs: LIVE_STATS_SYNC_INTERVAL_MS,
+  syncBudgetMs,
   db: dbConfig
 };
 
@@ -253,7 +297,7 @@ export const TG_RATE_LIMIT_CONFIG = {
     Math.floor(parsePositiveNumberEnv(process.env.TG_CACHE_MAX_ENTRIES, 2000))
   ),
   batchDelayMs: parseNonNegativeNumberEnv(process.env.TG_BATCH_DELAY_MS, 150),
-  syncBudgetMs: parsePositiveNumberEnv(process.env.SYNC_BUDGET_MS, 20000)
+  syncBudgetMs
 };
 
 export function isUserAdmin(uid) {
@@ -281,12 +325,25 @@ export function validateCronAndSyncEnv() {
     }
   }
 
+  if (viewsSyncMaxBatchSize < viewsSyncBatchSize) {
+    warnings.push("VIEWS_SYNC_MAX_BATCH_SIZE (clamped to batchSize)");
+  }
+
+  if (syncBudgetMs >= 30000 && IS_VERCEL) {
+    warnings.push("SYNC_BUDGET_MS (capped under Vercel 30s limit)");
+  }
+
   return {
     ok: missing.length === 0,
     missing,
     warnings,
     viewsCheckChatIdConfigured: Boolean(VIEWS_CHECK_CHAT_ID),
     viewsSyncBatchSize: VIEWS_SYNC_BATCH_SIZE,
+    viewsSyncMaxBatchSize,
+    viewsSyncMinIntervalSec,
+    viewsSyncCooldownSec,
+    viewsSync429BackoffSec,
+    syncBudgetMs,
     cronSecretConfigured: Boolean(CRON_SECRET)
   };
 }
@@ -304,6 +361,11 @@ export function getEnvHealthSummary() {
     botUsername: BOT_USERNAME,
     hasViewsCheckChatId: Boolean(VIEWS_CHECK_CHAT_ID),
     viewsSyncBatchSize: VIEWS_SYNC_BATCH_SIZE,
+    viewsSyncMaxBatchSize,
+    viewsSyncMinIntervalSec,
+    viewsSyncCooldownSec,
+    viewsSync429BackoffSec,
+    syncBudgetMs,
     cronSchedule: CRON_SCHEDULE,
     cronSyncPath: CRON_SYNC_PATH,
     cronRunPath: CRON_RUN_PATH,
@@ -318,6 +380,7 @@ export function getEnvHealthSummary() {
 export const envConfig = {
   ...config,
   dbConfig,
+  viewsSync: VIEWS_SYNC_CONFIG,
   tgRateLimit: TG_RATE_LIMIT_CONFIG,
   isUserAdmin,
   validateCronAndSyncEnv,
