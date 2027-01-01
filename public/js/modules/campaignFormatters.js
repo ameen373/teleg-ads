@@ -65,7 +65,7 @@ export function renderCampaignMediaHtml(mediaType, mediaSrc, titleText = "") {
           src="${escapeHtml(safeSrc)}"
           controls
           preload="metadata"
-          style="display:block;width:100%;max-height:240px;border-radius:10px;object-fit:cover;background:#000;"
+          style="display:block;width:100%;max-height:220px;border-radius:10px;object-fit:cover;background:#000;"
         ></video>
       </div>
     `;
@@ -77,7 +77,7 @@ export function renderCampaignMediaHtml(mediaType, mediaSrc, titleText = "") {
         src="${escapeHtml(safeSrc)}"
         alt="${safeAlt}"
         loading="lazy"
-        style="display:block;width:100%;max-height:240px;border-radius:10px;object-fit:cover;"
+        style="display:block;width:100%;max-height:220px;border-radius:10px;object-fit:cover;"
         onerror="this.style.display='none';"
       />
     </div>
@@ -256,24 +256,28 @@ export function resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainin
 
 export function renderCampaignBudgetRewardBadgeHtml(c, totalBudget, spentBudget, remainingBudget) {
   const info = resolveBudgetRewardSummary(c, totalBudget, spentBudget, remainingBudget);
-  const completionLabel = info.budgetCompleted
-    ? safeTranslate("budgetConsumptionCompleted", "Budget consumption completed (100%)")
-    : safeTranslate("budgetConsumptionProgress", "Budget consumption: {pct}%", {
-        pct: info.completionPct
-      });
-  const expectedRewardLabel = safeTranslate("expectedBudgetRewardLabel", "Expected reward");
-  const atCompletionLabel = safeTranslate("atBudgetCompletionLabel", "upon full consumption");
+  const rewardLabel = safeTranslate("expectedBudgetRewardLabel", "Reward");
+  const pctText = `${info.completionPct.toFixed(1)}%`;
 
   return `
-    <div class="hint-text" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:4px;font-size:0.82rem;">
-      <span>
-        ${info.budgetCompleted ? "✅" : "⏳"} ${escapeHtml(completionLabel)} •
-        🎁 ${escapeHtml(expectedRewardLabel)}: <strong>${escapeHtml(String(info.rewardPercentage))}%</strong>
-        (<strong>$${info.rewardAmountUsd.toFixed(2)}</strong> ${escapeHtml(atCompletionLabel)})
-      </span>
-      <span class="status-pill ${escapeHtml(info.rewardBadgeClass)}" style="font-size:0.75rem;">
-        ${escapeHtml(info.rewardStatusLabel)}
-      </span>
+    <div class="tg-camp-progress-wrap" style="margin-top:10px;">
+      <div class="tg-camp-progress-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.78rem;margin-bottom:5px;">
+        <span style="opacity:0.85;">${escapeHtml(rewardLabel)} ${escapeHtml(String(info.rewardPercentage))}% · $${info.rewardAmountUsd.toFixed(2)}</span>
+        <span style="font-weight:600;direction:ltr;unicode-bidi:isolate;">${escapeHtml(pctText)}</span>
+      </div>
+      <div class="tg-camp-progress-track" style="height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden;">
+        <div class="tg-camp-progress-fill" style="height:100%;width:${escapeHtml(String(info.completionPct))}%;border-radius:999px;background:var(--primary,#0284c7);transition:width 0.25s ease;"></div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;">
+        <span class="status-pill ${escapeHtml(info.rewardBadgeClass)}" style="font-size:0.72rem;">
+          ${escapeHtml(info.rewardStatusLabel)}
+        </span>
+        ${
+          info.budgetCompleted
+            ? `<span style="font-size:0.74rem;opacity:0.8;">100%</span>`
+            : ""
+        }
+      </div>
     </div>
   `;
 }
