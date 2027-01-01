@@ -1,6 +1,8 @@
+// services/campaignTelegramViewsFetcher.js
 import {
   VIEWS_CHECK_CHAT_ID,
   TG_RATE_LIMIT_CONFIG,
+  VIEWS_SYNC_CONFIG,
   sanitizeEnvId
 } from "../config/envConfig.js";
 import {
@@ -18,8 +20,12 @@ const EMBED_USER_AGENT =
   "Mozilla/5.0 (compatible; TGAds-ViewsSync/1.0; +https://t.me)";
 
 const VIEW_CACHE_TTL_MS = Math.max(
-  60000,
-  Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000) * 4
+  45000,
+  Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000) * 2
+);
+const EMBED_CACHE_TTL_MS = Math.max(
+  25000,
+  Math.min(VIEW_CACHE_TTL_MS, Number(TG_RATE_LIMIT_CONFIG.cacheTtlMs || 30000))
 );
 const VIEW_CACHE_MAX_ENTRIES = Math.min(
   2500,
@@ -27,12 +33,22 @@ const VIEW_CACHE_MAX_ENTRIES = Math.min(
 );
 
 const viewFetchCache = new Map();
+const embedFetchCache = new Map();
 const viewCooldowns = new Map();
+const view429Strikes = new Map();
 const inFlightViewFetches = new Map();
 
 function sleepMs(ms) {
   const delay = Math.max(0, Number(ms) || 0);
   return new Promise((resolve) => setTimeout(resolve, delay));
+}
+
+function jitteredDelayMs(baseMs, jitterRatio = 0.25) {
+  const base = Math.max(0, Number(baseMs) || 0);
+  const ratio = Math.max(0, Math.min(0.6, Number(jitterRatio) || 0));
+  const spread = base * ratio;
+  const offset = (Math.random() * 2 - 1) * spread;
+  return Math.max(0, Math.round(base + offset));
 }
 
 function pruneBoundedMap(map, maxEntries, now = Date.now()) {
@@ -63,31 +79,63 @@ function recordViewCooldownFromError(key, err) {
   if (code !== 429 && !/429|too many requests|retry after/i.test(msg)) {
     return 0;
   }
+  const now = Date.now();
+  pruneBoundedMap(view429Strikes, VIEW_CACHE_MAX_ENTRIES, now);
+
+  const prevStrike = view429Strikes.get(key);
+  const strikes =
+    prevStrike && prevStrike.expiresAt > now ? Math.min(5, prevStrike.count + 1) : 1;
+  view429Strikes.set(key, {
+    count: strikes,
+    expiresAt: now + Math.max(120000, Number(VIEWS_SYNC_CONFIG?.rateLimitBackoffMs || 90000) * 2)
+  });
+
   const match = msg.match(/retry after (\d+)/i);
   const rawSec = Number(err?.retryAfter) || (match && match[1] ? Number(match[1]) : 0);
-  const clampedSec = Math.min(
-    Number(TG_RATE_LIMIT_CONFIG.maxRetryAfterSeconds || 60),
-    Math.max(Number(TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds || 2), rawSec || 5)
+  const baseBackoffSec = Math.max(
+    Number(TG_RATE_LIMIT_CONFIG.defaultRetryAfterSeconds || 2),
+    Number(VIEWS_SYNC_CONFIG?.rateLimitBackoffSec || 90)
   );
-  viewCooldowns.set(key, Date.now() + clampedSec * 1000);
-  pruneBoundedMap(viewCooldowns, VIEW_CACHE_MAX_ENTRIES);
-  return clampedSec;
+  const progressiveSec = Math.min(
+    Number(TG_RATE_LIMIT_CONFIG.maxRetryAfterSeconds || 60),
+    Math.max(rawSec || 0, Math.round(baseBackoffSec * Math.pow(1.4, strikes - 1)))
+  );
+  const jitteredSec = Math.max(
+    1,
+    Math.round(jitteredDelayMs(progressiveSec * 1000, 0.2) / 1000)
+  );
+
+  viewCooldowns.set(key, now + jitteredSec * 1000);
+  pruneBoundedMap(viewCooldowns, VIEW_CACHE_MAX_ENTRIES, now);
+  return jitteredSec;
 }
 
-function getCachedViewResult(key) {
+function clearView429Strikes(key) {
+  view429Strikes.delete(key);
+}
+
+function getCachedEntry(map, key) {
   const now = Date.now();
-  pruneBoundedMap(viewFetchCache, VIEW_CACHE_MAX_ENTRIES, now);
-  const entry = viewFetchCache.get(key);
+  pruneBoundedMap(map, VIEW_CACHE_MAX_ENTRIES, now);
+  const entry = map.get(key);
   if (!entry || entry.expiresAt <= now) return null;
   return entry.value;
 }
 
-function setCachedViewResult(key, value) {
-  viewFetchCache.set(key, {
+function setCachedEntry(map, key, value, ttlMs) {
+  map.set(key, {
     value,
-    expiresAt: Date.now() + VIEW_CACHE_TTL_MS
+    expiresAt: Date.now() + Math.max(1000, Number(ttlMs) || VIEW_CACHE_TTL_MS)
   });
-  pruneBoundedMap(viewFetchCache, VIEW_CACHE_MAX_ENTRIES);
+  pruneBoundedMap(map, VIEW_CACHE_MAX_ENTRIES);
+}
+
+function getCachedViewResult(key) {
+  return getCachedEntry(viewFetchCache, key);
+}
+
+function setCachedViewResult(key, value) {
+  setCachedEntry(viewFetchCache, key, value, VIEW_CACHE_TTL_MS);
 }
 
 export function parseNonNegativeIntSafe(rawValue) {
@@ -154,9 +202,7 @@ function extractViewsFromEmbedHtml(htmlText) {
     }
   }
 
-  const dataViewsMatch = htmlText.match(
-    /data-views=["']([^"']+)["']/i
-  );
+  const dataViewsMatch = htmlText.match(/data-views=["']([^"']+)["']/i);
   if (dataViewsMatch && dataViewsMatch[1]) {
     const parsed = parseFormattedViewsCount(dataViewsMatch[1]);
     if (parsed !== null) {
@@ -168,6 +214,12 @@ function extractViewsFromEmbedHtml(htmlText) {
 }
 
 async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId, safeChatId) {
+  const embedCacheKey = `${cleanUsername.toLowerCase()}:${numericMessageId}`;
+  const cachedEmbed = getCachedEntry(embedFetchCache, embedCacheKey);
+  if (cachedEmbed) {
+    return cachedEmbed;
+  }
+
   const embedUrl = `https://t.me/${cleanUsername}/${numericMessageId}?embed=1`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), EMBED_VIEWS_FETCH_TIMEOUT_MS);
@@ -188,7 +240,11 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
     }
 
     const htmlBody = await res.text();
-    return extractViewsFromEmbedHtml(htmlBody);
+    const parsed = extractViewsFromEmbedHtml(htmlBody);
+    if (parsed && parsed.views !== null) {
+      setCachedEntry(embedFetchCache, embedCacheKey, parsed, EMBED_CACHE_TTL_MS);
+    }
+    return parsed;
   } catch (err) {
     console.warn(
       `[TG Ads embed views non-blocking warning] (log=${safeLogId}, chat=${safeChatId}, msg=${numericMessageId}):`,
@@ -337,10 +393,30 @@ export async function fetchForwardedMessageViews(
 
   const fetchTask = (async () => {
     const cleanUsername = sanitizeChannelUsernameForEmbed(channelUsername);
-    const canTryEmbedFallback =
+    const canTryEmbedFirst =
       Boolean(cleanUsername) &&
       Number.isSafeInteger(normalizedMessageId) &&
       normalizedMessageId > 0;
+
+    if (canTryEmbedFirst) {
+      const embedRes = await fetchEmbedMessageViews(
+        cleanUsername,
+        normalizedMessageId,
+        safeLogId,
+        safeChatId
+      );
+      if (embedRes && embedRes.views !== null) {
+        clearView429Strikes(cacheKey);
+        const result = {
+          views: embedRes.views,
+          deletedFromChannel: false,
+          sourceKind: embedRes.sourceKind || "embed_html",
+          reason: "ok"
+        };
+        setCachedViewResult(cacheKey, result);
+        return result;
+      }
+    }
 
     let lastTransientError = null;
 
@@ -356,6 +432,7 @@ export async function fetchForwardedMessageViews(
 
         const parsedViews = parseNonNegativeIntSafe(forwarded?.views);
         if (parsedViews !== null) {
+          clearView429Strikes(cacheKey);
           const result = {
             views: parsedViews,
             deletedFromChannel: false,
@@ -367,27 +444,8 @@ export async function fetchForwardedMessageViews(
         }
 
         if (attempt < MAX_FORWARD_VIEW_RETRIES) {
-          await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
+          await sleepMs(jitteredDelayMs(FORWARD_VIEW_RETRY_DELAY_MS, 0.3));
           continue;
-        }
-
-        if (canTryEmbedFallback) {
-          const embedRes = await fetchEmbedMessageViews(
-            cleanUsername,
-            normalizedMessageId,
-            safeLogId,
-            safeChatId
-          );
-          if (embedRes && embedRes.views !== null) {
-            const result = {
-              views: embedRes.views,
-              deletedFromChannel: false,
-              sourceKind: embedRes.sourceKind || "embed_html",
-              reason: "ok"
-            };
-            setCachedViewResult(cacheKey, result);
-            return result;
-          }
         }
 
         const unavailableResult = {
@@ -423,7 +481,7 @@ export async function fetchForwardedMessageViews(
 
         lastTransientError = detailedErr;
         if (attempt < MAX_FORWARD_VIEW_RETRIES) {
-          await sleepMs(FORWARD_VIEW_RETRY_DELAY_MS);
+          await sleepMs(jitteredDelayMs(FORWARD_VIEW_RETRY_DELAY_MS, 0.3));
           continue;
         }
 
