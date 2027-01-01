@@ -26,6 +26,5 @@ export {
 } from "./campaignTelegramViewsFetcher.js";
 
 export {
-  syncViewsAndSettle,
-  settleViewsForScope
+  syncViewsAndSettle
 } from "./campaignViewsSettlementService.js";
