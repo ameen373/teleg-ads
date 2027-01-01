@@ -26,7 +26,12 @@ import {
 } from "../config/envConfig.js";
 import { query, withTransaction, Tables } from "../config/neonConfig.js";
 import { sendSystemNotification } from "../bot/botNotifications.js";
-import { generateId, toTimeMs } from "./walletService.js";
+import {
+  generateId,
+  toTimeMs,
+  computeUnifiedDebitSplit,
+  formatFundingSplitTag
+} from "./walletService.js";
 import {
   removeCampaignPostsFromChannels,
   syncCampaignPublishedStats
@@ -62,7 +67,12 @@ function parseJsonSafe(rawValue, fallback = {}) {
   }
 }
 
-async function touchPostLogViewSyncTimestamps(logId, checkTimestamp, viewSyncReason = null, currentViewsValue = null) {
+async function touchPostLogViewSyncTimestamps(
+  logId,
+  checkTimestamp,
+  viewSyncReason = null,
+  currentViewsValue = null
+) {
   const res = await query(
     `SELECT id, views, status, extra FROM ${Tables.POST_LOGS} WHERE id = $1 LIMIT 1`,
     [logId]
@@ -579,6 +589,20 @@ export async function syncViewsAndSettle() {
         }
 
         const chData = mapChannelRow(chTxRes.rows[0]);
+        const advertiserId = String(campData.advertiserId || "").trim();
+
+        // قفل سجل المعلن للخصم اللحظي من رصيده الموحد
+        let advertiserData = null;
+        if (advertiserId) {
+          const advRes = await query(
+            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+            [advertiserId],
+            client
+          );
+          if (advRes.rows.length > 0) {
+            advertiserData = mapUserRow(advRes.rows[0]);
+          }
+        }
 
         const rewardCalc = calculateBudgetReward(
           totalCampaignBudget,
@@ -600,12 +624,22 @@ export async function syncViewsAndSettle() {
             ? BUDGET_REWARD_STATUS.CLAIMED
             : BUDGET_REWARD_STATUS.PENDING;
 
-        const advertiserId = String(campData.advertiserId || "").trim();
         const cpm = Math.max(0, Number(chData.cpmPrice ?? CONFIG.MIN_CPM_PRICE));
         const prevUnbilled = Math.max(0, Number(freshLogData.unbilledCostUsd || 0));
         const rawCharge = (deltaViews / 1000) * cpm + prevUnbilled;
         const desiredChargeableCost = roundMoney(rawCharge);
-        const chargeableCost = roundMoney(Math.min(latestRemaining, desiredChargeableCost));
+
+        // تحديد السقف المتاح للخصم: الأقل بين متبقي الحملة والرصيد الموحد للمعلن (إن وُجد)
+        let maxAffordableByAdvertiser = latestRemaining;
+        let debitSplit = null;
+        if (advertiserData) {
+          const availableUnified = computeUnifiedDebitSplit(advertiserData, latestRemaining).unifiedBalance;
+          maxAffordableByAdvertiser = Math.min(latestRemaining, availableUnified);
+        }
+
+        const chargeableCost = roundMoney(
+          Math.max(0, Math.min(maxAffordableByAdvertiser, desiredChargeableCost))
+        );
         const nextUnbilledCostUsd =
           chargeableCost > 0
             ? Math.max(0, Number((rawCharge - chargeableCost).toFixed(8)))
@@ -614,13 +648,17 @@ export async function syncViewsAndSettle() {
         const txPublisherId = String(chData.ownerId || "").trim();
         let publisherData = null;
         if (txPublisherId) {
-          const pubRes = await query(
-            `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-            [txPublisherId],
-            client
-          );
-          if (pubRes.rows.length > 0) {
-            publisherData = mapUserRow(pubRes.rows[0]);
+          if (txPublisherId === advertiserId && advertiserData) {
+            publisherData = advertiserData;
+          } else {
+            const pubRes = await query(
+              `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+              [txPublisherId],
+              client
+            );
+            if (pubRes.rows.length > 0) {
+              publisherData = mapUserRow(pubRes.rows[0]);
+            }
           }
         }
 
@@ -631,15 +669,21 @@ export async function syncViewsAndSettle() {
         if (chargeableCost > 0 && publisherData) {
           const refCandidate = publisherData.referredBy || publisherData.referredByPublisherId;
           if (refCandidate && String(refCandidate) !== txPublisherId) {
-            const refRes = await query(
-              `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
-              [String(refCandidate)],
-              client
-            );
-            if (refRes.rows.length > 0) {
-              referrerId = String(refCandidate);
-              referrerData = mapUserRow(refRes.rows[0]);
+            if (String(refCandidate) === advertiserId && advertiserData) {
+              referrerId = advertiserId;
+              referrerData = advertiserData;
               referralCommission = roundMoney(chargeableCost * config.referralCommissionRate);
+            } else {
+              const refRes = await query(
+                `SELECT * FROM ${Tables.USERS} WHERE telegram_user_id = $1 FOR UPDATE`,
+                [String(refCandidate)],
+                client
+              );
+              if (refRes.rows.length > 0) {
+                referrerId = String(refCandidate);
+                referrerData = mapUserRow(refRes.rows[0]);
+                referralCommission = roundMoney(chargeableCost * config.referralCommissionRate);
+              }
             }
           }
         }
@@ -666,9 +710,16 @@ export async function syncViewsAndSettle() {
               ? roundMoney(Math.max(0, latestRemaining - chargeableCost))
               : latestRemaining;
 
+        const advertiserOutOfFunds =
+          Boolean(advertiserData) &&
+          desiredChargeableCost > 0 &&
+          chargeableCost < desiredChargeableCost &&
+          maxAffordableByAdvertiser <= 0;
+
         const isNowExhausted =
           newRemainingBudget <= 0 ||
-          (totalCampaignBudget > 0 && nextSpent >= totalCampaignBudget);
+          (totalCampaignBudget > 0 && nextSpent >= totalCampaignBudget) ||
+          advertiserOutOfFunds;
 
         if (isNowExhausted) {
           budgetExhausted = true;
@@ -677,6 +728,7 @@ export async function syncViewsAndSettle() {
         const shouldUnlockReward =
           isNowExhausted &&
           totalCampaignBudget > 0 &&
+          nextSpent >= totalCampaignBudget &&
           rewardAmountUsd > 0 &&
           currentRewardStatus === BUDGET_REWARD_STATUS.PENDING;
 
@@ -688,6 +740,91 @@ export async function syncViewsAndSettle() {
           Number(freshLogData.settledAmount ?? freshLogRaw.earned_usd ?? 0)
         );
         const nextSettledAmount = roundMoney(prevSettledAmount + chargeableCost);
+
+        // خصم المعلن لحظياً من الرصيد الموحد وتسجيل معاملة الخصم
+        if (chargeableCost > 0 && advertiserData && advertiserId) {
+          debitSplit = computeUnifiedDebitSplit(advertiserData, chargeableCost);
+          const nextAdvTotalSpent = roundMoney((advertiserData.totalSpentUsd || 0) + chargeableCost);
+
+          const advTxId = generateId("tx");
+          const splitTag = formatFundingSplitTag(debitSplit.fromBalance, debitSplit.fromEarnings);
+          const advTxRec = createTransactionRecord({
+            id: advTxId,
+            userId: advertiserId,
+            userTelegramId: advertiserId,
+            walletType: "advertiser",
+            type: TRANSACTION_TYPES.CAMPAIGN_SPEND,
+            status: TRANSACTION_STATUS.COMPLETED,
+            amountUsd: chargeableCost,
+            feeUsd: 0,
+            netAmountUsd: chargeableCost,
+            campaignId: log.campaignId,
+            notes: `خصم مشاهدات (${deltaViews} مشاهدة) للحملة "${campData.title || log.campaignId}" ${splitTag}`,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+
+          await query(
+            `INSERT INTO ${Tables.TRANSACTIONS} (
+              id, user_id, wallet_type, type, status, amount_usd, fee_usd, net_amount_usd,
+              network, address, txid, campaign_id, reward_claim_id, from_user_id, notes,
+              created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::timestamptz, $17::timestamptz)`,
+            [
+              advTxRec.id,
+              advTxRec.userId,
+              advTxRec.walletType,
+              advTxRec.type,
+              advTxRec.status,
+              advTxRec.amountUsd,
+              advTxRec.feeUsd,
+              advTxRec.netAmountUsd,
+              advTxRec.network,
+              advTxRec.address,
+              advTxRec.txid,
+              advTxRec.campaignId,
+              advTxRec.rewardClaimId,
+              advTxRec.fromUserId,
+              advTxRec.notes,
+              nowIso,
+              nowIso
+            ],
+            client
+          );
+
+          // تحديث بيانات المعلن في الذاكرة إن كان هو نفسه الناشر أو المُحيل
+          advertiserData = {
+            ...advertiserData,
+            balanceUsd: debitSplit.nextBalance,
+            availableEarningsUsd: debitSplit.nextEarnings,
+            totalSpentUsd: nextAdvTotalSpent
+          };
+          if (publisherData && txPublisherId === advertiserId) {
+            publisherData = {
+              ...publisherData,
+              balanceUsd: debitSplit.nextBalance,
+              availableEarningsUsd: debitSplit.nextEarnings
+            };
+          }
+          if (referrerData && referrerId === advertiserId) {
+            referrerData = {
+              ...referrerData,
+              balanceUsd: debitSplit.nextBalance,
+              availableEarningsUsd: debitSplit.nextEarnings
+            };
+          }
+
+          await query(
+            `UPDATE ${Tables.USERS}
+             SET balance_usd = $2,
+                 available_earnings_usd = $3,
+                 total_spent_usd = $4,
+                 updated_at = $5::timestamptz
+             WHERE telegram_user_id = $1`,
+            [advertiserId, debitSplit.nextBalance, debitSplit.nextEarnings, nextAdvTotalSpent, nowIso],
+            client
+          );
+        }
 
         await query(
           `UPDATE ${Tables.POST_LOGS}
