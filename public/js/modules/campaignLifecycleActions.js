@@ -40,6 +40,40 @@ import {
 
 const LIVE_STATS_INTERVAL_MS = 15 * 1000;
 
+function computeCampaignsOverviewMetrics(campaigns = []) {
+  const list = Array.isArray(campaigns) ? campaigns : [];
+  let activeCount = 0;
+  let totalViews = 0;
+  let totalChannels = 0;
+  let totalBudget = 0;
+  let totalSpent = 0;
+  let totalRemaining = 0;
+
+  for (const c of list) {
+    if (String(c?.status || "").toLowerCase() === "active") activeCount += 1;
+    const budget = Number(c?.budgetUsd ?? c?.totalBudget ?? c?.budget ?? 0);
+    const rem = getCampaignRemainingUsd(c);
+    const spent = getCampaignSpentUsd(c);
+    totalBudget += Number.isFinite(budget) ? Math.max(0, budget) : 0;
+    totalRemaining += rem;
+    totalSpent += spent;
+    totalViews += getCampaignTotalViews(c);
+    totalChannels += getCampaignChannelsPublished(c);
+  }
+
+  const avgCpm = totalViews > 0 ? (totalSpent / totalViews) * 1000 : 0;
+  return {
+    totalCampaigns: list.length,
+    activeCount,
+    totalViews,
+    totalChannels,
+    totalBudget,
+    totalSpent,
+    totalRemaining,
+    avgCpm
+  };
+}
+
 export function createCampaignLifecycleController({
   apiService,
   ctxObj,
@@ -55,6 +89,57 @@ export function createCampaignLifecycleController({
   let liveStatsTimerId = null;
   let liveStatsVisibilityBound = false;
   let liveStatsEventBound = false;
+  let kpiSummaryEl = null;
+
+  function ensureKpiSummaryContainer() {
+    if (!myCampaignsListEl || !myCampaignsListEl.parentElement) return null;
+    if (kpiSummaryEl && kpiSummaryEl.isConnected) return kpiSummaryEl;
+
+    const existing = document.getElementById("tg-campaigns-kpi-summary");
+    if (existing) {
+      kpiSummaryEl = existing;
+      return kpiSummaryEl;
+    }
+
+    const el = document.createElement("div");
+    el.id = "tg-campaigns-kpi-summary";
+    el.className = "tg-kpi-grid";
+    el.style.cssText =
+      "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px;";
+    myCampaignsListEl.parentElement.insertBefore(el, myCampaignsListEl);
+    kpiSummaryEl = el;
+    return kpiSummaryEl;
+  }
+
+  function renderKpiSummary(campaigns) {
+    const container = ensureKpiSummaryContainer();
+    if (!container) return;
+
+    const m = computeCampaignsOverviewMetrics(campaigns);
+    const viewsLbl = escapeHtml(safeTranslate("viewsLabel", "Views"));
+    const spentLbl = escapeHtml(safeTranslate("spentBudgetLabel", "Spent"));
+    const remLbl = escapeHtml(safeTranslate("remainingBudgetLabel", "Remaining"));
+    const cpmLbl = escapeHtml(safeTranslate("avgCpmLabel", "Avg CPM"));
+
+    container.innerHTML = `
+      <div class="item-card" style="padding:10px 12px;margin:0;">
+        <div class="hint-text" style="font-size:0.74rem;">${viewsLbl}</div>
+        <strong style="font-size:1.05rem;direction:ltr;unicode-bidi:isolate;">${formatNumberEn(m.totalViews)}</strong>
+      </div>
+      <div class="item-card" style="padding:10px 12px;margin:0;">
+        <div class="hint-text" style="font-size:0.74rem;">${spentLbl}</div>
+        <strong style="font-size:1.05rem;direction:ltr;unicode-bidi:isolate;">$${m.totalSpent.toFixed(2)}</strong>
+      </div>
+      <div class="item-card" style="padding:10px 12px;margin:0;">
+        <div class="hint-text" style="font-size:0.74rem;">${remLbl}</div>
+        <strong style="font-size:1.05rem;direction:ltr;unicode-bidi:isolate;">$${m.totalRemaining.toFixed(2)}</strong>
+      </div>
+      <div class="item-card" style="padding:10px 12px;margin:0;">
+        <div class="hint-text" style="font-size:0.74rem;">${cpmLbl}</div>
+        <strong style="font-size:1.05rem;direction:ltr;unicode-bidi:isolate;">$${m.avgCpm.toFixed(2)}</strong>
+      </div>
+    `;
+  }
 
   function applyAdvertiserBalance(balance) {
     const num = Number(balance);
@@ -114,11 +199,13 @@ export function createCampaignLifecycleController({
     if (!myCampaignsListEl) return;
 
     const campaigns = getCampaignsCache();
-    const activeCount = campaigns.filter((c) => c?.status === "active").length;
+    const metrics = computeCampaignsOverviewMetrics(campaigns);
+    renderKpiSummary(campaigns);
+
     const badgeEl = document.getElementById("badge-campaigns");
     if (badgeEl) {
-      badgeEl.textContent = String(activeCount);
-      badgeEl.classList.toggle("hidden", activeCount === 0);
+      badgeEl.textContent = String(metrics.activeCount);
+      badgeEl.classList.toggle("hidden", metrics.activeCount === 0);
     }
 
     const statusFilter = getCampaignStatusFilter();
@@ -151,20 +238,21 @@ export function createCampaignLifecycleController({
     const channelsLabel = escapeHtml(safeTranslate("channelsLabel", "Channels"));
     const remainingLabel = escapeHtml(safeTranslate("remainingBudgetLabel", "Remaining"));
     const spentLabel = escapeHtml(safeTranslate("spentBudgetLabel", "Spent"));
+    const budgetLabel = escapeHtml(safeTranslate("budgetLabel", "Budget"));
     const openTargetBadgeText = escapeHtml(
       safeTranslate("openTargetingBadge", "Open Targeting")
     );
     const quickAdBadgeText = escapeHtml(safeTranslate("quick_ad_badge", "Quick Ad"));
-    const pauseBtnText = escapeHtml(safeTranslate("pauseCampaignBtn", "⏸️ Pause"));
+    const pauseBtnText = escapeHtml(safeTranslate("pauseCampaignBtn", "Pause"));
     const topupPlaceholder = escapeHtml(
-      safeTranslate("topupBudgetPlaceholder", "Add budget ($)")
+      safeTranslate("topupBudgetPlaceholder", "Add $")
     );
-    const resumeBtnText = escapeHtml(safeTranslate("resumeCampaignBtn", "▶️ Resume"));
+    const resumeBtnText = escapeHtml(safeTranslate("resumeCampaignBtn", "Resume"));
     const settleBtnText = escapeHtml(
-      safeTranslate("settleCampaignBtn", "🏁 End & Refund Remaining")
+      safeTranslate("settleCampaignBtn", "End & Refund")
     );
-    const editBtnText = escapeHtml(safeTranslate("editCampaignBtn", "✏️ Edit"));
-    const deleteBtnText = escapeHtml(safeTranslate("deleteCampaignBtn", "🗑️ Delete"));
+    const editBtnText = escapeHtml(safeTranslate("editCampaignBtn", "Edit"));
+    const deleteBtnText = escapeHtml(safeTranslate("deleteCampaignBtn", "Delete"));
     const defaultCampaignTitle = safeTranslate("defaultCampaignTitle", "Ad Campaign");
 
     myCampaignsListEl.innerHTML = filtered
@@ -179,6 +267,7 @@ export function createCampaignLifecycleController({
         const spentBudget = getCampaignSpentUsd(c);
         const totalViews = getCampaignTotalViews(c);
         const channelsPublished = getCampaignChannelsPublished(c);
+        const cpm = totalViews > 0 ? (spentBudget / totalViews) * 1000 : 0;
         const inferredMediaType = inferMediaTypeFromCampaign(c);
         const campaignMediaHtml = renderCampaignMediaHtml(
           inferredMediaType,
@@ -198,27 +287,44 @@ export function createCampaignLifecycleController({
         const canEdit = statusKey !== "completed";
 
         return `
-          <div class="item-card">
+          <div class="item-card tg-campaign-card">
             <div class="item-header" style="gap:10px;align-items:flex-start;">
               <div style="min-width:0;flex:1;">
-                <strong style="word-break:break-word;line-height:1.4;">${safeTitle}</strong>
-                ${isQuickAdCampaign(c) ? `<span class="pill" style="margin-inline-start:6px;font-size:0.72rem;">⚡ ${quickAdBadgeText}</span>` : ""}
+                <strong style="word-break:break-word;line-height:1.4;font-size:0.98rem;">${safeTitle}</strong>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
+                  ${isQuickAdCampaign(c) ? `<span class="pill" style="font-size:0.7rem;">${quickAdBadgeText}</span>` : ""}
+                  ${c?.openTargeting ? `<span class="pill" style="font-size:0.7rem;">${openTargetBadgeText}</span>` : ""}
+                </div>
               </div>
               <span class="status-pill status-${escapeHtml(statusKey)}" style="flex-shrink:0;">${statusLabel}</span>
             </div>
+
             ${campaignMediaHtml}
-            <p class="hint-text">
-              👁️ ${viewsLabel}: <strong>${formatNumberEn(totalViews)}</strong> |
-              📢 ${channelsLabel}: <strong>${formatNumberEn(channelsPublished)}</strong>
-            </p>
-            <p class="hint-text">
-              💰 ${remainingLabel}: <strong>$${remainingBudget.toFixed(2)}</strong> / $${totalBudget.toFixed(2)} |
-              💸 ${spentLabel}: <strong>$${spentBudget.toFixed(2)}</strong>
-              ${c?.openTargeting ? ` | 🌍 ${openTargetBadgeText}` : ""}
-            </p>
+
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(148,163,184,0.08);">
+              <div>
+                <div class="hint-text" style="font-size:0.72rem;">${viewsLabel}</div>
+                <strong style="font-size:0.9rem;direction:ltr;unicode-bidi:isolate;">${formatNumberEn(totalViews)}</strong>
+              </div>
+              <div>
+                <div class="hint-text" style="font-size:0.72rem;">${channelsLabel}</div>
+                <strong style="font-size:0.9rem;direction:ltr;unicode-bidi:isolate;">${formatNumberEn(channelsPublished)}</strong>
+              </div>
+              <div>
+                <div class="hint-text" style="font-size:0.72rem;">CPM</div>
+                <strong style="font-size:0.9rem;direction:ltr;unicode-bidi:isolate;">$${cpm.toFixed(2)}</strong>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;margin-top:8px;font-size:0.8rem;">
+              <span class="hint-text">${spentLabel}: <strong style="direction:ltr;unicode-bidi:isolate;">$${spentBudget.toFixed(2)}</strong></span>
+              <span class="hint-text">${remainingLabel}: <strong style="direction:ltr;unicode-bidi:isolate;">$${remainingBudget.toFixed(2)}</strong></span>
+              <span class="hint-text">${budgetLabel}: <strong style="direction:ltr;unicode-bidi:isolate;">$${totalBudget.toFixed(2)}</strong></span>
+            </div>
+
             ${budgetRewardHtml}
 
-            <div class="row-gap mt-8" style="flex-wrap:wrap;">
+            <div class="row-gap mt-10" style="flex-wrap:wrap;padding-top:8px;border-top:1px solid rgba(148,163,184,0.16);">
               ${
                 canPause
                   ? `<button class="secondary-btn btn-sm btn-pause-campaign" data-id="${safeId}" type="button">${pauseBtnText}</button>`
@@ -227,7 +333,7 @@ export function createCampaignLifecycleController({
               ${
                 canResume
                   ? `
-                    <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="${topupPlaceholder}" class="modern-input input-sm" style="max-width:130px;" />
+                    <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="${topupPlaceholder}" class="modern-input input-sm" style="max-width:96px;" />
                     <button class="primary-btn btn-sm btn-resume-campaign" data-id="${safeId}" type="button">${resumeBtnText}</button>
                   `
                   : ""
