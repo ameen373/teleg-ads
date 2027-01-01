@@ -190,7 +190,6 @@ async function fetchEmbedMessageViews(cleanUsername, numericMessageId, safeLogId
     const htmlBody = await res.text();
     return extractViewsFromEmbedHtml(htmlBody);
   } catch (err) {
-    // فشل التضمين (مثل AbortError) غير معطِّل للتسوية
     console.warn(
       `[TG Ads embed views non-blocking warning] (log=${safeLogId}, chat=${safeChatId}, msg=${numericMessageId}):`,
       err?.message || err
