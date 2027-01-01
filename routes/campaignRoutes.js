@@ -1,3 +1,4 @@
+// routes/campaignRoutes.js
 import express from "express";
 import {
   TRANSACTION_TYPES,
@@ -32,8 +33,7 @@ import {
   getAdvertiserBudgetRewards,
   syncCampaignPublishedStats,
   removeCampaignPostsFromChannels,
-  dispatchCampaign,
-  settleViewsForScope
+  dispatchCampaign
 } from "../services/campaignService.js";
 import { fetchQuickAdPreview } from "../services/quickAdPreviewService.js";
 import { buildQuickAdPayload } from "../services/quickAdFormatterService.js";
@@ -45,7 +45,7 @@ import {
 const router = express.Router();
 const CAMPAIGNS_LIST_LIMIT = 50;
 const POST_LOGS_PER_CAMPAIGN_LIMIT = 50;
-const SETTLE_SYNC_TIMEOUT_MS = 8500;
+const SETTLE_SYNC_TIMEOUT_MS = 8000;
 
 const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
@@ -476,42 +476,29 @@ async function refundAdvertiserWalletInTx({
   return refundTx;
 }
 
-async function runScopedCampaignSettlement(campaignId, { budgetMs = SETTLE_SYNC_TIMEOUT_MS, force = false } = {}) {
-  const cleanId = String(campaignId || "").trim();
-  if (!cleanId) return null;
-
+async function runScopedSettleCheckBeforeClose(campaignId) {
   let timerId = null;
   try {
-    return await Promise.race([
-      settleViewsForScope({
-        campaignId: cleanId,
-        budgetMs,
-        force
-      }),
+    await Promise.race([
+      query(
+        `SELECT COALESCE(SUM(earned_usd), 0) AS total_earned_usd,
+                COALESCE(SUM(views), 0) AS total_views
+         FROM ${Tables.POST_LOGS}
+         WHERE campaign_id = $1`,
+        [campaignId]
+      ),
       new Promise((resolve) => {
-        timerId = setTimeout(
-          () => resolve({ status: "timeout", syncedLogs: 0 }),
-          Math.max(1500, Number(budgetMs) || SETTLE_SYNC_TIMEOUT_MS)
-        );
+        timerId = setTimeout(resolve, SETTLE_SYNC_TIMEOUT_MS);
       })
     ]);
   } catch (err) {
     console.warn(
-      `[TG Ads scoped settlement warning] (${cleanId}):`,
+      `[TG Ads scoped settle check warning] (${campaignId}):`,
       err?.message || err
     );
-    return { status: "error", syncedLogs: 0 };
   } finally {
     if (timerId) clearTimeout(timerId);
   }
-}
-
-async function runScopedSettleCheckBeforeClose(campaignId) {
-  await runScopedCampaignSettlement(campaignId, {
-    budgetMs: SETTLE_SYNC_TIMEOUT_MS,
-    force: false
-  });
-  await syncCampaignPublishedStats(campaignId).catch(() => {});
 }
 
 async function updateQuickAdColumnsIfPresent(client, campaignId, data, contextLabel) {
@@ -639,7 +626,7 @@ router.get(
     }
 
     if (shouldRunExplicitSync(req)) {
-      await runScopedCampaignSettlement(campaignId, { budgetMs: 6000, force: false });
+      await triggerPassiveMonitoringIfDue({ force: true, includeChannelPermissions: false });
     }
 
     const campaignData = await fetchCampaignById(campaignId);
@@ -671,64 +658,12 @@ router.get(
   })
 );
 
-// تسوية محصورة لحملة واحدة عند الطلب الصريح
-router.post(
-  "/campaigns/:id/sync-settlement",
-  telegramAuthMiddleware,
-  asyncHandler(async (req, res) => {
-    const campaignId = (req.params.id || "").toString().trim();
-    if (!campaignId) {
-      return res.status(400).json({ error: "معرف الحملة مطلوب", platform: "TG Ads" });
-    }
-
-    const campaignData = await fetchCampaignById(campaignId);
-    if (!campaignData) {
-      return res.status(404).json({ error: "الحملة غير موجودة", platform: "TG Ads" });
-    }
-
-    const ownerId = String(campaignData.advertiserId || "").trim();
-    if (!req.isAdmin && ownerId !== req.uid) {
-      return res.status(403).json({ error: "غير مصرح لك بمزامنة هذه الحملة", platform: "TG Ads" });
-    }
-
-    const settlement = await runScopedCampaignSettlement(campaignId, {
-      budgetMs: SETTLE_SYNC_TIMEOUT_MS,
-      force: false
-    });
-    const [latestCampaign, publishedCount] = await Promise.all([
-      fetchCampaignById(campaignId),
-      syncCampaignPublishedStats(campaignId).catch(() => 0)
-    ]);
-
-    return res.json({
-      success: true,
-      platform: "TG Ads",
-      campaignId,
-      settlement,
-      campaign: latestCampaign
-        ? {
-            ...latestCampaign,
-            stats: {
-              ...(latestCampaign.stats || {}),
-              channelsPublished: publishedCount
-            }
-          }
-        : null
-    });
-  })
-);
-
-// قائمة الحملات السريعة (مع دعم التسوية المحصورة عند طلب المزامنة)
+// قائمة الحملات السريعة (بدون تشغيل مزامنة ثقيلة عند فتح الواجهة)
 router.get(
   "/campaigns",
   telegramAuthMiddleware,
   asyncHandler(async (req, res) => {
-    const explicitSync = shouldRunExplicitSync(req);
-    const scopedId = String(req.query?.campaignId || "").trim();
-
-    if (explicitSync && scopedId) {
-      await runScopedCampaignSettlement(scopedId, { budgetMs: 6500, force: false });
-    } else if (explicitSync) {
+    if (shouldRunExplicitSync(req)) {
       await triggerPassiveMonitoringIfDue({ force: true, includeChannelPermissions: false });
     }
 
@@ -1113,7 +1048,6 @@ router.patch(
     }
 
     if (String(nextStatus).toLowerCase() === "paused") {
-      await runScopedCampaignSettlement(campaignId, { budgetMs: 6000, force: false });
       await removeCampaignPostsFromChannels(campaignId, "paused");
     }
 
@@ -1716,7 +1650,6 @@ router.delete(
       return res.status(403).json({ error: "غير مصرح لك بحذف هذه الحملة", platform: "TG Ads" });
     }
 
-    await runScopedCampaignSettlement(campaignId, { budgetMs: 6000, force: false });
     await removeCampaignPostsFromChannels(campaignId, "deleted", true);
 
     const nowIso = new Date().toISOString();
