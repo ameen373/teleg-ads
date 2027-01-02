@@ -137,7 +137,6 @@ function resolveChannelAdminFlag(row, mapped) {
     const hasTrue = rowFlags.includes(true);
     const hasFalse = rowFlags.includes(false);
     if (hasTrue && hasFalse) {
-      // عند تعارض أعلام قديمة، لا نسقط القناة المعتمدة أو المؤكدة حديثاً
       if (
         status === "approved" ||
         permissionsVerified === true ||
@@ -169,10 +168,24 @@ function resolveChannelAdminFlag(row, mapped) {
   return status === "approved";
 }
 
-function createHttpError(statusCode, message, code = null) {
+function extractRetryAfterSeconds(err) {
+  const raw = err?.retry_after ?? err?.retryAfter ?? err?.parameters?.retry_after;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num >= 0) return Math.ceil(num);
+  const msg = String(err?.message || "");
+  const match = msg.match(/retry after (\d+)/i);
+  if (match && match[1]) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.ceil(parsed);
+  }
+  return null;
+}
+
+function createHttpError(statusCode, message, code = null, extra = {}) {
   const err = new Error(message);
   err.statusCode = statusCode;
   if (code) err.code = code;
+  Object.assign(err, extra);
   return err;
 }
 
@@ -181,11 +194,18 @@ function respondServiceError(res, err, fallbackMessage = "Request failed") {
     Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
       ? err.statusCode
       : 500;
+  const retryAfter = extractRetryAfterSeconds(err);
+  if (status === 429 && retryAfter !== null) {
+    res.setHeader("Retry-After", String(retryAfter));
+  }
+  const isMaintenance = status === 503 || err?.code === "MAINTENANCE_MODE" || err?.maintenance;
   return res.status(status).json({
     ok: false,
     platform: "TG Ads",
     error: err?.message || fallbackMessage,
     ...(err?.code ? { code: err.code } : {}),
+    ...(isMaintenance ? { maintenance: true } : {}),
+    ...(retryAfter !== null ? { retry_after: retryAfter, retryAfter } : {}),
     ...(err?.activeCampaignsCount !== undefined
       ? { activeCampaignsCount: err.activeCampaignsCount }
       : {}),
@@ -245,6 +265,8 @@ router.get(
     const detected = [];
     let botInfo = null;
     let botInfoChecked = false;
+    let rateLimited = false;
+    let maxRetryAfter = 0;
 
     for (const row of candRes.rows) {
       const data = mapChannelRow(row);
@@ -345,12 +367,23 @@ router.get(
                 nowTs
               ]
             );
+            clearChannelsCache(effectiveOwnerId);
           } catch (err) {
+            const retrySec = extractRetryAfterSeconds(err);
             const isRateLimit =
               err?.code === 429 || /429|too many requests|cooldown/i.test(String(err?.message || ""));
+            const isPrivateOrTransient =
+              /chat not found|channel not found|peer_id_invalid|bot was kicked|member list is inaccessible|forbidden|private|timeout|etimedout|econnreset|enotfound|fetch failed|503/i.test(
+                String(err?.message || "")
+              );
             lastSyncError = String(err?.message || "Sync failed").slice(0, 500);
-            syncStatus = isRateLimit ? syncStatus : "bot_removed";
-            if (!isRateLimit) {
+            if (isRateLimit) {
+              rateLimited = true;
+              if (retrySec !== null && retrySec > maxRetryAfter) {
+                maxRetryAfter = retrySec;
+              }
+            } else if (!isPrivateOrTransient) {
+              syncStatus = "bot_removed";
               if (
                 !allowedUnconfiguredStatuses.has(currentStatus) &&
                 currentStatus !== "permission_lost"
@@ -404,7 +437,25 @@ router.get(
       }
     }
 
-    res.json({ channels: detected, platform: "TG Ads" });
+    if (rateLimited && detected.length === 0 && forceRefresh) {
+      const retrySec = maxRetryAfter || 5;
+      res.setHeader("Retry-After", String(retrySec));
+      return res.status(429).json({
+        ok: false,
+        code: "RATE_LIMITED",
+        retry_after: retrySec,
+        retryAfter: retrySec,
+        error: `Rate limited by Telegram (429). Retry after ${retrySec}s.`,
+        channels: [],
+        platform: "TG Ads"
+      });
+    }
+
+    res.json({
+      channels: detected,
+      platform: "TG Ads",
+      ...(rateLimited ? { rateLimited: true, retry_after: maxRetryAfter || 5 } : {})
+    });
   })
 );
 
@@ -777,19 +828,22 @@ router.post(
         return res.json({ success: true, platform: "TG Ads", id: docId, channel: finalChannel });
       } catch (err) {
         const msg = String(err?.message || "");
+        const retrySec = extractRetryAfterSeconds(err);
         const isRateLimit = err?.code === 429 || /429|too many requests|cooldown/i.test(msg);
         if (isRateLimit) {
           return next(
             createHttpError(
               429,
               "تعذر التحقق من القناة مؤقتاً بسبب حد طلبات تيليجرام (429)؛ يرجى المحاولة مرة أخرى بعد قليل.",
-              "RATE_LIMITED"
+              "RATE_LIMITED",
+              retrySec !== null ? { retry_after: retrySec, retryAfter: retrySec } : {}
             )
           );
         }
         if (/chat not found|bot was kicked|member list is inaccessible|timeout|etimedout|econnreset|enotfound|fetch failed/i.test(msg)) {
           return res.status(503).json({
             ok: false,
+            maintenance: true,
             platform: "TG Ads",
             code: "TELEGRAM_SYNC_DELAYED",
             error:
@@ -913,6 +967,7 @@ router.post(
          WHERE id = $1`,
         [data.id, effectiveOwner, title, photoUrl, subscribers, nowTs]
       );
+      clearChannelsCache(effectiveOwner);
       return res.status(400).json({
         error: "يتم قبول القنوات العامة فقط التي تمتلك معرفاً عاماً (@username)",
         platform: "TG Ads"
@@ -950,6 +1005,7 @@ router.post(
           nowTs
         ]
       );
+      clearChannelsCache(effectiveOwner);
       return res.status(400).json({
         error: `يجب إضافة البوت @${BOT_USERNAME} كمسؤول بصلاحية النشر في القناة العامة أولاً`,
         platform: "TG Ads"
@@ -1028,6 +1084,7 @@ router.post(
     }
 
     invalidateChannelSnapshotCache(data.chatId || data.id, { clearTelegramCooldown: true });
+    clearChannelsCache(effectiveOwner);
     clearChannelsCache(req.uid);
     res.json({ success: true, platform: "TG Ads", channel: updatedData });
   })
