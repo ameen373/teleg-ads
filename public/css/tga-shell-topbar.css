@@ -1,0 +1,194 @@
+/* =========================================================
+   5. GLASSMORPHISM & LAYOUT WRAPPERS
+   ========================================================= */
+.glass-panel {
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-md);
+  color: var(--text-main);
+}
+
+.container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.app-shell {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 12px;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.app-wrapper {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-bottom: calc(114px + env(safe-area-inset-bottom));
+}
+
+.viewport {
+  padding: 18px 16px;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.main-content {
+  padding: 24px 16px 56px;
+  min-width: 0;
+  width: 100%;
+}
+
+/* =========================================================
+   6. TOP BARS, NAVIGATION TABS & HEADER CONTROLS
+   ========================================================= */
+.top-bar,
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-topbar);
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: none !important;
+  border-bottom: none !important;
+  box-shadow: none !important;
+}
+
+.top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 18px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  color: var(--text-main);
+}
+
+.topbar {
+  color: var(--text-main);
+}
+
+.topbar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+.topbar-actions,
+.header-actions,
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand,
+.brand-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.brand-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent-secondary);
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.7);
+  animation: blinkGlow 2s infinite alternate;
+  flex-shrink: 0;
+}
+
+.brand-logo {
+  background: linear-gradient(135deg, var(--accent-primary), var(--primary));
+  color: #ffffff;
+  padding: 6px 10px;
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
+}
+
+.brand h1,
+.brand-title {
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--text-main);
+  background: var(--brand-gradient);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.user-badge {
+  font-size: 0.8rem;
+  color: var(--text-main);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.lang-select {
+  border: 1px solid var(--glass-border-strong);
+  background: var(--surface-input);
+  color: var(--text-main);
+  border-radius: 11px;
+  padding: 7px 12px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s var(--transition-smooth), background 0.15s;
+}
+
+.lang-select:hover {
+  border-color: var(--accent-primary);
+}
+
+.main-nav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.nav-tab {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-main);
+  font-weight: 700;
+  font-size: 0.86rem;
+  cursor: pointer;
+  transition: transform 0.14s var(--transition-smooth), color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.nav-tab:hover {
+  color: var(--text-main);
+  border-color: var(--accent-primary);
+  background: var(--surface-elevated);
+}
+
+.nav-tab:active {
+  transform: scale(0.96);
+}
+
+.nav-tab.active {
+  background: linear-gradient(135deg, var(--accent-primary), var(--primary));
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 6px 18px var(--accent-glow);
+}
