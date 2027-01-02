@@ -85,6 +85,20 @@ router.get(
       clearTimeout(timer);
     }
 
+    if (tgRes.status === 429) {
+      const retryAfter = Number(tgRes.headers.get("retry-after") || 5);
+      const safeRetry = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 5;
+      res.setHeader("Retry-After", String(safeRetry));
+      return res.status(429).json({
+        ok: false,
+        code: "RATE_LIMITED",
+        retry_after: safeRetry,
+        retryAfter: safeRetry,
+        error: "Rate limited by Telegram",
+        platform: "TG Ads"
+      });
+    }
+
     if (!tgRes.ok) {
       return res.status(404).json({ error: "File not found", platform: "TG Ads" });
     }
@@ -149,7 +163,7 @@ router.post(
     const fullName =
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
       req.tgUser.username ||
-      "مستخدم";
+      "User";
 
     await ensureUserDoc(req.uid, {
       telegram_user_id: req.uid,
@@ -193,7 +207,7 @@ router.post(
       req.body?.name ||
       [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(" ").trim() ||
       req.tgUser.username ||
-      "مستخدم";
+      "User";
 
     const user = await ensureUserDoc(req.uid, {
       telegram_user_id: req.uid,
