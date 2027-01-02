@@ -1,0 +1,125 @@
+/* =========================================================
+   9B. 3-STEP CHANNEL ONBOARDING & AUTO-DISCOVERY
+   ========================================================= */
+.channel-stepper-wrapper {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+.stepper-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.stepper-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  transition: all 0.16s var(--transition-smooth);
+}
+
+.stepper-step.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-primary);
+  color: var(--text-main);
+  box-shadow: 0 4px 12px var(--accent-glow);
+}
+
+.stepper-step.completed {
+  background: var(--success-soft);
+  border-color: var(--success);
+  color: var(--text-main);
+}
+
+.stepper-indicator {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.8rem;
+  font-weight: 800;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.stepper-step.active .stepper-indicator {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+.stepper-step.completed .stepper-indicator {
+  background: var(--success);
+  border-color: var(--success);
+  color: #ffffff;
+}
+
+.discovery-status-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(42, 171, 238, 0.35);
+  color: var(--text-main);
+  margin: 12px 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.discovery-status-box.waiting {
+  animation: radarPulse 2s infinite;
+}
+
+.discovery-status-box.detected {
+  background: var(--success-soft);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--success-text);
+}
+
+.detected-channel-card {
+  background: var(--surface-2);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+.detected-channel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.stepper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+}
