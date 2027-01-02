@@ -1,0 +1,137 @@
+/* =========================================================
+   8. PROFILE HERO & ACTION GRID
+   ========================================================= */
+.profile-hero-card {
+  border-radius: var(--radius-xl);
+  padding: 26px 20px;
+  text-align: center;
+  margin-bottom: 18px;
+  position: relative;
+  overflow: hidden;
+  background-color: var(--surface);
+  background-image: radial-gradient(circle at 50% 0%, var(--accent-soft), transparent 65%);
+  color: var(--text-main);
+}
+
+.animate-float {
+  animation: subtleFloat 5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.avatar-wrapper {
+  position: relative;
+  width: 86px;
+  height: 86px;
+  margin: 0 auto 14px;
+}
+
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid var(--accent-primary);
+  box-shadow: 0 0 22px var(--accent-glow);
+  display: block;
+}
+
+.status-badge {
+  position: absolute;
+  bottom: 3px;
+  inset-inline-end: 3px;
+  width: 17px;
+  height: 17px;
+  background: var(--accent-secondary);
+  border: 3px solid var(--surface);
+  border-radius: 50%;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.65);
+}
+
+.user-name {
+  font-size: 1.3rem;
+  font-weight: 800;
+  margin-bottom: 6px;
+  color: var(--text-main);
+  letter-spacing: -0.01em;
+}
+
+.user-role-tag {
+  display: inline-block;
+  font-size: 0.82rem;
+  color: var(--success-text);
+  background: var(--success-soft);
+  border: 1px solid rgba(5, 150, 105, 0.35);
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+.action-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.feature-btn {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 15px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s var(--transition-smooth), border-color 0.15s, background 0.15s, box-shadow 0.15s;
+  text-align: start;
+  box-shadow: var(--shadow-sm);
+}
+
+.feature-btn:hover {
+  border-color: var(--accent-primary);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-md);
+}
+
+.feature-btn:active {
+  transform: scale(0.97);
+}
+
+.feature-btn .btn-icon {
+  font-size: 1.25rem;
+  margin-inline-end: 12px;
+  flex-shrink: 0;
+  color: var(--text-main);
+}
+
+.btn-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-main) !important;
+  font-weight: 700;
+}
+
+.btn-arrow {
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--text-secondary) !important;
+  transition: transform 0.15s var(--transition-smooth), color 0.15s;
+  flex-shrink: 0;
+}
+
+.feature-btn:hover .btn-arrow {
+  color: var(--accent-primary) !important;
+  transform: translateX(3px);
+}
+
+html[dir="rtl"] .btn-arrow {
+  transform: rotate(180deg);
+}
+
+html[dir="rtl"] .feature-btn:hover .btn-arrow {
+  transform: rotate(180deg) translateX(3px);
+}
