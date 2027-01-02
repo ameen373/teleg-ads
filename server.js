@@ -258,6 +258,8 @@ function isMaintenanceExemptRequest(req) {
   return (
     normalizedPath === "/health" ||
     normalizedPath === "/api/health" ||
+    normalizedPath === "/api/admin/health" ||
+    normalizedPath.startsWith("/api/admin/health/") ||
     normalizedPath === "/api/admin/maintenance" ||
     normalizedPath.startsWith("/api/admin/maintenance/")
   );
@@ -294,7 +296,7 @@ function createTgAdsApp() {
     return next(err);
   });
 
-  // 3. فحص وضع الصيانة مع استثناء /api/health و /api/admin/maintenance
+  // 3. فحص وضع الصيانة مع استثناء /api/health و /api/admin/health و /api/admin/maintenance
   app.use((req, res, next) => {
     if (isMaintenanceExemptRequest(req)) {
       return next();
