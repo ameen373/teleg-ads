@@ -68,15 +68,40 @@ function getChannelCooldownRemainingMs(chatId) {
   return expiresAt - now;
 }
 
+function extractRetryAfterSeconds(err) {
+  const raw = err?.retryAfter ?? err?.retry_after ?? err?.parameters?.retry_after;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num > 0) return Math.ceil(num);
+  const msg = String(err?.message || "");
+  const match = msg.match(/retry after (\d+)/i);
+  if (match && match[1]) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed);
+  }
+  return null;
+}
+
+function isRateLimitError(err) {
+  const code = err?.code ?? err?.statusCode ?? err?.status;
+  const msg = String(err?.message || "");
+  return code === 429 || /429|too many requests|retry after|cooldown/i.test(msg);
+}
+
+function isTransientOrPrivateError(err) {
+  const msg = String(err?.message || "");
+  return (
+    isRateLimitError(err) ||
+    /chat not found|channel not found|peer_id_invalid|bot was kicked|member list is inaccessible|forbidden|private|timeout|etimedout|econnreset|enotfound|fetch failed|503|service unavailable/i.test(
+      msg
+    )
+  );
+}
+
 function recordChannelCooldownFromError(chatId, err) {
   const key = String(chatId ?? "");
   if (!key) return;
-  const code = err?.code ?? err?.statusCode;
-  const msg = String(err?.message || "");
-  const isRateLimit = code === 429 || /429|too many requests|retry after/i.test(msg);
 
-  if (!isRateLimit) {
-    // تقليل زمن التبريد للأخطاء غير 429 لتجنب حجب التحديثات اللاحقة
+  if (!isRateLimitError(err)) {
     const existingExpiresAt = channelCooldowns.get(key) || 0;
     const shortExpiresAt = Date.now() + NON_429_ERROR_COOLDOWN_SEC * 1000;
     if (existingExpiresAt < shortExpiresAt) {
@@ -86,15 +111,7 @@ function recordChannelCooldownFromError(chatId, err) {
     return;
   }
 
-  const rawRetryAfter = Number(err?.retryAfter);
-  const match = msg.match(/retry after (\d+)/i);
-  const parsedSec =
-    Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
-      ? rawRetryAfter
-      : match && match[1]
-        ? Number(match[1])
-        : DEFAULT_COOLDOWN_SEC;
-
+  const parsedSec = extractRetryAfterSeconds(err) ?? DEFAULT_COOLDOWN_SEC;
   const clampedSec = Math.min(
     MAX_COOLDOWN_SEC,
     Math.max(DEFAULT_COOLDOWN_SEC, parsedSec)
@@ -312,7 +329,12 @@ export async function resolveTelegramChatPhotoUrl(chatInfo, fallbackUrl = "") {
   try {
     const fileInfo = await telegramApi("getFile", { file_id: fileId });
     if (fileInfo?.file_path) {
-      return `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}`;
+      const uniqueId =
+        chatInfo?.photo?.big_file_unique_id ||
+        chatInfo?.photo?.small_file_unique_id ||
+        "";
+      const vParam = uniqueId ? `&v=${encodeURIComponent(String(uniqueId))}` : "";
+      return `/api/telegram/file?path=${encodeURIComponent(fileInfo.file_path)}${vParam}`;
     }
   } catch {
     // الإبقاء على رابط الصورة السابق عند تعذر جلبها
@@ -354,11 +376,13 @@ export async function fetchTelegramChannelSnapshot(
         fromCooldownCache: true
       };
     }
+    const retrySec = Math.ceil(cooldownMs / 1000);
     const coolErr = new Error(
-      `[TG Ads Channel Service] Cooldown active for channel ${key} (${Math.ceil(cooldownMs / 1000)}s)`
+      `[TG Ads Channel Service] Cooldown active for channel ${key} (${retrySec}s)`
     );
     coolErr.code = 429;
-    coolErr.retryAfter = Math.ceil(cooldownMs / 1000);
+    coolErr.retryAfter = retrySec;
+    coolErr.retry_after = retrySec;
     throw coolErr;
   }
 
@@ -389,6 +413,11 @@ export async function fetchTelegramChannelSnapshot(
 
       if (chatErr && !chatResult.value) {
         recordChannelCooldownFromError(key, chatErr);
+        const retrySec = extractRetryAfterSeconds(chatErr);
+        if (retrySec !== null) {
+          chatErr.retryAfter = retrySec;
+          chatErr.retry_after = retrySec;
+        }
         throw chatErr;
       }
 
@@ -428,12 +457,16 @@ export async function fetchTelegramChannelSnapshot(
         countErr ? `getChatMemberCount: ${countErr?.message || String(countErr)}` : null
       ].filter(Boolean);
 
+      const retryAfterSec =
+        extractRetryAfterSeconds(memberErr) ?? extractRetryAfterSeconds(countErr) ?? null;
+
       const snapshot = {
         chatInfo,
         subscribers,
         botHasAdmin,
         photoUrl,
         photoUniqueId,
+        retryAfterSeconds: retryAfterSec,
         partialError: partialErrors.length > 0 ? partialErrors.join(" | ") : null
       };
 
@@ -444,6 +477,11 @@ export async function fetchTelegramChannelSnapshot(
       return snapshot;
     } catch (err) {
       recordChannelCooldownFromError(key, err);
+      const retrySec = extractRetryAfterSeconds(err);
+      if (retrySec !== null) {
+        err.retryAfter = retrySec;
+        err.retry_after = retrySec;
+      }
       throw err;
     } finally {
       if (inFlightSnapshots.get(key) === task) {
@@ -589,11 +627,13 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
 
     const cooldownMs = getChannelCooldownRemainingMs(chatId);
     if (cooldownMs > 0) {
+      const retrySec = Math.ceil(cooldownMs / 1000);
       return {
         valid: true,
         skipped: true,
         reason: "channel_cooldown",
-        retryAfterSeconds: Math.ceil(cooldownMs / 1000),
+        retryAfterSeconds: retrySec,
+        retry_after: retrySec,
         channel: channelData
       };
     }
@@ -604,11 +644,15 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
     } catch (err) {
       recordChannelCooldownFromError(chatId, err);
       const errMsg = String(err?.message || "getChat failed").slice(0, 500);
+      const retrySec = extractRetryAfterSeconds(err);
+      const isRateLimit = isRateLimitError(err);
       const isNotFound =
         err?.code === 400 && /chat not found|channel not found|peer_id_invalid/i.test(errMsg);
-      const failSyncStatus = isNotFound
-        ? CHANNEL_SYNC_STATUS.NOT_FOUND
-        : CHANNEL_SYNC_STATUS.ERROR;
+      const failSyncStatus = isRateLimit
+        ? channelData.syncStatus || channelData.sync_status || CHANNEL_SYNC_STATUS.OK
+        : isNotFound
+          ? CHANNEL_SYNC_STATUS.NOT_FOUND
+          : CHANNEL_SYNC_STATUS.ERROR;
 
       try {
         await query(
@@ -621,6 +665,25 @@ export async function syncChannelFromTelegram(channelDocId, channelData) {
         );
       } catch {
         // تجاهل خطأ التحديث الاحتياطي
+      }
+
+      if (isRateLimit) {
+        const rateErr = createServiceError(
+          `Rate limited by Telegram (429)${retrySec ? ` - retry after ${retrySec}s` : ""}`,
+          429,
+          "RATE_LIMITED",
+          {
+            retryAfter: retrySec ?? DEFAULT_COOLDOWN_SEC,
+            retry_after: retrySec ?? DEFAULT_COOLDOWN_SEC,
+            channel: channelData
+          }
+        );
+        throw rateErr;
+      }
+
+      if (isTransientOrPrivateError(err)) {
+        err.statusCode = err?.statusCode || 503;
+        err.code = err?.code || "TELEGRAM_SYNC_DELAYED";
       }
       throw err;
     }
@@ -938,6 +1001,12 @@ export async function updateChannelByOwner(channelId, payload = {}, options = {}
     }
   }
 
+  if (payload.photoUniqueId !== undefined || payload.photo_unique_id !== undefined) {
+    const rawUniqueId = String(payload.photoUniqueId ?? payload.photo_unique_id ?? "").trim();
+    updates.push(`photo_unique_id = $${idx++}`);
+    params.push(rawUniqueId || null);
+  }
+
   if (updates.length === 0) {
     throw createServiceError("No valid fields provided for update", 400, "NO_UPDATES");
   }
@@ -955,6 +1024,7 @@ export async function updateChannelByOwner(channelId, payload = {}, options = {}
   );
 
   const updatedChannel = mapChannelRow(updRes.rows?.[0] || row);
+  invalidateChannelSnapshotCache(row.chat_id ?? row.id, { clearTelegramCooldown: false });
   return {
     ok: true,
     channel: updatedChannel
