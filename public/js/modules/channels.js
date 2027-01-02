@@ -8,6 +8,7 @@ import {
 } from "/js/modules/api.js";
 
 const LIVE_STATS_INTERVAL_MS = 60 * 1000;
+const SYNC_DEBOUNCE_MS = 1500;
 const UNCONFIGURED_CHANNEL_STATUSES = new Set(["awaiting_setup", "discovered"]);
 const PASSIVE_SYNC_OPTIONS = Object.freeze({ forceSync: false });
 const FORCE_SYNC_OPTIONS = Object.freeze({ forceSync: true });
@@ -22,6 +23,31 @@ let latestChannelsState = {
   channels: [],
   preselectedCampaignChannelIds: []
 };
+
+// حالة المزامنة الصامتة في الخلفية (منع التكرار + Debounce + احترام retry_after)
+let inFlightSyncPromise = null;
+let debounceSyncTimerId = null;
+let pendingDebounceUserId = "";
+let syncRateLimitUntilMs = 0;
+
+const numberFormatterEnUs = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 0
+});
+
+const currencyFormatterEnUs = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2
+});
+
+function formatNumberEnUs(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? numberFormatterEnUs.format(num) : "0";
+}
+
+function formatUsdEnUs(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? currencyFormatterEnUs.format(num) : "0.00";
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -59,6 +85,29 @@ function getErrorMessage(err) {
     return err.message;
   }
   return safeTranslate("error_generic", "Error");
+}
+
+function extractRetryAfterMs(source) {
+  if (!source || typeof source !== "object") return 0;
+  const raw =
+    source.retry_after ??
+    source.retryAfter ??
+    source.retryAfterSeconds ??
+    source.data?.retry_after ??
+    source.data?.retryAfter ??
+    source.error?.retry_after ??
+    source.error?.retryAfter;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  // إذا كانت القيمة صغيرة يُفترض أنها بالثواني، وإلا فهي بالمللي ثانية
+  return num < 10000 ? Math.ceil(num * 1000) : Math.ceil(num);
+}
+
+function recordSyncRetryAfter(source) {
+  const waitMs = extractRetryAfterMs(source);
+  if (waitMs > 0) {
+    syncRateLimitUntilMs = Math.max(syncRateLimitUntilMs, Date.now() + waitMs);
+  }
 }
 
 function getStatusBadge(status) {
@@ -226,41 +275,97 @@ function getValidChannelPhotoUrl(ch) {
   return "";
 }
 
+function getChannelPhotoVersion(ch) {
+  const photoUrl = getValidChannelPhotoUrl(ch);
+  if (!photoUrl) return "";
+  const versionRaw =
+    ch?.photoVersion ??
+    ch?.photoUpdatedAt ??
+    ch?.avatarVersion ??
+    ch?.lastSyncedAt ??
+    "";
+  const versionStr = String(versionRaw || "").trim();
+  if (!versionStr) return "";
+  let hash = 0;
+  const seed = `${photoUrl}|${versionStr}`;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+function buildCacheBustedPhotoUrl(ch) {
+  const photoUrl = getValidChannelPhotoUrl(ch);
+  if (!photoUrl) return "";
+  if (/^data:image\//i.test(photoUrl)) return photoUrl;
+  const version = getChannelPhotoVersion(ch);
+  if (!version) return photoUrl;
+  const sep = photoUrl.includes("?") ? "&" : "?";
+  return `${photoUrl}${sep}v=${encodeURIComponent(version)}`;
+}
+
 function getChannelAvatarInitial(ch) {
   const title = String(getChannelDisplayTitle(ch, false) || "").trim();
   const cleanTitle = title.replace(/^@/, "");
   if (cleanTitle) {
     return Array.from(cleanTitle)[0].toUpperCase();
   }
-  return "📺";
+  return "T";
 }
 
 function renderChannelAvatarHtml(ch, titleText) {
   const safeTitle = escapeHtml(titleText || safeTranslate("channelLabel", "Channel"));
   const initial = escapeHtml(getChannelAvatarInitial(ch));
-  const photoUrl = getValidChannelPhotoUrl(ch);
+  const photoSrc = buildCacheBustedPhotoUrl(ch);
+  const photoVersion = escapeHtml(getChannelPhotoVersion(ch));
 
-  if (!photoUrl) {
+  if (!photoSrc) {
     return `
-      <div class="channel-avatar-wrap">
+      <div class="channel-avatar-wrap" data-photo-fallback="true">
         <div class="channel-avatar channel-avatar-fallback" aria-label="${safeTitle}">${initial}</div>
       </div>
     `;
   }
 
-  const safeSrc = escapeHtml(photoUrl);
+  const safeSrc = escapeHtml(photoSrc);
   return `
-    <div class="channel-avatar-wrap">
+    <div class="channel-avatar-wrap" data-photo-version="${photoVersion}">
       <img
         src="${safeSrc}"
         alt="${safeTitle}"
-        class="channel-avatar"
+        class="channel-avatar channel-avatar-img"
         loading="lazy"
-        onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.style.display='flex';"
+        decoding="async"
       />
-      <div class="channel-avatar channel-avatar-fallback" style="display:none;" aria-hidden="true">${initial}</div>
+      <div class="channel-avatar channel-avatar-fallback is-hidden" style="display:none;" aria-hidden="true">${initial}</div>
     </div>
   `;
+}
+
+function bindAvatarFallbackDelegation(rootEl) {
+  if (!rootEl || rootEl.dataset.avatarFallbackBound) return;
+  rootEl.dataset.avatarFallbackBound = "true";
+  rootEl.addEventListener(
+    "error",
+    (e) => {
+      const img = e.target;
+      if (!(img instanceof HTMLImageElement) || !img.classList.contains("channel-avatar-img")) {
+        return;
+      }
+      img.style.display = "none";
+      img.classList.add("is-hidden");
+      const wrap = img.closest(".channel-avatar-wrap");
+      if (wrap) {
+        wrap.dataset.photoFallback = "true";
+        const fallback = wrap.querySelector(".channel-avatar-fallback");
+        if (fallback) {
+          fallback.style.display = "flex";
+          fallback.classList.remove("is-hidden");
+        }
+      }
+    },
+    true
+  );
 }
 
 function bindOnceListener(el, boundAttr, eventName, handler) {
@@ -315,6 +420,8 @@ function renderChannelDetailPanel(channelId) {
 
   if (!panel || !content) return;
 
+  bindAvatarFallbackDelegation(panel);
+
   const ch = latestChannelsState.channels.find((item) => getChannelId(item) === String(channelId));
   if (!ch) {
     activeDetailChannelId = null;
@@ -336,9 +443,9 @@ function renderChannelDetailPanel(channelId) {
   const title = escapeHtml(displayTitle);
   const usernameText = escapeHtml(getChannelUsernameText(ch));
   const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
-  const subscribers = getChannelSubscribersCount(ch);
-  const views = getChannelViewsDelivered(ch);
-  const earned = getChannelEarnedUsd(ch).toFixed(2);
+  const subscribers = formatNumberEnUs(getChannelSubscribersCount(ch));
+  const views = formatNumberEnUs(getChannelViewsDelivered(ch));
+  const earned = formatUsdEnUs(getChannelEarnedUsd(ch));
   const botAdminOk = isBotAdminInChannel(ch);
 
   const hasCpm =
@@ -360,8 +467,8 @@ function renderChannelDetailPanel(channelId) {
   const botAdminPermLabel = escapeHtml(
     safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission")
   );
-  const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
-  const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
+  const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes"));
+  const noLabel = escapeHtml(safeTranslate("noLabel", "No"));
   const priceRangeLabel = escapeHtml(safeTranslate("channelPriceRangeLabel", "Price ($1 - $3)"));
   const languageLabel = escapeHtml(safeTranslate("languageLabel", "Language"));
   const categoryLabel = escapeHtml(safeTranslate("categoryLabel", "Category"));
@@ -379,7 +486,7 @@ function renderChannelDetailPanel(channelId) {
         ${avatarHtml}
         <div style="min-width:0;">
           <h3 class="card-title" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</h3>
-          ${usernameText ? `<div class="hint-text">${usernameText}</div>` : ""}
+          ${usernameText ? `<div class="hint-text" dir="ltr">${usernameText}</div>` : ""}
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
@@ -573,7 +680,9 @@ function hasChannelStatsChanged(prevList = [], nextList = []) {
       String(oldCh?.status || "") !== String(ch?.status || "") ||
       String(oldCh?.cpmPrice ?? "") !== String(ch?.cpmPrice ?? "") ||
       String(oldCh?.title || "") !== String(ch?.title || "") ||
-      String(getValidChannelPhotoUrl(oldCh)) !== String(getValidChannelPhotoUrl(ch))
+      String(getValidChannelPhotoUrl(oldCh)) !== String(getValidChannelPhotoUrl(ch)) ||
+      String(getChannelPhotoVersion(oldCh)) !== String(getChannelPhotoVersion(ch)) ||
+      Boolean(oldCh?.syncError || oldCh?.lastSyncError) !== Boolean(ch?.syncError || ch?.lastSyncError)
     );
   });
 }
@@ -603,6 +712,8 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
     const matched = statsById.get(id) || (perChannelMap ? perChannelMap[id] : null);
     if (!matched) return ch;
 
+    recordSyncRetryAfter(matched);
+
     const nextViews =
       matched.totalViewsDelivered ??
       matched.viewsDelivered ??
@@ -613,6 +724,8 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
       matched.totalEarnedUsd ??
       matched.earnedUsd ??
       ch.totalEarned;
+    const nextPhoto =
+      matched.photoUrl ?? matched.photo ?? matched.photo_url ?? matched.avatar ?? ch.photoUrl;
 
     return {
       ...ch,
@@ -623,7 +736,11 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
         ? { subscribersDelta24h: Number(matched.subscribersDelta24h) }
         : {}),
       ...(matched.lastSyncedAt !== undefined ? { lastSyncedAt: matched.lastSyncedAt } : {}),
-      ...(matched.status !== undefined ? { status: matched.status } : {})
+      ...(matched.photoUpdatedAt !== undefined ? { photoUpdatedAt: matched.photoUpdatedAt } : {}),
+      ...(nextPhoto !== undefined ? { photoUrl: nextPhoto } : {}),
+      ...(matched.status !== undefined ? { status: matched.status } : {}),
+      ...(matched.syncError !== undefined ? { syncError: matched.syncError } : {}),
+      ...(matched.lastSyncError !== undefined ? { lastSyncError: matched.lastSyncError } : {})
     };
   });
 }
@@ -631,6 +748,7 @@ function mergeChannelsWithLiveStats(currentChannels = [], liveStatsPayload = {})
 function renderMyChannelsListElement(container, channels) {
   if (!container) return;
 
+  bindAvatarFallbackDelegation(container);
   container.innerHTML = "";
 
   const uniqueRegisteredChannels = [];
@@ -661,8 +779,10 @@ function renderMyChannelsListElement(container, channels) {
   const botAdminPermLabel = escapeHtml(
     safeTranslate("channelBotAdminLabel", "TG Ads bot admin permission")
   );
-  const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes ✓"));
-  const noLabel = escapeHtml(safeTranslate("noLabel", "No ✕"));
+  const delta24hLabel = escapeHtml(safeTranslate("delta24hLabel", "24h"));
+  const syncErrorText = escapeHtml(safeTranslate("channelSyncErrorBadge", "Sync error"));
+  const yesLabel = escapeHtml(safeTranslate("yesLabel", "Yes"));
+  const noLabel = escapeHtml(safeTranslate("noLabel", "No"));
   const editBtnText = escapeHtml(safeTranslate("editChannelBtn", "تعديل القناة"));
   const archiveBtnText = escapeHtml(safeTranslate("archiveChannelBtn", "أرشفة القناة"));
 
@@ -674,7 +794,12 @@ function renderMyChannelsListElement(container, channels) {
       const displayTitle = getChannelDisplayTitle(ch, true);
       const title = escapeHtml(displayTitle);
       const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
-      const subscribers = getChannelSubscribersCount(ch);
+      const subscribersRaw = getChannelSubscribersCount(ch);
+      const subscribersText = formatNumberEnUs(subscribersRaw);
+      const delta24h = getChannelSubscriberDelta24h(ch);
+      const deltaPrefix = delta24h > 0 ? "+" : "";
+      const delta24hText = `${deltaPrefix}${formatNumberEnUs(delta24h)}`;
+
       const hasCpm =
         ch?.cpmPrice !== undefined &&
         ch?.cpmPrice !== null &&
@@ -688,32 +813,50 @@ function renderMyChannelsListElement(container, channels) {
       const currentCategory = String(ch?.category || "other");
       const lang = escapeHtml(currentLang || notSpecifiedText);
       const category = escapeHtml(getCategoryLabel(currentCategory));
-      const views = getChannelViewsDelivered(ch);
-      const earned = getChannelEarnedUsd(ch).toFixed(2);
+      const views = formatNumberEnUs(getChannelViewsDelivered(ch));
+      const earned = formatUsdEnUs(getChannelEarnedUsd(ch));
       const safeId = escapeHtml(chId);
       const botAdminOk = isBotAdminInChannel(ch);
+      const hasSyncError = Boolean(ch?.syncError || ch?.lastSyncError);
 
       return `
-        <div class="item-card" data-channel-id="${safeId}">
+        <div class="item-card channel-card" data-channel-id="${safeId}">
           <div class="item-top">
             <div class="item-header" style="margin-bottom:0;min-width:0;flex:1;">
               ${avatarHtml}
               <div style="min-width:0;">
                 <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</strong>
-                <div><span class="status-pill ${badge.cls}">${escapeHtml(badge.label)}</span></div>
+                <div class="channel-tags-row">
+                  <span class="status-pill ${badge.cls}">${escapeHtml(badge.label)}</span>
+                  ${hasSyncError ? `<span class="channel-meta-sep">|</span><span class="status-pill status-rejected">${syncErrorText}</span>` : ""}
+                </div>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
-              <span class="pill">${cpmBadgeText}</span>
+              <span class="pill" dir="ltr">${cpmBadgeText}</span>
               <button type="button" class="btn btn-ghost btn-sm btn-toggle-channel-details" data-id="${safeId}">
                 ${isExpanded ? "▲" : "▼"}
               </button>
             </div>
           </div>
 
-          <p class="hint-text">${subscribersLabel}: ${subscribers} | ${cpmPer1kLabel}: ${cpmText}</p>
-          <p class="hint-text">${languageLabel}: ${lang} | ${categoryLabel}: ${category}</p>
-          <p class="hint-text">${deliveredViewsLabel}: ${views} | ${earningsLabel}: $${earned}</p>
+          <p class="hint-text channel-metrics-line">
+            <span>${subscribersLabel}: <strong dir="ltr">${subscribersText}</strong></span>
+            <span class="channel-meta-sep">|</span>
+            <span>${delta24hLabel}: <strong dir="ltr">${delta24hText}</strong></span>
+            <span class="channel-meta-sep">|</span>
+            <span>${cpmPer1kLabel}: <strong dir="ltr">${cpmText}</strong></span>
+          </p>
+          <p class="hint-text channel-metrics-line">
+            <span>${languageLabel}: <strong>${lang}</strong></span>
+            <span class="channel-meta-sep">|</span>
+            <span>${categoryLabel}: <strong>${category}</strong></span>
+          </p>
+          <p class="hint-text channel-metrics-line">
+            <span>${deliveredViewsLabel}: <strong dir="ltr">${views}</strong></span>
+            <span class="channel-meta-sep">|</span>
+            <span>${earningsLabel}: <strong dir="ltr">$${earned}</strong></span>
+          </p>
 
           <div class="item-details ${isExpanded ? "" : "hidden"}" id="ch-details-${safeId}">
             <div>${botAdminPermLabel}: <strong>${botAdminOk ? yesLabel : noLabel}</strong></div>
@@ -728,41 +871,88 @@ function renderMyChannelsListElement(container, channels) {
     .join("");
 }
 
-export async function syncLiveChannelStats(userId = "") {
-  try {
-    const uid = String(userId || activeUserId || "").trim();
-    if (!uid) return null;
-    activeUserId = uid;
-
-    const [liveData, freshChannelsRes] = await Promise.all([
-      fetchLiveStats(uid, PASSIVE_SYNC_OPTIONS).catch(() => null),
-      fetchMyChannels(uid, PASSIVE_SYNC_OPTIONS).catch(() => null)
-    ]);
-
-    const freshChannels = Array.isArray(freshChannelsRes?.channels)
-      ? freshChannelsRes.channels.filter(isRegisteredChannel)
-      : null;
-
-    const baseChannels = freshChannels || [...latestChannelsState.channels];
-    const nextChannels = liveData
-      ? mergeChannelsWithLiveStats(baseChannels, liveData).filter(isRegisteredChannel)
-      : baseChannels;
-
-    if (hasChannelStatsChanged(latestChannelsState.channels, nextChannels)) {
-      latestChannelsState.channels = nextChannels;
-      renderMyChannelsListElement(
-        document.getElementById("my-channels-list"),
-        latestChannelsState.channels
-      );
-      if (activeDetailChannelId) {
-        renderChannelDetailPanel(activeDetailChannelId);
-      }
-    }
-
-    return liveData || (freshChannels ? { channels: nextChannels } : null);
-  } catch {
+async function performSilentSyncNow(uid) {
+  const now = Date.now();
+  if (now < syncRateLimitUntilMs) {
     return null;
   }
+  if (inFlightSyncPromise) {
+    return inFlightSyncPromise;
+  }
+
+  inFlightSyncPromise = (async () => {
+    try {
+      const [liveData, freshChannelsRes] = await Promise.all([
+        fetchLiveStats(uid, PASSIVE_SYNC_OPTIONS).catch((err) => {
+          recordSyncRetryAfter(err);
+          return null;
+        }),
+        fetchMyChannels(uid, PASSIVE_SYNC_OPTIONS).catch((err) => {
+          recordSyncRetryAfter(err);
+          return null;
+        })
+      ]);
+
+      if (liveData) recordSyncRetryAfter(liveData);
+      if (freshChannelsRes) recordSyncRetryAfter(freshChannelsRes);
+
+      const freshChannels = Array.isArray(freshChannelsRes?.channels)
+        ? freshChannelsRes.channels.filter(isRegisteredChannel)
+        : null;
+
+      const baseChannels = freshChannels || [...latestChannelsState.channels];
+      const nextChannels = liveData
+        ? mergeChannelsWithLiveStats(baseChannels, liveData).filter(isRegisteredChannel)
+        : baseChannels;
+
+      if (hasChannelStatsChanged(latestChannelsState.channels, nextChannels)) {
+        latestChannelsState.channels = nextChannels;
+        renderMyChannelsListElement(
+          document.getElementById("my-channels-list"),
+          latestChannelsState.channels
+        );
+        if (activeDetailChannelId) {
+          renderChannelDetailPanel(activeDetailChannelId);
+        }
+      }
+
+      return liveData || (freshChannels ? { channels: nextChannels } : null);
+    } catch (err) {
+      recordSyncRetryAfter(err);
+      return null;
+    } finally {
+      inFlightSyncPromise = null;
+    }
+  })();
+
+  return inFlightSyncPromise;
+}
+
+export async function syncLiveChannelStats(userId = "") {
+  const uid = String(userId || activeUserId || "").trim();
+  if (!uid) return null;
+  activeUserId = uid;
+  pendingDebounceUserId = uid;
+
+  if (Date.now() < syncRateLimitUntilMs) {
+    return null;
+  }
+
+  if (inFlightSyncPromise) {
+    return inFlightSyncPromise;
+  }
+
+  return new Promise((resolve) => {
+    if (debounceSyncTimerId) {
+      clearTimeout(debounceSyncTimerId);
+    }
+    debounceSyncTimerId = setTimeout(async () => {
+      debounceSyncTimerId = null;
+      const targetUid = pendingDebounceUserId || uid;
+      const result = await performSilentSyncNow(targetUid);
+      resolve(result);
+    }, SYNC_DEBOUNCE_MS);
+  });
 }
 
 export async function loadAndRenderMyChannels(userId, options = FORCE_SYNC_OPTIONS) {
@@ -770,6 +960,7 @@ export async function loadAndRenderMyChannels(userId, options = FORCE_SYNC_OPTIO
     if (userId) activeUserId = String(userId);
     const syncOpts = options?.forceSync === false ? PASSIVE_SYNC_OPTIONS : FORCE_SYNC_OPTIONS;
     const data = await fetchMyChannels(activeUserId || userId, syncOpts);
+    recordSyncRetryAfter(data);
     const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
     latestChannelsState.channels = rawChannels.filter(isRegisteredChannel);
     renderMyChannelsListElement(
@@ -780,6 +971,7 @@ export async function loadAndRenderMyChannels(userId, options = FORCE_SYNC_OPTIO
       renderChannelDetailPanel(activeDetailChannelId);
     }
   } catch (err) {
+    recordSyncRetryAfter(err);
     showToast(getErrorMessage(err));
   }
 }
@@ -823,6 +1015,10 @@ export function initChannelsModule(apiServiceOrCtx) {
   const backToStep2Btn = document.getElementById("btn-step3-back");
   const step3SummaryEl = document.getElementById("channel-step3-summary");
   const confirmAddChannelBtn = document.getElementById("btn-confirm-add-channel");
+
+  bindAvatarFallbackDelegation(panel);
+  bindAvatarFallbackDelegation(myChannelsListEl);
+  bindAvatarFallbackDelegation(channelDetailPanelEl);
 
   const moduleState = latestChannelsState;
   let currentStep = 1;
@@ -963,6 +1159,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
   function applyLiveStatsPayload(liveData) {
     if (!liveData || typeof liveData !== "object") return;
+    recordSyncRetryAfter(liveData);
     const prevChannels = [...moduleState.channels];
     const nextChannels = mergeChannelsWithLiveStats(prevChannels, liveData).filter(
       isRegisteredChannel
@@ -1195,11 +1392,11 @@ export function initChannelsModule(apiServiceOrCtx) {
     const title = escapeHtml(displayTitle);
     const avatarHtml = renderChannelAvatarHtml(ch, displayTitle);
     const username = escapeHtml(getChannelUsernameText(ch));
-    const subs = getChannelSubscribersCount(ch);
+    const subs = formatNumberEnUs(getChannelSubscribersCount(ch));
     const isAdmin = isBotAdminInChannel(ch);
     const adminBadgeText = escapeHtml(
       isAdmin
-        ? safeTranslate("botIsAdminBadge", "TG Ads bot is admin ✓")
+        ? safeTranslate("botIsAdminBadge", "TG Ads bot is admin")
         : safeTranslate("awaitingAdminBadge", "Awaiting admin permission")
     );
     const subscribersLabel = escapeHtml(safeTranslate("channelSubscribersLabel", "Subscribers"));
@@ -1216,12 +1413,12 @@ export function initChannelsModule(apiServiceOrCtx) {
           ${avatarHtml}
           <div style="min-width:0;">
             <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</strong>
-            ${username ? `<div class="hint-text">${username}</div>` : ""}
+            ${username ? `<div class="hint-text" dir="ltr">${username}</div>` : ""}
           </div>
         </div>
         <span class="pill" style="flex-shrink:0;">${adminBadgeText}</span>
       </div>
-      <p class="hint-text" style="margin-top:6px;">${subscribersLabel}: ${subs}</p>
+      <p class="hint-text" style="margin-top:6px;">${subscribersLabel}: <strong dir="ltr">${subs}</strong></p>
       <p class="hint-text" style="margin-top:4px;">${readyForStep2Hint}</p>
     `;
   }
@@ -1248,11 +1445,11 @@ export function initChannelsModule(apiServiceOrCtx) {
       <div class="item-card">
         <p><strong>${channelLabel}:</strong> ${escapeHtml(chTitle)}</p>
         <p class="hint-text">${cpmLabel}: ${
-          rawCpm !== "" ? `$${escapeHtml(rawCpm)}` : notSpecifiedText
+          rawCpm !== "" ? `<span dir="ltr">$${escapeHtml(rawCpm)}</span>` : notSpecifiedText
         }</p>
         <p class="hint-text">${languageLabel}: ${
           language ? escapeHtml(language) : notSpecifiedText
-        } | ${categoryLabel}: ${category ? escapeHtml(getCategoryLabel(category)) : notSpecifiedText}</p>
+        } <span class="channel-meta-sep">|</span> ${categoryLabel}: ${category ? escapeHtml(getCategoryLabel(category)) : notSpecifiedText}</p>
       </div>
     `;
   }
@@ -1282,7 +1479,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       const opt = document.createElement("option");
       const val = getChannelId(ch);
       opt.value = val;
-      opt.textContent = `${getChannelDisplayTitle(ch)} (${getChannelSubscribersCount(ch)} ${subscribersWord})`;
+      opt.textContent = `${getChannelDisplayTitle(ch)} (${formatNumberEnUs(getChannelSubscribersCount(ch))} ${subscribersWord})`;
       if (selectedDetectedChannel && getChannelId(selectedDetectedChannel) === val) {
         opt.selected = true;
       }
@@ -1296,6 +1493,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
     if (typeof apiService?.getDetectedChannels === "function") {
       const data = await apiService.getDetectedChannels(effectiveUserId, { initData });
+      recordSyncRetryAfter(data);
       const list = Array.isArray(data?.channels) ? data.channels : [];
       return list.filter(isUnconfiguredChannel);
     }
@@ -1312,18 +1510,24 @@ export function initChannelsModule(apiServiceOrCtx) {
 
     if (!resp.ok) {
       let serverError = "";
+      let errBody = null;
       try {
-        const errBody = await resp.json();
+        errBody = await resp.json();
+        recordSyncRetryAfter(errBody);
         serverError = errBody?.error || errBody?.message || "";
       } catch {
         // تجاهل خطأ تحليل JSON
       }
       const err = new Error(serverError || formatDetectionFailureMessage(resp.status));
       err.status = resp.status;
+      if (errBody && typeof errBody === "object") {
+        err.retry_after = errBody.retry_after ?? errBody.retryAfter;
+      }
       throw err;
     }
 
     const data = await resp.json();
+    recordSyncRetryAfter(data);
     const list = Array.isArray(data?.channels) ? data.channels : [];
     return list.filter(isUnconfiguredChannel);
   }
@@ -1395,6 +1599,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       if (typeof apiService?.getMyChannels === "function" && userId) {
         try {
           const res = await apiService.getMyChannels(userId, syncOpts);
+          recordSyncRetryAfter(res);
           if (Array.isArray(res?.channels)) {
             const registeredOnly = res.channels.filter(isRegisteredChannel);
             moduleState.channels = registeredOnly;
@@ -1411,6 +1616,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
       if (typeof apiService?.getChannels === "function") {
         const res = await apiService.getChannels(syncOpts);
+        recordSyncRetryAfter(res);
         const channels = Array.isArray(res?.channels)
           ? res.channels.filter(isRegisteredChannel)
           : moduleState.channels.filter(isRegisteredChannel);
@@ -1423,6 +1629,7 @@ export function initChannelsModule(apiServiceOrCtx) {
       }
 
       const data = await fetchMyChannels(userId, syncOpts);
+      recordSyncRetryAfter(data);
       const rawChannels = Array.isArray(data?.channels) ? data.channels : [];
       const registeredOnly = rawChannels.filter(isRegisteredChannel);
       moduleState.channels = registeredOnly;
@@ -1589,7 +1796,7 @@ export function initChannelsModule(apiServiceOrCtx) {
 
     const confirmMsg = safeTranslate(
       "confirmArchiveChannelMsg",
-      `هل أنت متأكد من أرشفة القناة "${chTitle}" في TG Ads؟ لن تظهر في السوق بعد الأرشفة، وسيتم رفض الأرشفة تلقائياً إذا كانت مرتبطة بحملات نشطة أو أرباح معلّقة.`,
+      `هل أنت متأكد من أرشفة القناة "${chTitle}" في TG Ads؟ لن تظهر في السوق بعد الأرشفة، وسيتم رفض الأرشفة تلقائيا إذا كانت مرتبطة بحملات نشطة أو أرباح معلقة.`,
       { title: chTitle }
     );
     if (!window.confirm(confirmMsg)) {
@@ -1650,7 +1857,7 @@ export function initChannelsModule(apiServiceOrCtx) {
         );
       }
     } catch {
-      // تم عرض رسالة التنبيه مسبقاً عبر reportDetectionError
+      // تم عرض رسالة التنبيه مسبقا عبر reportDetectionError
     } finally {
       checkBotNowBtn.disabled = false;
     }
@@ -1809,7 +2016,7 @@ export function initChannelsModule(apiServiceOrCtx) {
             )
       );
     } catch {
-      // تم عرض رسالة التنبيه مسبقاً عبر reportDetectionError
+      // تم عرض رسالة التنبيه مسبقا عبر reportDetectionError
     }
   });
 
