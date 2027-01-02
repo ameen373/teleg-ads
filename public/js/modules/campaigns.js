@@ -101,11 +101,10 @@ export function initCampaignsModule(apiServiceOrCtx) {
     document.querySelector('[data-action="toggle-create-campaign"]');
   const openMyCampaignsBtn = document.getElementById("btn-open-my-campaigns");
   const openVerifiedBtn = document.getElementById("btn-open-verified-channels");
-  const openLogsBtn = document.getElementById("btn-open-publish-logs");
   const panelsGroupSelector = "#section-campaigns .collapsible-panel";
 
   function highlightTopNavButton(activeBtn) {
-    [toggleCreateBtn, openMyCampaignsBtn, openVerifiedBtn, openLogsBtn].forEach((btn) => {
+    [toggleCreateBtn, openMyCampaignsBtn, openVerifiedBtn].forEach((btn) => {
       if (!btn || btn === toggleCreateBtn) return;
       btn.classList.toggle("active", btn === activeBtn);
     });
@@ -121,7 +120,6 @@ export function initCampaignsModule(apiServiceOrCtx) {
     toggleCreateBtn,
     openMyCampaignsBtn,
     openVerifiedBtn,
-    openLogsBtn,
     highlightTopNavButton,
     refreshAdvertiserBalance: async () => {
       await lifecycleController?.refreshAdvertiserBalance?.();
