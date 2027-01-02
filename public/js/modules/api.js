@@ -591,14 +591,6 @@ export class ApiService {
     });
   }
 
-  getPublishLogs(userId = "") {
-    const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId });
-    return this.request(`/logs/publications${qs}`, {
-      headers: buildUserIdHeader(resolvedUserId)
-    });
-  }
-
   fetchWalletOverview(userId = "", referredBy = "", options = { forceSync: false }) {
     const resolvedUserId = this.resolveUserId(userId);
     const qs = buildQueryString({
@@ -879,7 +871,6 @@ export const api = {
     getSharedApiClient(advertiserId).resumeCampaign(campaignId, advertiserId, addBudget),
   settleCampaign: (campaignId, spentUsd, userId = "") =>
     getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId),
-  getPublishLogs: (userId = "") => getSharedApiClient(userId).getPublishLogs(userId),
   fetchWalletOverview: (userId = "", referredBy = "", options = { forceSync: false }) =>
     getSharedApiClient(userId).fetchWalletOverview(userId, referredBy, { forceSync: false, ...options }),
   getBudgetRewards: (userId = "", options = { forceSync: false }) =>
@@ -986,10 +977,6 @@ export function resumeCampaign(campaignId, advertiserId = "", addBudget = 0) {
 
 export function settleCampaign(campaignId, spentUsd, userId = "") {
   return getSharedApiClient(userId).settleCampaign(campaignId, spentUsd, userId);
-}
-
-export function getPublishLogs(userId = "") {
-  return getSharedApiClient(userId).getPublishLogs(userId);
 }
 
 export function fetchNotifications(telegramId) {
