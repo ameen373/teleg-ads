@@ -38,9 +38,7 @@ export function createMarketplaceViewController({
   refreshAdvertiserBalance
 }) {
   const verifiedListEl = document.getElementById("verified-channels-list");
-  const publishLogsListEl = document.getElementById("publish-logs-list");
   const openVerifiedBtn = document.getElementById("btn-open-verified-channels");
-  const openLogsBtn = document.getElementById("btn-open-publish-logs");
   const verifiedSearchEl = document.getElementById("search-verified-channels");
   const btnFilterAll = document.getElementById("btn-filter-all-channels");
   const btnFilterFav = document.getElementById("btn-filter-fav-channels");
@@ -155,50 +153,6 @@ export function createMarketplaceViewController({
     }
   }
 
-  async function renderPublishLogs() {
-    if (!publishLogsListEl || typeof apiService?.getPublishLogs !== "function") return;
-    const userId = resolveAdvertiserId(apiService, ctxObj);
-    try {
-      const { logs } = await apiService.getPublishLogs(userId);
-      if (!logs || !logs.length) {
-        const noLogsMsg = safeTranslate("noPublishLogsYet", "No publish logs recorded yet.");
-        publishLogsListEl.innerHTML = `<div class="item-card"><p class="hint-text">${escapeHtml(noLogsMsg)}</p></div>`;
-        return;
-      }
-
-      const activeLang = typeof getLang === "function" ? getLang() : "ar";
-      const locale = String(activeLang).toLowerCase().startsWith("en") ? "en-US" : "ar-EG";
-      const campaignPrefix = escapeHtml(safeTranslate("campaignLogPrefix", "Campaign #"));
-      const countedViewsLabel = escapeHtml(safeTranslate("countedViewsLabel", "Counted Views"));
-      const settlementLabel = escapeHtml(safeTranslate("settlementAmountLabel", "Settlement"));
-
-      publishLogsListEl.innerHTML = logs
-        .map((l) => {
-          const dateStr = l?.publishedAt
-            ? new Date(l.publishedAt).toLocaleString(locale, {
-                dateStyle: "short",
-                timeStyle: "short"
-              })
-            : "";
-          return `
-            <div class="item-card">
-              <div class="item-header">
-                <strong>${campaignPrefix}${escapeHtml(String(l?.campaignId || "").slice(-6))}</strong>
-                <span class="pill">${escapeHtml(dateStr)}</span>
-              </div>
-              <p class="hint-text">
-                👁️ ${countedViewsLabel}: <strong>${formatNumberEn(l?.countedViews || 0)}</strong> |
-                💵 ${settlementLabel}: <strong>$${Number(l?.settledAmount || 0).toFixed(2)}</strong>
-              </p>
-            </div>
-          `;
-        })
-        .join("");
-    } catch (err) {
-      showToast(err?.message || safeTranslate("publishLogsLoadFailed", "Failed to load publish logs"));
-    }
-  }
-
   async function handleSelectCampaignChannelFromExternalEvent(channelId) {
     const cleanChannelId = String(channelId || "").trim();
     if (!cleanChannelId) return;
@@ -308,16 +262,6 @@ export function createMarketplaceViewController({
       });
     }
 
-    if (openLogsBtn && !openLogsBtn.dataset.bound) {
-      openLogsBtn.dataset.bound = "true";
-      openLogsBtn.addEventListener("click", async () => {
-        closeFormatChooserModal();
-        showOnlyPanel("publish-logs-panel", panelsGroupSelector);
-        highlightTopNavButton(openLogsBtn);
-        await renderPublishLogs();
-      });
-    }
-
     if (verifiedSearchEl && !verifiedSearchEl.dataset.bound) {
       verifiedSearchEl.dataset.bound = "true";
       verifiedSearchEl.addEventListener("input", renderVerifiedChannelsList);
@@ -348,7 +292,6 @@ export function createMarketplaceViewController({
     bindEvents,
     renderVerifiedChannelsList,
     fetchAndRenderVerifiedChannels,
-    renderPublishLogs,
     fetchCampaignsRequest
   };
 }
