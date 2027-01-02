@@ -261,22 +261,12 @@ export function renderCampaignBudgetRewardBadgeHtml(c, totalBudget, spentBudget,
 
   return `
     <div class="tg-camp-progress-wrap" style="margin-top:10px;">
-      <div class="tg-camp-progress-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.78rem;margin-bottom:5px;">
-        <span style="opacity:0.85;">${escapeHtml(rewardLabel)} ${escapeHtml(String(info.rewardPercentage))}% · $${info.rewardAmountUsd.toFixed(2)}</span>
-        <span style="font-weight:600;direction:ltr;unicode-bidi:isolate;">${escapeHtml(pctText)}</span>
+      <div class="tg-camp-progress-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.78rem;margin-bottom:6px;">
+        <span style="opacity:0.88;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(rewardLabel)} ${escapeHtml(String(info.rewardPercentage))}% · <span style="direction:ltr;unicode-bidi:isolate;">$${info.rewardAmountUsd.toFixed(2)}</span></span>
+        <span style="font-weight:600;direction:ltr;unicode-bidi:isolate;flex-shrink:0;">${escapeHtml(pctText)}</span>
       </div>
       <div class="tg-camp-progress-track" style="height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden;">
         <div class="tg-camp-progress-fill" style="height:100%;width:${escapeHtml(String(info.completionPct))}%;border-radius:999px;background:var(--primary,#0284c7);transition:width 0.25s ease;"></div>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;">
-        <span class="status-pill ${escapeHtml(info.rewardBadgeClass)}" style="font-size:0.72rem;">
-          ${escapeHtml(info.rewardStatusLabel)}
-        </span>
-        ${
-          info.budgetCompleted
-            ? `<span style="font-size:0.74rem;opacity:0.8;">100%</span>`
-            : ""
-        }
       </div>
     </div>
   `;
