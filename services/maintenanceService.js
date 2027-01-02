@@ -82,17 +82,23 @@ function formatStateWithEnv(state, envManual) {
   };
 }
 
-function buildDbUnavailableState(envManual) {
-  const fallbackAuto = cachedState?.autoEnabled ?? true;
-  return {
-    manualEnabled: cachedState?.manualEnabled ?? false,
-    autoEnabled: fallbackAuto,
+function buildDbUnavailableState(envManual, err = null) {
+  console.error(
+    '[maintenanceService] DB unavailable:',
+    err?.code || err?.message || 'DB_UNAVAILABLE'
+  );
+
+  const manualEnabled = Boolean(cachedState?.manualEnabled);
+  const autoEnabled = Boolean(cachedState?.autoEnabled);
+  const baseState = {
+    manualEnabled,
+    autoEnabled,
     reasonCode: 'DB_UNAVAILABLE',
-    updatedBy: 'system',
-    updatedAt: cachedState?.updatedAt ?? new Date().toISOString(),
-    envManual,
-    active: true
+    updatedBy: cachedState?.updatedBy || 'system',
+    updatedAt: cachedState?.updatedAt ?? new Date().toISOString()
   };
+
+  return formatStateWithEnv(baseState, Boolean(envManual));
 }
 
 function mapRowToState(row) {
@@ -116,6 +122,11 @@ function mapRowToState(row) {
 function invalidateCache() {
   cachedState = null;
   cachedAt = 0;
+}
+
+function setCachedState(state) {
+  cachedState = state;
+  cachedAt = Date.now();
 }
 
 async function runSerializedMutation(mutationFn) {
@@ -163,12 +174,17 @@ export async function getMaintenanceState(forceRefresh = false) {
   const envManual = parseEnvMaintenanceFlag();
   const now = Date.now();
 
-  if (!forceRefresh && cachedState && now - cachedAt < CACHE_TTL_MS) {
+  if (forceRefresh) {
+    invalidateCache();
+  } else if (cachedState && now - cachedAt < CACHE_TTL_MS) {
     return formatStateWithEnv(cachedState, envManual);
   }
 
   if (readInFlight) {
     const baseState = await readInFlight;
+    if (baseState?.reasonCode === 'DB_UNAVAILABLE') {
+      return formatStateWithEnv(baseState, envManual);
+    }
     return formatStateWithEnv(baseState, envManual);
   }
 
@@ -181,12 +197,11 @@ export async function getMaintenanceState(forceRefresh = false) {
       );
 
       const state = mapRowToState(rows[0]);
-      cachedState = state;
-      cachedAt = Date.now();
+      setCachedState(state);
       return state;
     } catch (err) {
       console.error('[maintenanceService] DB read failed:', err?.code || 'DB_ERROR');
-      return buildDbUnavailableState(parseEnvMaintenanceFlag());
+      return buildDbUnavailableState(parseEnvMaintenanceFlag(), err);
     } finally {
       readInFlight = null;
     }
@@ -205,6 +220,7 @@ export async function setManualMaintenance(enabled, metaOrActor = 'admin') {
   const nextReasonCode = value ? (reason || 'MANUAL_TOGGLE') : null;
 
   return runSerializedMutation(async () => {
+    invalidateCache();
     try {
       const { rows } = await pool.query(
         `INSERT INTO platform_maintenance (id, manual_enabled, auto_enabled, reason_code, updated_by, updated_at)
@@ -223,8 +239,7 @@ export async function setManualMaintenance(enabled, metaOrActor = 'admin') {
       );
 
       const state = mapRowToState(rows[0]);
-      cachedState = state;
-      cachedAt = Date.now();
+      setCachedState(state);
       return formatStateWithEnv(state, parseEnvMaintenanceFlag());
     } catch (err) {
       invalidateCache();
@@ -268,8 +283,7 @@ export async function triggerAutoMaintenance(reasonCode = 'SERVER_5XX', err = nu
       );
 
       const state = mapRowToState(rows[0]);
-      cachedState = state;
-      cachedAt = Date.now();
+      setCachedState(state);
     } catch (dbErr) {
       invalidateCache();
       console.error('[maintenanceService] Auto persist failed:', dbErr?.code || 'DB_ERROR');
@@ -285,6 +299,7 @@ export async function clearAutoMaintenance(metaOrActor = 'admin') {
   const { actorId, reason } = normalizeMetaOrActor(metaOrActor, 'admin');
 
   return runSerializedMutation(async () => {
+    invalidateCache();
     try {
       const { rows } = await pool.query(
         `INSERT INTO platform_maintenance (id, manual_enabled, auto_enabled, reason_code, updated_by, updated_at)
@@ -302,8 +317,7 @@ export async function clearAutoMaintenance(metaOrActor = 'admin') {
       );
 
       const state = mapRowToState(rows[0]);
-      cachedState = state;
-      cachedAt = Date.now();
+      setCachedState(state);
       return formatStateWithEnv(state, parseEnvMaintenanceFlag());
     } catch (err) {
       invalidateCache();
