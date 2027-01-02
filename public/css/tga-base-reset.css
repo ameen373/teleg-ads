@@ -1,0 +1,149 @@
+/* =========================================================
+   2. RESET & BASE TYPOGRAPHY
+   ========================================================= */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+  font-family: var(--font-sans);
+}
+
+html {
+  scroll-behavior: smooth;
+  overscroll-behavior-y: contain;
+  -webkit-text-size-adjust: 100%;
+  font-size: 16px;
+}
+
+html[lang="ar"],
+html[lang="ar"] body {
+  font-family: var(--font-rtl-ar);
+}
+
+html[lang="ur"],
+html[lang="ur"] body {
+  font-family: var(--font-rtl-ur);
+}
+
+html[dir="rtl"] body,
+html[dir="rtl"] .viewport,
+html[dir="rtl"] .modal-sheet,
+html[dir="rtl"] .modal-card,
+html[dir="rtl"] .collapsible-panel,
+html[dir="rtl"] .card,
+html[dir="rtl"] .item-card,
+html[dir="rtl"] .data-card,
+html[dir="rtl"] .section-header,
+html[dir="rtl"] .panel-header {
+  direction: rtl;
+  text-align: right;
+}
+
+html[dir="ltr"] body,
+html[dir="ltr"] .viewport,
+html[dir="ltr"] .modal-sheet,
+html[dir="ltr"] .modal-card,
+html[dir="ltr"] .collapsible-panel,
+html[dir="ltr"] .card,
+html[dir="ltr"] .item-card,
+html[dir="ltr"] .data-card,
+html[dir="ltr"] .section-header,
+html[dir="ltr"] .panel-header {
+  direction: ltr;
+  text-align: left;
+}
+
+body {
+  background-color: var(--bg-primary);
+  background-image: var(--body-bg-gradient);
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  min-height: 100vh;
+  min-height: 100dvh;
+  line-height: 1.62;
+  overflow-x: hidden;
+  overscroll-behavior-y: none;
+  user-select: none;
+  -webkit-user-select: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+a,
+input,
+select,
+textarea,
+[role="button"] {
+  touch-action: manipulation;
+  color: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.36);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.58);
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.selectable-text,
+code,
+pre {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.tabular-nums,
+.stat-value,
+.balance-value,
+.tx-right,
+.badge,
+.pill,
+.wallet-hero-value,
+.wallet-pending-value {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+/* Numeric & Price Bidi Isolation (RTL/LTR safe, Western digits 0-9) */
+input[type="number"],
+#detail-cpm-input,
+#channel-cpm-price,
+#ad-budget-input,
+#target-min-price,
+#target-max-price,
+#depositAmountInput,
+#withdrawAmountInput,
+.stat-value[dir="ltr"],
+small[dir="ltr"],
+.price-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
