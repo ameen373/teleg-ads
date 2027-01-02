@@ -39,7 +39,6 @@ export function createCampaignWizardController({
   toggleCreateBtn,
   openMyCampaignsBtn,
   openVerifiedBtn,
-  openLogsBtn,
   highlightTopNavButton,
   refreshAdvertiserBalance,
   fetchAndRenderVerifiedChannels,
