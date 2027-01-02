@@ -1,0 +1,43 @@
+/* =========================================================
+   15. RESPONSIVE & REDUCED MOTION SAFEGUARDS
+   ========================================================= */
+@media (max-width: 480px) {
+  .inline-two,
+  .wallet-history-actions,
+  #channel-detail-content .stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .wizard-steps {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .profile-hero-card {
+    padding: 22px 16px;
+  }
+
+  .wallet-pending-chip {
+    padding: 12px 14px;
+  }
+
+  .wallet-pending-chip.wallet-pending-inline {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .wallet-accordion-body,
+  .collapsible-body {
+    padding: 12px 12px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
