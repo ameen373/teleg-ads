@@ -83,44 +83,55 @@ export function createCampaignLifecycleController({
   closeFormatChooserModal,
   wizardController
 }) {
+  const myCampaignsPanelEl = document.getElementById("my-campaigns-panel");
   const myCampaignsListEl = document.getElementById("my-campaigns-list");
   const walletBalanceDisplayEl = document.getElementById("campaign-wallet-balance-display");
 
   let liveStatsTimerId = null;
   let liveStatsVisibilityBound = false;
   let liveStatsEventBound = false;
-  let kpiSummaryEl = null;
+  let panelObserverBound = false;
 
-  function ensureKpiSummaryContainer() {
-    if (!myCampaignsListEl || !myCampaignsListEl.parentElement) return null;
-    if (kpiSummaryEl && kpiSummaryEl.isConnected) return kpiSummaryEl;
-
-    const existing = document.getElementById("tg-campaigns-kpi-summary");
-    if (existing) {
-      kpiSummaryEl = existing;
-      return kpiSummaryEl;
-    }
-
-    const el = document.createElement("div");
-    el.id = "tg-campaigns-kpi-summary";
-    el.className = "tg-kpi-grid";
-    el.style.cssText =
-      "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px;";
-    myCampaignsListEl.parentElement.insertBefore(el, myCampaignsListEl);
-    kpiSummaryEl = el;
-    return kpiSummaryEl;
+  function isMyCampaignsPanelVisible() {
+    if (!myCampaignsPanelEl) return false;
+    if (myCampaignsPanelEl.classList.contains("hidden")) return false;
+    const section = myCampaignsPanelEl.closest(".view-section");
+    if (section && !section.classList.contains("active-view")) return false;
+    return true;
   }
 
-  function renderKpiSummary(campaigns) {
-    const container = ensureKpiSummaryContainer();
+  function getKpiSummaryContainer() {
+    if (!myCampaignsPanelEl) return null;
+    return myCampaignsPanelEl.querySelector("#tg-campaigns-kpi-summary");
+  }
+
+  function hideKpiSummary() {
+    const container = getKpiSummaryContainer();
+    if (!container) return;
+    container.classList.add("hidden");
+    container.innerHTML = "";
+  }
+
+  function renderKpiSummary(campaigns, metrics = null) {
+    const container = getKpiSummaryContainer();
     if (!container) return;
 
-    const m = computeCampaignsOverviewMetrics(campaigns);
+    const list = Array.isArray(campaigns) ? campaigns : [];
+    if (!isMyCampaignsPanelVisible() || list.length === 0) {
+      container.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+
+    const m = metrics || computeCampaignsOverviewMetrics(list);
     const viewsLbl = escapeHtml(safeTranslate("viewsLabel", "Views"));
     const spentLbl = escapeHtml(safeTranslate("spentBudgetLabel", "Spent"));
     const remLbl = escapeHtml(safeTranslate("remainingBudgetLabel", "Remaining"));
     const cpmLbl = escapeHtml(safeTranslate("avgCpmLabel", "Avg CPM"));
 
+    container.classList.remove("hidden");
+    container.style.cssText =
+      "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px;";
     container.innerHTML = `
       <div class="item-card" style="padding:10px 12px;margin:0;">
         <div class="hint-text" style="font-size:0.74rem;">${viewsLbl}</div>
@@ -139,6 +150,39 @@ export function createCampaignLifecycleController({
         <strong style="font-size:1.05rem;direction:ltr;unicode-bidi:isolate;">$${m.avgCpm.toFixed(2)}</strong>
       </div>
     `;
+  }
+
+  function observePanelVisibility() {
+    if (panelObserverBound || !myCampaignsPanelEl || typeof MutationObserver === "undefined") {
+      return;
+    }
+    panelObserverBound = true;
+
+    const syncVisibility = () => {
+      if (!isMyCampaignsPanelVisible()) {
+        hideKpiSummary();
+      } else {
+        const cached = getCampaignsCache();
+        if (Array.isArray(cached) && cached.length > 0) {
+          renderKpiSummary(cached);
+        }
+      }
+    };
+
+    const panelObserver = new MutationObserver(syncVisibility);
+    panelObserver.observe(myCampaignsPanelEl, {
+      attributes: true,
+      attributeFilter: ["class"]
+    });
+
+    const sectionEl = myCampaignsPanelEl.closest(".view-section");
+    if (sectionEl) {
+      const sectionObserver = new MutationObserver(syncVisibility);
+      sectionObserver.observe(sectionEl, {
+        attributes: true,
+        attributeFilter: ["class"]
+      });
+    }
   }
 
   function applyAdvertiserBalance(balance) {
@@ -200,7 +244,7 @@ export function createCampaignLifecycleController({
 
     const campaigns = getCampaignsCache();
     const metrics = computeCampaignsOverviewMetrics(campaigns);
-    renderKpiSummary(campaigns);
+    renderKpiSummary(campaigns, metrics);
 
     const badgeEl = document.getElementById("badge-campaigns");
     if (badgeEl) {
@@ -324,31 +368,31 @@ export function createCampaignLifecycleController({
 
             ${budgetRewardHtml}
 
-            <div class="row-gap mt-10" style="flex-wrap:wrap;padding-top:8px;border-top:1px solid rgba(148,163,184,0.16);">
+            <div class="tg-campaign-actions-row" style="display:flex;flex-wrap:nowrap;align-items:center;gap:6px;overflow-x:auto;margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.16);">
               ${
                 canPause
-                  ? `<button class="secondary-btn btn-sm btn-pause-campaign" data-id="${safeId}" type="button">${pauseBtnText}</button>`
+                  ? `<button class="secondary-btn btn-sm btn-pause-campaign" data-id="${safeId}" type="button" style="flex-shrink:0;">${pauseBtnText}</button>`
                   : ""
               }
               ${
                 canResume
                   ? `
-                    <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="${topupPlaceholder}" class="modern-input input-sm" style="max-width:96px;" />
-                    <button class="primary-btn btn-sm btn-resume-campaign" data-id="${safeId}" type="button">${resumeBtnText}</button>
+                    <input id="topup-${safeId}" type="number" min="0" step="1" placeholder="${topupPlaceholder}" class="modern-input input-sm" style="width:76px;min-width:76px;flex-shrink:0;" />
+                    <button class="primary-btn btn-sm btn-resume-campaign" data-id="${safeId}" type="button" style="flex-shrink:0;">${resumeBtnText}</button>
                   `
                   : ""
               }
               ${
                 canSettle
-                  ? `<button class="ghost-btn btn-sm btn-settle-campaign" data-id="${safeId}" type="button">${settleBtnText}</button>`
+                  ? `<button class="ghost-btn btn-sm btn-settle-campaign" data-id="${safeId}" type="button" style="flex-shrink:0;">${settleBtnText}</button>`
                   : ""
               }
               ${
                 canEdit
-                  ? `<button class="secondary-btn btn-sm btn-edit-campaign" data-id="${safeId}" type="button">${editBtnText}</button>`
+                  ? `<button class="secondary-btn btn-sm btn-edit-campaign" data-id="${safeId}" type="button" style="flex-shrink:0;">${editBtnText}</button>`
                   : ""
               }
-              <button class="ghost-btn btn-sm btn-delete-campaign" data-id="${safeId}" type="button">${deleteBtnText}</button>
+              <button class="ghost-btn btn-sm btn-delete-campaign" data-id="${safeId}" type="button" style="flex-shrink:0;">${deleteBtnText}</button>
             </div>
           </div>
         `;
@@ -521,6 +565,8 @@ export function createCampaignLifecycleController({
       setCampaignsCache(nextList);
       if (!isUserEditingInsideCampaignsList()) {
         paintCampaignsFromCache(userId);
+      } else {
+        renderKpiSummary(nextList);
       }
     }
   }
@@ -547,6 +593,8 @@ export function createCampaignLifecycleController({
           setCampaignsCache(mergedWithLive);
           if (!isUserEditingInsideCampaignsList()) {
             paintCampaignsFromCache(userId);
+          } else {
+            renderKpiSummary(mergedWithLive);
           }
         }
         if (liveData) {
@@ -603,6 +651,7 @@ export function createCampaignLifecycleController({
   }
 
   function bindEvents() {
+    observePanelVisibility();
     bindWalletUpdateEventListener();
     startLiveCampaignStatsPolling();
 
