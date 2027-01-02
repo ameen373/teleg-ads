@@ -102,6 +102,38 @@ function resolveForceSyncParam(options = {}) {
   return options?.forceSync === true ? { forceSync: "1" } : {};
 }
 
+function extractRetryAfterSeconds(response, data) {
+  const headerVal = response?.headers?.get?.("Retry-After") || response?.headers?.get?.("retry-after");
+  const raw =
+    data?.retry_after ??
+    data?.retryAfter ??
+    data?.retryAfterSeconds ??
+    headerVal;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return null;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num >= 0) return num;
+  const parsedDate = Date.parse(String(raw));
+  if (!Number.isNaN(parsedDate)) {
+    return Math.max(0, Math.ceil((parsedDate - Date.now()) / 1000));
+  }
+  return null;
+}
+
+function attachErrorMetadata(err, source = {}) {
+  if (!err || typeof err !== "object") return err;
+  if (source?.code !== undefined && err.code === undefined) err.code = source.code;
+  if (source?.status !== undefined && err.status === undefined) err.status = source.status;
+  if (source?.maintenance !== undefined) err.maintenance = Boolean(source.maintenance);
+  if (source?.rateLimited !== undefined) err.rateLimited = Boolean(source.rateLimited);
+  const retryAfter = source?.retry_after ?? source?.retryAfter;
+  if (retryAfter !== undefined && retryAfter !== null) {
+    err.retry_after = retryAfter;
+    err.retryAfter = retryAfter;
+  }
+  if (source?.data !== undefined && err.data === undefined) err.data = source.data;
+  return err;
+}
+
 async function executeHttpRequest(
   url,
   options = {},
@@ -132,6 +164,8 @@ async function executeHttpRequest(
       response.status === 503 ||
       data?.maintenance === true ||
       data?.code === "MAINTENANCE_MODE";
+    const isRateLimited = response.status === 429 || data?.code === "RATE_LIMITED";
+    const retryAfter = extractRetryAfterSeconds(response, data);
 
     if (isMaintenance && !isAdminMaintenanceUrl(url)) {
       triggerMaintenanceScreenSafely(response.status, data);
@@ -148,10 +182,27 @@ async function executeHttpRequest(
       const err = new Error(
         translatedServerMsg || `${resolvedFallbackPrefix} (${response.status})`
       );
-      if (data?.code) err.code = data.code;
       err.status = response.status;
+      err.data = data;
+      if (data?.code) {
+        err.code = data.code;
+      } else if (isMaintenance) {
+        err.code = "MAINTENANCE_MODE";
+      } else if (isRateLimited) {
+        err.code = "RATE_LIMITED";
+      }
       if (isMaintenance) err.maintenance = true;
+      if (isRateLimited) err.rateLimited = true;
+      if (retryAfter !== null) {
+        err.retry_after = retryAfter;
+        err.retryAfter = retryAfter;
+      }
       throw err;
+    }
+
+    if (retryAfter !== null && data && typeof data === "object") {
+      if (data.retry_after === undefined) data.retry_after = retryAfter;
+      if (data.retryAfter === undefined) data.retryAfter = retryAfter;
     }
     return data;
   } catch (error) {
@@ -160,12 +211,11 @@ async function executeHttpRequest(
       ? resolveApiErrorMessage(rawMsg, rawMsg)
       : resolvedFallbackPrefix;
     if (error instanceof Error && error.message === message) {
+      attachErrorMetadata(error, error);
       throw error;
     }
     const err = new Error(message);
-    if (error?.code) err.code = error.code;
-    if (error?.status) err.status = error.status;
-    if (error?.maintenance) err.maintenance = true;
+    attachErrorMetadata(err, error);
     throw err;
   }
 }
@@ -270,12 +320,11 @@ export class ApiService {
       const message = rawMsg ? resolveApiErrorMessage(rawMsg, rawMsg) : fallbackMsg;
       console.error(`[TG Ads API Error ${normalizedEndpoint}]:`, message);
       if (error instanceof Error && error.message === message) {
+        attachErrorMetadata(error, error);
         throw error;
       }
       const err = new Error(message);
-      if (error?.code) err.code = error.code;
-      if (error?.status) err.status = error.status;
-      if (error?.maintenance) err.maintenance = true;
+      attachErrorMetadata(err, error);
       throw err;
     }
   }
@@ -449,19 +498,28 @@ export class ApiService {
     });
   }
 
-  checkChannelDiscovery(userId = "", channelHint = "") {
+  checkChannelDiscovery(userId = "", channelHint = "", options = { forceSync: false }) {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId, channel: channelHint });
+    const qs = buildQueryString({
+      userId: resolvedUserId,
+      channel: channelHint,
+      ...resolveForceSyncParam(options)
+    });
 
     return this.request(`/channels/detected${qs}`, {
       headers: buildUserIdHeader(resolvedUserId)
     });
   }
 
-  getDetectedChannels(userId = "") {
+  getDetectedChannels(userId = "", options = { forceSync: false }) {
     const resolvedUserId = this.resolveUserId(userId);
-    const qs = buildQueryString({ userId: resolvedUserId });
+    const explicitInitData = typeof options?.initData === "string" ? options.initData : "";
+    const qs = buildQueryString({
+      userId: resolvedUserId,
+      ...resolveForceSyncParam(options)
+    });
     return this.request(`/channels/detected${qs}`, {
+      ...(explicitInitData ? { initData: explicitInitData } : {}),
       headers: buildUserIdHeader(resolvedUserId)
     });
   }
@@ -503,9 +561,10 @@ export class ApiService {
     });
   }
 
-  syncChannel(channelId, ownerId = "") {
+  syncChannel(channelId, ownerId = "", options = { forceSync: true }) {
     const resolvedOwnerId = this.resolveUserId(ownerId);
-    return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}/sync`, {
+    const qs = buildQueryString(resolveForceSyncParam(options));
+    return this.request(`/channels/${encodeURIComponent(String(channelId ?? ""))}/sync${qs}`, {
       method: "POST",
       headers: buildUserIdHeader(resolvedOwnerId)
     });
@@ -838,9 +897,13 @@ export const api = {
     getSharedApiClient(ownerId).addChannel(usernameOrPayload, ownerId),
   getMyChannels: (ownerId = "", options = { forceSync: false }) =>
     getSharedApiClient(ownerId).getMyChannels(ownerId, { forceSync: false, ...options }),
-  checkChannelDiscovery: (userId = "", channelHint = "") =>
-    getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint),
-  getDetectedChannels: (userId = "") => getSharedApiClient(userId).getDetectedChannels(userId),
+  checkChannelDiscovery: (userId = "", channelHint = "", options = { forceSync: false }) =>
+    getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint, {
+      forceSync: false,
+      ...options
+    }),
+  getDetectedChannels: (userId = "", options = { forceSync: false }) =>
+    getSharedApiClient(userId).getDetectedChannels(userId, { forceSync: false, ...options }),
   configureChannel: (payload = {}) =>
     getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).configureChannel(payload),
   advanceChannelStep: (payload = {}) =>
@@ -851,8 +914,8 @@ export const api = {
     getSharedApiClient(payload?.ownerId || payload?.userId || payload?.ownerTelegramId).updateChannel(channelId, payload),
   deleteChannel: (channelId, ownerId = "") =>
     getSharedApiClient(ownerId).deleteChannel(channelId, ownerId),
-  syncChannel: (channelId, ownerId = "") =>
-    getSharedApiClient(ownerId).syncChannel(channelId, ownerId),
+  syncChannel: (channelId, ownerId = "", options = { forceSync: true }) =>
+    getSharedApiClient(ownerId).syncChannel(channelId, ownerId, { forceSync: true, ...options }),
   getVerifiedChannels: (params = {}) => getSharedApiClient().getVerifiedChannels(params),
   toggleFavoriteChannel: (userId, channelId) =>
     getSharedApiClient(userId).toggleFavoriteChannel(userId, channelId),
@@ -959,8 +1022,8 @@ export function deleteChannel(channelId, ownerId = "") {
   return getSharedApiClient(ownerId).deleteChannel(channelId, ownerId);
 }
 
-export function syncChannel(channelId, ownerId = "") {
-  return getSharedApiClient(ownerId).syncChannel(channelId, ownerId);
+export function syncChannel(channelId, ownerId = "", options = { forceSync: true }) {
+  return getSharedApiClient(ownerId).syncChannel(channelId, ownerId, { forceSync: true, ...options });
 }
 
 export function uploadMedia(file, userId = "") {
@@ -1051,12 +1114,15 @@ export function fetchVerifiedChannels(params = {}) {
   return requestApi(`/channels/verified${qs}`);
 }
 
-export function checkChannelDiscovery(userId, channelHint = "") {
-  return getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint);
+export function checkChannelDiscovery(userId, channelHint = "", options = { forceSync: false }) {
+  return getSharedApiClient(userId).checkChannelDiscovery(userId, channelHint, {
+    forceSync: false,
+    ...options
+  });
 }
 
-export function getDetectedChannels(userId) {
-  return getSharedApiClient(userId).getDetectedChannels(userId);
+export function getDetectedChannels(userId, options = { forceSync: false }) {
+  return getSharedApiClient(userId).getDetectedChannels(userId, { forceSync: false, ...options });
 }
 
 export function advanceChannelStep(payload) {
