@@ -4,6 +4,7 @@ import { getMaintenanceState } from '../services/maintenanceService.js';
 import { BOT_TOKEN, config, isUserAdmin } from '../config/envConfig.js';
 
 const ALLOWLIST_PREFIXES = [
+  '/api/admin/health',
   '/api/admin/maintenance',
   '/admin/maintenance',
   '/health',
