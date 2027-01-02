@@ -1,0 +1,142 @@
+/* =========================================================
+   3. VISIBILITY, SECTION ROUTING & ADMIN ISOLATION
+   ========================================================= */
+.hidden,
+.collapsible-panel.hidden,
+.collapsible-body.hidden,
+.wallet-history-panel.hidden,
+.wallet-operation-panel.hidden,
+.channel-step-box.hidden,
+.campaign-step-box.hidden,
+.modal.hidden,
+.modal-backdrop.hidden {
+  display: none !important;
+}
+
+/* Targeted UI Header, Registered Channels Button & Legacy Budget Reward Trigger Hide Rules */
+#channels-section-header,
+#channels-section-header.ui-hidden-header,
+#section-campaigns .section-header > h2[data-i18n="nav_promotion_heading"],
+#referral-section-header.ui-hidden-header,
+#wallet-section-header.ui-hidden-header,
+#refreshWalletBtn.ui-hidden-header,
+#refreshBudgetRewardsBtn,
+#btn-toggle-my-channels,
+#section-channels [data-action="my-channels"],
+.budget-reward-collapsible .budget-reward-chevron,
+.budget-reward-collapsible .budget-reward-toggle,
+.budget-reward-collapsible:not(.is-open) {
+  display: none !important;
+}
+
+#channels-section-header.ui-hidden-header > :not(h1):not(h2):not(h3):not(.section-title):not(.section-heading),
+#section-channels .action-grid,
+#section-channels .action-bar,
+#section-channels .channel-actions,
+#section-channels .channels-actions,
+#section-channels #btn-add-channel,
+#section-channels #btn-open-add-channel,
+#section-channels [data-action="add-channel"] {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+/* Keep registered channels list visible even if toggle logic touches it */
+#section-channels #my-channels-panel,
+#section-channels #my-channels-list {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+/* Base inactive state for all main view sections & tabs */
+.view-section,
+.tab-section {
+  display: none !important;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Active state for standard sections */
+.view-section.active-view:not(#section-admin) {
+  display: block !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: none;
+  animation: sectionEntrance 0.18s var(--transition-smooth) both;
+}
+
+.tab-section.active {
+  display: block !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  animation: fadeSlideIn 0.16s var(--transition-smooth) both;
+}
+
+/* Admin Section: Strict isolation - must have BOTH owner-unlocked AND active-view */
+.hidden-admin:not(.owner-unlocked),
+#section-admin:not(.owner-unlocked),
+#section-admin:not(.active-view),
+#nav-admin-btn:not(.owner-unlocked) {
+  display: none !important;
+}
+
+#section-admin.owner-unlocked.active-view {
+  display: block !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: none;
+  animation: sectionEntrance 0.18s var(--transition-smooth) both;
+}
+
+#nav-admin-btn.owner-unlocked {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+/* Hard lock: active panels & children never lose visibility */
+.view-section.active-view > *,
+.view-section.active-view span,
+.view-section.active-view strong,
+.view-section.active-view small,
+.view-section.active-view p,
+.view-section.active-view h1,
+.view-section.active-view h2,
+.view-section.active-view h3,
+.view-section.active-view h4,
+.tab-section.active > *,
+.collapsible-panel:not(.hidden),
+.collapsible-panel:not(.hidden) > *,
+.collapsible-body:not(.hidden),
+.collapsible-body:not(.hidden) > *,
+.wallet-history-panel:not(.hidden),
+.wallet-history-panel:not(.hidden) > *,
+.wallet-operation-panel:not(.hidden),
+.wallet-operation-panel:not(.hidden) > *,
+.channel-step-box:not(.hidden),
+.channel-step-box:not(.hidden) > *,
+.campaign-step-box:not(.hidden),
+.campaign-step-box:not(.hidden) > *,
+.cards-container > *,
+.cards-stack > *,
+.stack-list > *,
+.stats-grid > *,
+.wallet-grid > *,
+.action-grid > *,
+.tracker-list > *,
+.tx-list > *,
+.admin-list > * {
+  opacity: 1 !important;
+  visibility: visible !important;
+  min-width: 0;
+}
+
+/* Re-enforce hidden elements after hard-lock rules */
+#channels-section-header,
+#section-campaigns .section-header > h2[data-i18n="nav_promotion_heading"],
+#btn-toggle-my-channels,
+#section-channels [data-action="my-channels"] {
+  display: none !important;
+}
